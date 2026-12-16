@@ -10,6 +10,11 @@ import {
   type CommitChangeInput,
   type CommitResult,
   type MemoryActor,
+  type MemoryAssigneeOption,
+  type MemoryBatchInput,
+  type MemoryBatchResult,
+  type MemoryBoard,
+  type MemoryBoardInput,
   type MemoryHistoryOptions,
   type MemoryParentProject,
   type MemoryRecordWithLinks,
@@ -25,6 +30,9 @@ import {
   type MemorySprintCompletionPreview,
   type MemorySprintCreateInput,
   type MemorySprintDetail,
+  type MemorySprintListScope,
+  type MemorySprintMergeInput,
+  type MemorySprintMergeResult,
   type MemorySprintPatch,
   type MemorySprintWithCounts,
   type MemorySummary,
@@ -33,8 +41,23 @@ import {
 } from './types.js';
 import { normalizeActor, normalizeMemoryId, type NormalizedActor } from './validate.js';
 
-/** A sprint by id, or by its project and slug. */
-export type MemorySprintRefInput = { sprintId: string } | { projectId: string; slug: string };
+/** A sprint by id, or by slug: a project's sprint with projectId, else a workspace sprint. */
+export type MemorySprintRefInput =
+  { sprintId: string } | { projectId?: string | null; slug: string };
+
+/** Options for listing sprints. */
+export interface MemorySprintListOptions {
+  includeArchived?: boolean;
+  /** Without a project: `workspace` (default) lists workspace sprints, `all` every sprint. */
+  scope?: MemorySprintListScope;
+  /** planned, active, completed, or the label aliases current, next, future, done. */
+  status?: string;
+}
+
+/** Scope plus who is asking, for reads that depend on the caller (assigned_to_me). */
+export interface MemoryReadContext extends MemoryScope {
+  actor?: MemoryActor;
+}
 
 export interface MemorySprintUpdateInput {
   sprintId: string;
@@ -47,7 +70,8 @@ export interface MemorySprintAssignInput {
   taskIds: string[];
   sprintId?: string | null;
   backlog?: boolean;
-  reason: string;
+  /** Optional; the stored reason defaults to `sprint_assign`. */
+  reason?: string;
 }
 
 /**
@@ -67,8 +91,11 @@ export interface MemoryStore {
   commitChange(input: CommitChangeInput): Promise<CommitResult>;
   /** The record plus its active links, labelled for the reader. Archived records are returned. */
   getRecord(id: string, scope?: MemoryScope): Promise<MemoryRecordWithLinks>;
-  /** Text search (ranked) or a filtered list (newest first, or by order inside a project). */
-  search(options?: MemorySearchOptions, scope?: MemoryScope): Promise<MemorySearchResult>;
+  /**
+   * Text search (ranked) or a filtered list (newest first, or by order inside a
+   * project). `assignedToMe` uses the context's actor.
+   */
+  search(options?: MemorySearchOptions, scope?: MemoryReadContext): Promise<MemorySearchResult>;
   /** Revisions newest first. */
   getHistory(
     id: string,
@@ -83,12 +110,17 @@ export interface MemoryStore {
   /** Counts by type and status, plus projects with their task counts. */
   getSummary(options?: MemorySummaryOptions, scope?: MemoryScope): Promise<MemorySummary>;
 
+  /** A project's sprints, or without a project workspace sprints (scope `all`: every sprint). */
   listSprints(
-    projectId: string,
-    options?: { includeArchived?: boolean },
+    projectId: string | null | undefined,
+    options?: MemorySprintListOptions,
     scope?: MemoryScope,
   ): Promise<MemorySprintWithCounts[]>;
   getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail>;
+  /** A sprint's tasks grouped by status, each with its project. */
+  getBoard(input: MemoryBoardInput, scope?: MemoryScope): Promise<MemoryBoard>;
+  /** People and Agents tasks can be assigned to. */
+  listAssignees(scope?: MemoryScope): Promise<MemoryAssigneeOption[]>;
   previewSprintCompletion(
     sprintId: string,
     scope?: MemoryScope,
@@ -96,7 +128,7 @@ export interface MemoryStore {
   createSprint(input: MemorySprintCreateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
   updateSprint(input: MemorySprintUpdateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
   startSprint(
-    input: { sprintId: string; reason: string },
+    input: { sprintId: string; reason?: string },
     context?: MemoryWriteContext,
   ): Promise<MemorySprint>;
   assignSprint(
@@ -111,6 +143,13 @@ export interface MemoryStore {
     input: { sprintId: string; reason: string },
     context?: MemoryWriteContext,
   ): Promise<MemorySprintArchiveResult>;
+  /** Fold source sprints into a target sprint. */
+  mergeSprints(
+    input: MemorySprintMergeInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintMergeResult>;
+  /** Up to 100 writes, atomic by default, with `@client_ref` ids between them. */
+  commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult>;
 
   /** Release the store. Further calls fail. */
   close(): Promise<void>;
@@ -178,8 +217,10 @@ export class LocalMemoryStore implements MemoryStore {
     return this.run(() => this.engine.getRecord(this.ws(scope), id));
   }
 
-  search(options?: MemorySearchOptions, scope?: MemoryScope): Promise<MemorySearchResult> {
-    return this.run(() => this.engine.search(this.ws(scope), options));
+  search(options?: MemorySearchOptions, scope?: MemoryReadContext): Promise<MemorySearchResult> {
+    return this.run(() =>
+      this.engine.search(this.ws(scope), options, this.actor(scope?.actor)),
+    );
   }
 
   getHistory(
@@ -202,11 +243,34 @@ export class LocalMemoryStore implements MemoryStore {
   }
 
   listSprints(
-    projectId: string,
-    options?: { includeArchived?: boolean },
+    projectId: string | null | undefined,
+    options?: MemorySprintListOptions,
     scope?: MemoryScope,
   ): Promise<MemorySprintWithCounts[]> {
     return this.run(() => this.engine.listSprints(this.ws(scope), projectId, options));
+  }
+
+  getBoard(input: MemoryBoardInput, scope?: MemoryScope): Promise<MemoryBoard> {
+    return this.run(() => this.engine.board(this.ws(scope), input ?? {}));
+  }
+
+  listAssignees(scope?: MemoryScope): Promise<MemoryAssigneeOption[]> {
+    return this.run(() => this.engine.listAssignees(this.ws(scope)));
+  }
+
+  mergeSprints(
+    input: MemorySprintMergeInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintMergeResult> {
+    return this.run(() =>
+      this.engine.mergeSprints(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult> {
+    return this.run(() =>
+      this.engine.commitBatch(this.ws(context), this.actor(context?.actor), input),
+    );
   }
 
   getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail> {
@@ -246,7 +310,7 @@ export class LocalMemoryStore implements MemoryStore {
   }
 
   startSprint(
-    input: { sprintId: string; reason: string },
+    input: { sprintId: string; reason?: string },
     context?: MemoryWriteContext,
   ): Promise<MemorySprint> {
     return this.run(() =>

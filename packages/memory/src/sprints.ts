@@ -8,7 +8,10 @@ import {
   MEMORY_SPRINT_FINISHED_STATUSES,
   MEMORY_SPRINT_LIMITS,
   MemoryError,
+  type MemorySprintLabel,
   type MemorySprintPatch,
+  type MemorySprintStatus,
+  type MemorySprintStatusFilter,
 } from './types.js';
 import { isValidMemoryDate } from './validate.js';
 
@@ -156,4 +159,55 @@ export function sprintCounts(rows: Array<{ status: string; count: number }>): {
     if (!isFinishedTaskStatus(row.status)) unfinished += count;
   }
   return { total, done, unfinished, byStatus };
+}
+
+/**
+ * The label for a sprint: active is Current, completed is Done, the first
+ * planned sprint by position (in the same project, or among workspace sprints)
+ * is Next and later planned sprints are Future.
+ */
+export function memorySprintLabel(
+  status: MemorySprintStatus,
+  isFirstPlanned: boolean,
+): MemorySprintLabel {
+  if (status === 'active') return 'Current';
+  if (status === 'completed') return 'Done';
+  return isFirstPlanned ? 'Next' : 'Future';
+}
+
+/** A read filter value (planned, active, completed, current, next, future, done) or null if unknown. */
+export function parseSprintStatusFilter(value: string): MemorySprintStatusFilter | null {
+  const text = value.trim().toLowerCase();
+  const known = ['planned', 'active', 'completed', 'current', 'next', 'future', 'done'];
+  return known.includes(text) ? (text as MemorySprintStatusFilter) : null;
+}
+
+/** True when a sprint with this status and label passes the filter. */
+export function sprintMatchesStatusFilter(
+  status: MemorySprintStatus,
+  label: MemorySprintLabel,
+  filter: MemorySprintStatusFilter,
+): boolean {
+  switch (filter) {
+    case 'current':
+    case 'active':
+      return status === 'active';
+    case 'done':
+    case 'completed':
+      return status === 'completed';
+    case 'next':
+      return label === 'Next';
+    case 'future':
+      return label === 'Future';
+    default:
+      return status === 'planned';
+  }
+}
+
+/** The reason stored on a task moved by sprint_merge. */
+export function sprintMergedReason(source: string, target: string, reason: string | null): string {
+  return `Sprint ${source} merged into ${target}${reason ? `: ${reason}` : ''}`.slice(
+    0,
+    MEMORY_LIMITS.reasonMax,
+  );
 }

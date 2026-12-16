@@ -35,7 +35,7 @@ describe('memory validate: per-type status and fields', () => {
     });
     expect(validateCreate(create({ type: 'task' }))).toMatchObject({
       status: 'not_started',
-      fields: { priority: 'medium' },
+      fields: {},
     });
     expect(validateCreate(create({ type: 'note' }))).toMatchObject({
       status: 'active',
@@ -195,7 +195,10 @@ describe('memory validate: update patches', () => {
   it('merges fields and clears optional ones with null', () => {
     const next = applyUpdatePatch(task, { fields: { area: null, assignee: 'Cursor' } });
     expect(next.fields).toEqual({ priority: 'high', due: '2026-12-31', assignee: 'Cursor' });
-    expect(applyUpdatePatch(task, { fields: { priority: null } }).fields.priority).toBe('medium');
+    // null clears the priority: the task then has none.
+    expect(applyUpdatePatch(task, { fields: { priority: null } }).fields).not.toHaveProperty(
+      'priority',
+    );
   });
 
   it('rejects unknown patch keys, a type change and an empty patch', () => {

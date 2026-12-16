@@ -18,6 +18,7 @@ import {
 } from './backend.js';
 import { parseSearchQuery, toFts5Query } from './search-query.js';
 import { LocalMemoryStore, type LocalMemoryStoreOptions } from './store.js';
+import { dedupeProjectKey, deriveProjectKey } from './validate.js';
 import type {
   MemoryLink,
   MemoryLinkType,
@@ -34,8 +35,12 @@ import type {
 /** The file name inside the Unisoul home folder. */
 export const MEMORY_DB_FILE = 'memory.db';
 
-/** Schema version stored in `PRAGMA user_version`. */
-export const MEMORY_SQLITE_SCHEMA_VERSION = 1;
+/**
+ * Schema version stored in `PRAGMA user_version`.
+ * 1: records, revisions, links, project sprints, FTS.
+ * 2: record numbers and project keys, linked assignees, workspace sprints, sprint merge.
+ */
+export const MEMORY_SQLITE_SCHEMA_VERSION = 2;
 
 /**
  * The default database path: `$UNISOUL_MEMORY_DB`, else `memory.db` inside
@@ -60,7 +65,7 @@ export function defaultMemoryDbPath(
   return resolve(home ? expand(home) : join(userHome, '.unisoul'), MEMORY_DB_FILE);
 }
 
-const SCHEMA = `
+const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS memory_records (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
@@ -181,6 +186,149 @@ CREATE TRIGGER IF NOT EXISTS memory_records_fts_update AFTER UPDATE OF title, bo
 END;
 `;
 
+/**
+ * Version 2, additive. Columns and tables are added, the sprint table is rebuilt
+ * so project_id can be NULL (a workspace sprint), and the backfills run in
+ * memoryV2Backfill inside the same transaction.
+ */
+const SCHEMA_V2_COLUMNS = `
+ALTER TABLE memory_records ADD COLUMN number INTEGER;
+ALTER TABLE memory_records ADD COLUMN key TEXT
+  CHECK (key IS NULL OR (length(key) BETWEEN 2 AND 6 AND key GLOB '[A-Z]*' AND key NOT GLOB '*[^A-Z0-9]*'));
+ALTER TABLE memory_records ADD COLUMN assignee_user_id TEXT;
+ALTER TABLE memory_records ADD COLUMN assignee_agent_connection_id TEXT
+  CHECK (assignee_user_id IS NULL OR assignee_agent_connection_id IS NULL);
+
+CREATE TABLE IF NOT EXISTS memory_workspace_counters (
+  workspace_id TEXT PRIMARY KEY,
+  next_number INTEGER NOT NULL CHECK (next_number >= 1)
+);
+
+CREATE TABLE memory_project_sprints_v2 (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  goal TEXT,
+  starts_on TEXT,
+  ends_on TEXT,
+  status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'active', 'completed')),
+  position INTEGER NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  started_at TEXT,
+  completed_at TEXT,
+  completion_stats TEXT,
+  archived_at TEXT,
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_user_id TEXT,
+  created_by_name TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by_agent_connection_id TEXT,
+  updated_by_user_id TEXT,
+  updated_by_name TEXT NOT NULL,
+  merged_into_sprint_id TEXT,
+  FOREIGN KEY (project_id, workspace_id) REFERENCES memory_records (id, workspace_id) ON DELETE CASCADE,
+  UNIQUE (id, workspace_id)
+);
+INSERT INTO memory_project_sprints_v2 (
+  id, workspace_id, project_id, name, slug, goal, starts_on, ends_on, status, position, revision,
+  started_at, completed_at, completion_stats, archived_at, created_at,
+  created_by_agent_connection_id, created_by_user_id, created_by_name, updated_at,
+  updated_by_agent_connection_id, updated_by_user_id, updated_by_name
+)
+SELECT
+  id, workspace_id, project_id, name, slug, goal, starts_on, ends_on, status, position, revision,
+  started_at, completed_at, completion_stats, archived_at, created_at,
+  created_by_agent_connection_id, created_by_user_id, created_by_name, updated_at,
+  updated_by_agent_connection_id, updated_by_user_id, updated_by_name
+FROM memory_project_sprints;
+DROP TABLE memory_project_sprints;
+ALTER TABLE memory_project_sprints_v2 RENAME TO memory_project_sprints;
+CREATE UNIQUE INDEX memory_project_sprints_one_active_uniq
+  ON memory_project_sprints (project_id) WHERE status = 'active' AND archived_at IS NULL;
+CREATE UNIQUE INDEX memory_project_sprints_slug_uniq
+  ON memory_project_sprints (project_id, slug) WHERE archived_at IS NULL;
+CREATE UNIQUE INDEX memory_workspace_sprints_one_active_uniq
+  ON memory_project_sprints (workspace_id)
+  WHERE project_id IS NULL AND status = 'active' AND archived_at IS NULL;
+CREATE UNIQUE INDEX memory_workspace_sprints_slug_uniq
+  ON memory_project_sprints (workspace_id, slug) WHERE project_id IS NULL AND archived_at IS NULL;
+CREATE INDEX memory_project_sprints_list_idx
+  ON memory_project_sprints (workspace_id, project_id, position);
+`;
+
+/** Indexes that need the version 2 backfill first. */
+const SCHEMA_V2_INDEXES = `
+CREATE UNIQUE INDEX IF NOT EXISTS memory_records_number_uniq
+  ON memory_records (workspace_id, number);
+CREATE UNIQUE INDEX IF NOT EXISTS memory_records_project_key_uniq
+  ON memory_records (workspace_id, key) WHERE type = 'project' AND key IS NOT NULL;
+`;
+
+/**
+ * Version 2 backfill, inside the migration transaction:
+ * - numbers every record per workspace by created_at, then id, and sets the counter;
+ * - gives projects keys from their title initials (deduped with a numeric suffix);
+ * - links a task's free-text assignee to an Agent when exactly one Agent that
+ *   wrote to the workspace has that name (case-insensitive). The text stays.
+ */
+function memoryV2Backfill(db: DatabaseSync): void {
+  const workspaces = db
+    .prepare('SELECT DISTINCT workspace_id AS ws FROM memory_records')
+    .all() as Array<{ ws: string }>;
+  const setNumber = db.prepare('UPDATE memory_records SET number = ? WHERE id = ?');
+  const setKey = db.prepare('UPDATE memory_records SET key = ? WHERE id = ?');
+  const setAgent = db.prepare(
+    'UPDATE memory_records SET assignee_agent_connection_id = ? WHERE id = ?',
+  );
+  const setCounter = db.prepare(
+    `INSERT INTO memory_workspace_counters (workspace_id, next_number) VALUES (?, ?)
+       ON CONFLICT (workspace_id) DO UPDATE SET next_number = excluded.next_number`,
+  );
+  for (const { ws } of workspaces) {
+    const rows = db
+      .prepare(
+        `SELECT id, type, title, fields, number FROM memory_records
+          WHERE workspace_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(ws) as Array<{ id: string; type: string; title: string; fields: string }>;
+    let next = 1;
+    const taken = new Set<string>();
+    for (const row of rows) {
+      setNumber.run(next, row.id);
+      next += 1;
+      if (row.type === 'project') {
+        const key = dedupeProjectKey(deriveProjectKey(row.title), (k) => taken.has(k));
+        taken.add(key);
+        setKey.run(key, row.id);
+      }
+    }
+    setCounter.run(ws, next);
+
+    const agents = new Map<string, Set<string>>();
+    for (const agent of db
+      .prepare(
+        `SELECT agent_connection_id AS id, actor_name AS name FROM memory_record_revisions
+          WHERE workspace_id = ? AND agent_connection_id IS NOT NULL`,
+      )
+      .all(ws) as Array<{ id: string; name: string }>) {
+      const key = agent.name.trim().toLowerCase();
+      const ids = agents.get(key) ?? new Set<string>();
+      ids.add(agent.id);
+      agents.set(key, ids);
+    }
+    for (const row of rows) {
+      if (row.type !== 'task') continue;
+      const assignee = (JSON.parse(row.fields) as Record<string, unknown>).assignee;
+      if (typeof assignee !== 'string') continue;
+      const ids = agents.get(assignee.trim().toLowerCase());
+      if (ids && ids.size === 1) setAgent.run([...ids][0]!, row.id);
+    }
+  }
+}
+
 type Row = Record<string, SQLInputValue>;
 
 const RECORD_COLUMNS = [
@@ -203,6 +351,10 @@ const RECORD_COLUMNS = [
   'updated_by_user_id',
   'archived_at',
   'sprint_id',
+  'number',
+  'key',
+  'assignee_user_id',
+  'assignee_agent_connection_id',
 ] as const;
 
 const LINK_COLUMNS = [
@@ -247,6 +399,7 @@ const SPRINT_COLUMNS = [
   'updated_by_agent_connection_id',
   'updated_by_user_id',
   'updated_by_name',
+  'merged_into_sprint_id',
 ] as const;
 
 const iso = (value: Date | null | undefined): string | null => (value ? value.toISOString() : null);
@@ -274,6 +427,10 @@ function recordRow(record: MemoryRecord): Row {
     updated_by_user_id: record.updatedByUserId ?? null,
     archived_at: iso(record.archivedAt),
     sprint_id: record.sprintId ?? null,
+    number: record.number ?? null,
+    key: record.key ?? null,
+    assignee_user_id: record.assigneeUserId ?? null,
+    assignee_agent_connection_id: record.assigneeAgentConnectionId ?? null,
   };
 }
 
@@ -298,6 +455,10 @@ function toRecord(row: Record<string, unknown>): MemoryRecord {
     updatedByUserId: text(row.updated_by_user_id),
     archivedAt: date(row.archived_at),
     sprintId: text(row.sprint_id),
+    number: row.number === null || row.number === undefined ? null : Number(row.number),
+    key: text(row.key),
+    assigneeUserId: text(row.assignee_user_id),
+    assigneeAgentConnectionId: text(row.assignee_agent_connection_id),
   };
 }
 
@@ -366,6 +527,7 @@ function sprintRow(sprint: MemorySprint): Row {
     updated_by_agent_connection_id: sprint.updatedByAgentConnectionId,
     updated_by_user_id: sprint.updatedByUserId,
     updated_by_name: sprint.updatedByName,
+    merged_into_sprint_id: sprint.mergedIntoSprintId ?? null,
   };
 }
 
@@ -373,7 +535,7 @@ function toSprint(row: Record<string, unknown>): MemorySprint {
   return {
     id: row.id as string,
     workspaceId: row.workspace_id as string,
-    projectId: row.project_id as string,
+    projectId: text(row.project_id),
     name: row.name as string,
     slug: row.slug as string,
     goal: text(row.goal),
@@ -397,6 +559,7 @@ function toSprint(row: Record<string, unknown>): MemorySprint {
     updatedByAgentConnectionId: text(row.updated_by_agent_connection_id),
     updatedByUserId: text(row.updated_by_user_id),
     updatedByName: row.updated_by_name as string,
+    mergedIntoSprintId: text(row.merged_into_sprint_id),
   };
 }
 
@@ -517,7 +680,18 @@ export class SqliteBackend implements MemoryBackend {
     if (version < MEMORY_SQLITE_SCHEMA_VERSION) {
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        this.db.exec(SCHEMA);
+        // Re-read under the write lock: another process may have migrated first.
+        const current = Number(
+          (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+        );
+        if (current < 1) {
+          this.db.exec(SCHEMA_V1);
+        }
+        if (current < 2) {
+          this.db.exec(SCHEMA_V2_COLUMNS);
+          memoryV2Backfill(this.db);
+          this.db.exec(SCHEMA_V2_INDEXES);
+        }
         this.db.exec(`PRAGMA user_version = ${MEMORY_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
       } catch (error) {
@@ -565,6 +739,36 @@ export class SqliteBackend implements MemoryBackend {
       workspaceId,
     );
     return row ? toRecord(row) : null;
+  }
+
+  getRecordByNumber(workspaceId: string, number: number): MemoryRecord | null {
+    const row = this.prepare(
+      'SELECT * FROM memory_records WHERE workspace_id = ? AND number = ?',
+    ).get(workspaceId, number);
+    return row ? toRecord(row) : null;
+  }
+
+  allocateRecordNumber(workspaceId: string): number {
+    // Runs inside the engine's BEGIN IMMEDIATE transaction, which holds the write lock.
+    const row = this.prepare(
+      `INSERT INTO memory_workspace_counters (workspace_id, next_number)
+         VALUES (?, COALESCE((SELECT MAX(number) FROM memory_records WHERE workspace_id = ?), 0) + 2)
+         ON CONFLICT (workspace_id) DO UPDATE SET next_number = next_number + 1
+         RETURNING next_number - 1 AS number`,
+    ).get(workspaceId, workspaceId) as { number: number };
+    return Number(row.number);
+  }
+
+  listRevisionAgents(workspaceId: string): Array<{ agentConnectionId: string; name: string }> {
+    return this.all(
+      `SELECT agent_connection_id AS id, actor_name AS name FROM memory_record_revisions r
+        WHERE workspace_id = ? AND agent_connection_id IS NOT NULL
+          AND created_at = (SELECT MAX(created_at) FROM memory_record_revisions
+                             WHERE workspace_id = r.workspace_id
+                               AND agent_connection_id = r.agent_connection_id)
+        GROUP BY agent_connection_id`,
+      workspaceId,
+    ).map((row) => ({ agentConnectionId: row.id as string, name: row.name as string }));
   }
 
   insertRecord(record: MemoryRecord): void {
@@ -717,7 +921,9 @@ export class SqliteBackend implements MemoryBackend {
   listSprints(workspaceId: string, query: SprintQuery = {}): MemorySprint[] {
     const where = ['workspace_id = ?'];
     const params: SQLInputValue[] = [workspaceId];
-    if (query.projectId !== undefined) {
+    if (query.projectId === null) {
+      where.push('project_id IS NULL');
+    } else if (query.projectId !== undefined) {
       where.push('project_id = ?');
       params.push(query.projectId);
     }

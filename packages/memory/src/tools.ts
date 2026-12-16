@@ -3,10 +3,15 @@
  * A server lists `memoryToolDefinitions()` and answers calls with
  * `callMemoryTool()`; the result is a plain JSON payload or a typed error.
  */
+import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
 import {
+  MEMORY_BATCH_ACTIONS,
   MEMORY_LIMITS,
+  MEMORY_NO_PRIORITY,
+  MEMORY_SPRINT_STATUSES,
+  MEMORY_SPRINT_STATUS_ALIASES,
   MEMORY_LINK_TYPES,
   MEMORY_RECORD_TYPES,
   MEMORY_SPRINT_LIMITS,
@@ -15,15 +20,26 @@ import {
   isMemoryError,
   type CommitResult,
   type MemoryActor,
+  type MemoryBatchAction,
+  type MemoryBatchOperation,
+  type MemoryBatchOperationResult,
   type MemoryChange,
   type MemoryErrorCode,
   type MemoryRecord,
   type MemoryRecordType,
+  type MemorySprint,
+  type MemorySprintAssignResult,
+  type MemorySprintArchiveResult,
+  type MemorySprintCompleteResult,
+  type MemorySprintMergeResult,
   type MemoryWriteContext,
 } from './types.js';
 import {
   MEMORY_ALL_STATUSES,
+  assigneeOptionView,
+  boardView,
   completionPreviewView,
+  mergeResultView,
   historyPageView,
   linkView,
   memoryRecordView,
@@ -60,16 +76,43 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
     'include_archived',
     'limit',
     'cursor',
+    'assignee_id',
+    'assigned_to_me',
+    'sort',
   ],
   get: ['id'],
   history: ['id', 'limit', 'before_revision'],
-  sprints: ['project_id', 'include_archived'],
+  sprints: ['project_id', 'include_archived', 'scope', 'status'],
   sprint: ['sprint_id', 'project_id', 'slug'],
+  board: ['sprint_id', 'sprint', 'project_id'],
+  assignees: [],
 };
 
 export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]>> = {
-  create: ['type', 'title', 'body', 'tags', 'status', 'fields', 'parent_project_id', 'sprint_id'],
-  update: ['id', 'expected_revision', 'reason', 'patch', 'sprint_id', 'backlog'],
+  create: [
+    'type',
+    'title',
+    'body',
+    'tags',
+    'status',
+    'fields',
+    'parent_project_id',
+    'sprint_id',
+    'key',
+    'assignee',
+    'body_format',
+  ],
+  update: [
+    'id',
+    'expected_revision',
+    'reason',
+    'patch',
+    'sprint_id',
+    'backlog',
+    'key',
+    'assignee',
+    'body_format',
+  ],
   archive: ['id', 'reason', 'expected_revision'],
   unarchive: ['id', 'reason', 'expected_revision'],
   link: ['from_id', 'to_id', 'link_type', 'reason', 'replace_parent'],
@@ -97,10 +140,49 @@ export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]
   ],
   sprint_assign: ['task_ids', 'sprint_id', 'backlog', 'reason'],
   sprint_archive: ['sprint_id', 'reason'],
+  sprint_merge: ['source_sprint_ids', 'target_sprint_id', 'reason'],
+  batch: ['operations', 'atomic'],
 };
 
-const ID_SCHEMA = { type: 'string', description: 'Record id (uuid).' };
-const REASON_SCHEMA = { type: 'string', maxLength: MEMORY_LIMITS.reasonMax };
+/**
+ * Arguments each write action needs. `reason` is required where it records why
+ * something changed (update, archive, unarchive, unlink, sprint_update,
+ * sprint_complete, sprint_archive); elsewhere it is optional and the stored
+ * reason defaults to the action name. sprint_complete with dry_run needs no reason.
+ */
+export const MEMORY_WRITE_REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
+  create: ['type', 'title'],
+  update: ['id', 'expected_revision', 'reason'],
+  archive: ['id', 'reason'],
+  unarchive: ['id', 'reason'],
+  link: ['from_id', 'to_id', 'link_type'],
+  unlink: ['from_id', 'to_id', 'link_type', 'reason'],
+  sprint_create: ['name'],
+  sprint_update: ['sprint_id', 'expected_revision', 'reason', 'patch'],
+  sprint_start: ['sprint_id'],
+  sprint_assign: ['task_ids'],
+  sprint_complete: ['sprint_id', 'reason'],
+  sprint_archive: ['sprint_id', 'reason'],
+  sprint_merge: ['source_sprint_ids', 'target_sprint_id'],
+  batch: ['operations'],
+};
+
+/** Write actions where reason is required. */
+export const MEMORY_REASON_REQUIRED_ACTIONS: readonly string[] = Object.entries(
+  MEMORY_WRITE_REQUIRED_ARGS,
+)
+  .filter(([, args]) => args.includes('reason'))
+  .map(([action]) => action);
+
+const ID_SCHEMA = {
+  type: ['string', 'integer'],
+  description: 'Record id: a uuid, or a ref like DEV-12, #12 or 12.',
+};
+const REASON_SCHEMA = {
+  type: 'string',
+  maxLength: MEMORY_LIMITS.reasonMax,
+  description: `Why you made the change, 1 to ${MEMORY_LIMITS.reasonMax} characters. Required for ${MEMORY_REASON_REQUIRED_ACTIONS.join(', ')} (sprint_complete: not for dry_run). Optional for link, sprint_create, sprint_start, sprint_assign and sprint_merge, where it defaults to the action name.`,
+};
 
 export interface MemoryToolNames {
   read: string;
@@ -120,8 +202,18 @@ function readDescription(names: MemoryToolNames): string {
     'action=get: a record with its links and current revision.',
     'action=history: revisions newest first, with which Agent made each change and when.',
     "Sprints group a project's tasks (planned, active, completed); tasks with no sprint are the backlog. Phases and sprints are sprints, not tags.",
-    `action=sprints: a project's sprints with task counts by status (project_id). action=sprint: one sprint with its tasks by status (sprint_id, or project_id + slug). search takes sprint_id, or sprint=backlog|active|<slug> (a slug needs project_id). Write with ${names.write}.`,
+    'Records have a workspace number and a readable ref: <project key>-<number> inside a project (DEV-12), else #<number>. Any id argument takes a uuid, KEY-n, #n or n; a search query that is exactly a ref returns that record first.',
+    'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
+    `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
+    `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to. Write with ${names.write}.`,
   ].join(' ');
+}
+
+/** Required arguments per write action, as one sentence for the description. */
+export function memoryWriteRequiredArgsText(): string {
+  return `Required arguments: ${Object.entries(MEMORY_WRITE_REQUIRED_ARGS)
+    .map(([action, args]) => `${action}: ${args.join(', ')}`)
+    .join('; ')}. reason is optional everywhere else (link, sprint_create, sprint_start, sprint_assign, sprint_merge) and defaults to the action name; sprint_complete with dry_run needs no reason.`;
 }
 
 function writeDescription(names: MemoryToolNames): string {
@@ -134,6 +226,12 @@ function writeDescription(names: MemoryToolNames): string {
     'Links: contains = project to task/note/decision, one parent (replace_parent moves it); depends_on = task to task, no cycles; related_to = any to any, symmetric.',
     'Sprints (phases are sprints, not tags): sprint_create (planned) -> sprint_start (one active per project) -> sprint_complete. sprint_assign moves up to 50 tasks into a sprint of their project or to the backlog (backlog: true). Task create takes sprint_id with parent_project_id; task update takes sprint_id or backlog: true.',
     'sprint_complete: without unfinished_to while tasks are unfinished, or with dry_run, it only returns a preview; unfinished_to=backlog|next_sprint (next_sprint_id, else the next planned sprint, else next_sprint_name creates one); start_next starts that sprint. Task statuses never change. Completed sprints are read-only; only planned sprints can be archived.',
+    'Projects get a key (DEV) for task refs (DEV-12): create and update take key (2 to 6 letters or digits, starting with a letter), derived from the title when omitted.',
+    'Workspace sprints: sprint_create without project_id; a task can join a sprint of its own project or any workspace sprint. sprint_merge folds source_sprint_ids into target_sprint_id: planned and active sources move their tasks and are archived, completed sources are marked merged.',
+    'Task create and update take assignee: {user_id} (a member), {agent_connection_id, name} (an Agent), text, or null to clear; fields.assignee mirrors the name. A task with no priority has none (fields.priority null clears it).',
+    'create and update take body_format=notion to turn Notion markup (<b>, <toggle>, <callout>, <mention-page>) into Markdown before saving.',
+    `batch runs up to ${MEMORY_LIMITS.batchMax} operations (each {action, client_ref?, ...its args}); atomic (default true) saves all or none and names the failing index; later operations use "@<client_ref>" in any id argument.`,
+    memoryWriteRequiredArgsText(),
     'Never store secrets or credentials; writes that contain one are refused.',
   ].join(' ');
 }
@@ -144,10 +242,43 @@ const MEMORY_READ_SCHEMA = {
     action: { type: 'string', enum: Object.keys(MEMORY_READ_ACTION_ARGS) },
     query: { type: 'string', maxLength: MEMORY_LIMITS.queryMax },
     type: { type: 'string', enum: [...MEMORY_RECORD_TYPES] },
-    status: { type: 'string', enum: [...MEMORY_ALL_STATUSES] },
-    priority: { type: 'string', enum: [...MEMORY_TASK_PRIORITIES] },
+    status: {
+      type: 'string',
+      enum: [
+        ...new Set([
+          ...MEMORY_ALL_STATUSES,
+          ...MEMORY_SPRINT_STATUSES,
+          ...MEMORY_SPRINT_STATUS_ALIASES,
+        ]),
+      ],
+      description:
+        'search: a record status. sprints: planned, active, completed, or current (= active), next (first planned), future (later planned), done (= completed).',
+    },
+    priority: {
+      type: 'string',
+      enum: [...MEMORY_TASK_PRIORITIES, MEMORY_NO_PRIORITY],
+      description: 'none finds tasks without a priority.',
+    },
     tag: { type: 'string' },
     project_id: ID_SCHEMA,
+    assignee_id: {
+      type: 'string',
+      description: 'Tasks linked to this member user id or Agent id.',
+    },
+    assigned_to_me: {
+      type: 'boolean',
+      description: 'Tasks assigned to the calling Agent (by its id, else its name).',
+    },
+    sort: {
+      type: 'string',
+      enum: ['priority'],
+      description: 'priority: urgent first, tasks with no priority after low.',
+    },
+    scope: {
+      type: 'string',
+      enum: ['workspace', 'all'],
+      description: 'sprints without project_id: workspace (default) or all (every sprint).',
+    },
     assignee: {
       type: 'string',
       maxLength: MEMORY_LIMITS.assigneeMax,
@@ -168,9 +299,12 @@ const MEMORY_READ_SCHEMA = {
     sprint: {
       type: 'string',
       description:
-        'search: backlog (tasks with no sprint), active (tasks in an active sprint) or a sprint slug (needs project_id).',
+        'search: backlog (tasks with no sprint), active or current, next, future, or a sprint slug (a project sprint with project_id, else a workspace sprint). board: active (default), current, next or a slug.',
     },
-    slug: { type: 'string', description: 'sprint: the sprint slug within project_id.' },
+    slug: {
+      type: 'string',
+      description: 'sprint: the slug within project_id, or of a workspace sprint without it.',
+    },
     limit: { type: 'integer', minimum: 1, maximum: MEMORY_LIMITS.searchLimitMax },
     cursor: { type: 'string', description: 'next_cursor from the previous search page.' },
     id: ID_SCHEMA,
@@ -192,12 +326,39 @@ const MEMORY_WRITE_SCHEMA = {
     fields: {
       type: 'object',
       description:
-        'task: priority (urgent|high|medium|low), area, assignee, due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD).',
+        'task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD).',
     },
     parent_project_id: {
+      ...ID_SCHEMA,
+      description:
+        'create only: the project (uuid or ref) to contain the new task, note or decision. The record and its contains link are written together or not at all.',
+    },
+    key: {
       type: 'string',
       description:
-        'create only: project id (uuid) to contain the new task, note or decision. The record and its contains link are written together or not at all.',
+        'Projects: 2 to 6 upper-case letters or digits starting with a letter (DEV). Derived from the title when omitted on create.',
+    },
+    assignee: {
+      description:
+        'Tasks: {user_id} for a workspace member, {agent_connection_id, name} for an Agent (name needed the first time), text, or null to clear.',
+      oneOf: [
+        { type: 'string', maxLength: MEMORY_LIMITS.assigneeMax },
+        { type: 'null' },
+        {
+          type: 'object',
+          properties: {
+            user_id: { type: 'string' },
+            agent_connection_id: { type: 'string' },
+            name: { type: 'string', maxLength: MEMORY_LIMITS.assigneeMax },
+          },
+          additionalProperties: false,
+        },
+      ],
+    },
+    body_format: {
+      type: 'string',
+      enum: ['markdown', 'notion'],
+      description: 'notion converts Notion markup to Markdown before saving. Default markdown.',
     },
     id: ID_SCHEMA,
     expected_revision: { type: 'integer', minimum: 1 },
@@ -212,6 +373,8 @@ const MEMORY_WRITE_SCHEMA = {
         tags: { type: 'array', items: { type: 'string' } },
         status: { type: 'string' },
         fields: { type: 'object', description: 'null clears a field.' },
+        key: { type: 'string', description: 'Projects: a new key.' },
+        assignee: { description: 'Tasks: like the top-level assignee.' },
         name: { type: 'string' },
         slug: { type: 'string' },
         goal: { type: ['string', 'null'] },
@@ -225,7 +388,10 @@ const MEMORY_WRITE_SCHEMA = {
     to_id: ID_SCHEMA,
     link_type: { type: 'string', enum: [...MEMORY_LINK_TYPES] },
     replace_parent: { type: 'boolean' },
-    project_id: { type: 'string', description: 'sprint_create: the project (uuid).' },
+    project_id: {
+      ...ID_SCHEMA,
+      description: 'sprint_create: the project (uuid or ref). Omit for a workspace sprint.',
+    },
     sprint_id: {
       type: 'string',
       description: 'Sprint id (uuid). On task create/update, moves the task into that sprint.',
@@ -242,9 +408,36 @@ const MEMORY_WRITE_SCHEMA = {
     position: { type: 'integer', minimum: 0 },
     task_ids: {
       type: 'array',
-      items: { type: 'string' },
+      items: ID_SCHEMA,
       minItems: 1,
       maxItems: MEMORY_SPRINT_LIMITS.assignMax,
+    },
+    source_sprint_ids: {
+      type: 'array',
+      items: { type: 'string' },
+      minItems: 1,
+      maxItems: MEMORY_SPRINT_LIMITS.mergeSourcesMax,
+      description: 'sprint_merge: the sprints to fold into target_sprint_id.',
+    },
+    target_sprint_id: { type: 'string', description: 'sprint_merge: the sprint that remains.' },
+    operations: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MEMORY_LIMITS.batchMax,
+      description: `batch: up to ${MEMORY_LIMITS.batchMax} operations, each {action, client_ref?, ...that action's arguments}. Actions: ${MEMORY_BATCH_ACTIONS.join(', ')}. Later operations use "@<client_ref>" as any id.`,
+      items: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...MEMORY_BATCH_ACTIONS] },
+          client_ref: { type: 'string', maxLength: MEMORY_LIMITS.clientRefMax },
+        },
+        required: ['action'],
+      },
+    },
+    atomic: {
+      type: 'boolean',
+      default: true,
+      description: 'batch: true saves every operation or none; false runs each on its own.',
     },
     unfinished_to: { type: 'string', enum: ['backlog', 'next_sprint'] },
     next_sprint_id: { type: 'string' },
@@ -392,6 +585,22 @@ function commitView(action: string, result: CommitResult): Record<string, unknow
   };
 }
 
+/** Missing required arguments, all of them, in one error. */
+function missingArgsError(tool: string, action: string, args: Record<string, unknown>): MemoryError | null {
+  const required = MEMORY_WRITE_REQUIRED_ARGS[action] ?? [];
+  const missing = required.filter((key) => {
+    if (key === 'reason' && action === 'sprint_complete' && args.dry_run === true) return false;
+    const value = args[key];
+    return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+  });
+  if (missing.length === 0) return null;
+  return new MemoryError(
+    'validation_failed',
+    `${tool} action=${action} is missing ${missing.join(', ')}. It needs: ${required.join(', ')}.`,
+    { field: missing[0], missing },
+  );
+}
+
 async function runRead(
   store: MemoryStore,
   action: string,
@@ -402,7 +611,11 @@ async function runRead(
     context.workspaceId === undefined ? undefined : { workspaceId: context.workspaceId };
   switch (action) {
     case 'search': {
-      const result = await store.search(await searchOptions(store, args, scope), scope);
+      const options = await searchOptions(store, args, scope);
+      const result = await store.search(options, {
+        ...(scope ?? {}),
+        ...(context.actor ? { actor: context.actor } : {}),
+      });
       return {
         action,
         items: result.items.map((hit) =>
@@ -438,30 +651,64 @@ async function runRead(
       return { action, ...historyPageView(revisions, limit) };
     }
     case 'sprints': {
+      const projectId = optionalId(args, 'project_id');
+      const scopeArg = optionalString(args, 'scope');
+      const status = optionalString(args, 'status');
       const sprints = await store.listSprints(
-        requiredString(args, 'project_id'),
-        { includeArchived: optionalBoolean(args, 'include_archived') ?? false },
+        projectId ?? null,
+        {
+          includeArchived: optionalBoolean(args, 'include_archived') ?? false,
+          ...(scopeArg !== undefined ? { scope: scopeArg as 'workspace' | 'all' } : {}),
+          ...(status !== undefined ? { status } : {}),
+        },
         scope,
       );
       return {
         action,
-        project_id: args.project_id,
-        active_sprint_id: sprints.find((s) => s.status === 'active' && !s.archivedAt)?.id ?? null,
+        project_id: args.project_id ?? null,
+        scope: projectId !== undefined ? 'project' : (scopeArg ?? 'workspace'),
+        active_sprint_id:
+          sprints.find(
+            (s) =>
+              s.status === 'active' &&
+              !s.archivedAt &&
+              (projectId === undefined ? !s.projectId : true),
+          )?.id ?? null,
         sprints: sprints.map(sprintWithCountsView),
       };
     }
+    case 'board': {
+      const sprintId = optionalString(args, 'sprint_id');
+      const sprint = optionalString(args, 'sprint');
+      const projectId = optionalId(args, 'project_id');
+      const board = await store.getBoard(
+        {
+          ...(sprintId !== undefined ? { sprintId } : {}),
+          ...(sprint !== undefined ? { sprint } : {}),
+          ...(projectId !== undefined ? { projectId } : {}),
+        },
+        scope,
+      );
+      return { action, ...boardView(board) };
+    }
+    case 'assignees': {
+      const options = await store.listAssignees(scope);
+      return { action, assignees: options.map(assigneeOptionView) };
+    }
     default: {
       const sprintId = optionalString(args, 'sprint_id');
-      const projectId = optionalString(args, 'project_id');
+      const projectId = optionalId(args, 'project_id');
       const slug = optionalString(args, 'slug');
       if (sprintId !== undefined && (projectId !== undefined || slug !== undefined)) {
-        throw invalidArg('sprint_id', 'Pass sprint_id, or project_id and slug, not both.');
+        throw invalidArg('sprint_id', 'Pass sprint_id, or slug (with project_id for a project sprint), not both.');
       }
-      if (sprintId === undefined && (projectId === undefined || slug === undefined)) {
-        throw invalidArg('sprint_id', 'Pass sprint_id, or project_id and slug.');
+      if (sprintId === undefined && slug === undefined) {
+        throw invalidArg('sprint_id', 'Pass sprint_id, or slug (with project_id for a project sprint).');
       }
       const detail = await store.getSprint(
-        sprintId !== undefined ? { sprintId } : { projectId: projectId!, slug: slug! },
+        sprintId !== undefined
+          ? { sprintId }
+          : { ...(projectId !== undefined ? { projectId } : {}), slug: slug! },
         scope,
       );
       return { action, ...sprintDetailView(detail) };
@@ -469,17 +716,136 @@ async function runRead(
   }
 }
 
-async function runSprintWrite(
-  store: MemoryStore,
-  action: string,
-  args: Record<string, unknown>,
-  context: MemoryWriteContext,
-): Promise<Record<string, unknown>> {
+/** An id argument: a string, or a whole number (a record number). */
+function optionalId(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value)) return String(value);
+  if (typeof value !== 'string') throw invalidArg(key, `${key} must be an id or a ref.`);
+  return value;
+}
+
+function idArg(args: Record<string, unknown>, key: string): string {
+  return (optionalId(args, key) ?? args[key]) as string;
+}
+
+function bodyFormat(args: Record<string, unknown>): 'markdown' | 'notion' {
+  const value = optionalString(args, 'body_format');
+  if (value === undefined || value === 'markdown') return 'markdown';
+  if (value === 'notion') return 'notion';
+  throw invalidArg('body_format', 'body_format must be markdown or notion.');
+}
+
+/** The body as saved: Notion markup normalised when body_format=notion. */
+function bodyArg(value: unknown, format: 'markdown' | 'notion'): unknown {
+  return format === 'notion' && typeof value === 'string' ? normalizeNotionMarkup(value) : value;
+}
+
+/** A memory_write call's record change, from snake_case arguments. */
+export function memoryChangeFromArgs(action: string, args: Record<string, unknown>): MemoryChange {
   switch (action) {
+    case 'create': {
+      const format = bodyFormat(args);
+      return {
+        kind: 'create',
+        type: args.type as MemoryRecordType,
+        title: args.title as string,
+        ...(args.body !== undefined ? { body: bodyArg(args.body, format) as string } : {}),
+        ...(args.tags !== undefined ? { tags: args.tags as string[] } : {}),
+        ...(args.status !== undefined ? { status: args.status as string } : {}),
+        ...(args.fields !== undefined ? { fields: args.fields as Record<string, unknown> } : {}),
+        ...(args.parent_project_id !== undefined
+          ? { parentProjectId: idArg(args, 'parent_project_id') }
+          : {}),
+        ...(args.sprint_id !== undefined ? { sprintId: args.sprint_id as string } : {}),
+        ...(args.key !== undefined ? { key: args.key as string } : {}),
+        ...(args.assignee !== undefined ? { assignee: args.assignee as never } : {}),
+      };
+    }
+    case 'update': {
+      const sprintId = optionalString(args, 'sprint_id');
+      const backlog = optionalBoolean(args, 'backlog');
+      if (backlog === false) {
+        throw invalidArg('backlog', 'backlog only takes true (move the task to the backlog).');
+      }
+      if (sprintId !== undefined && backlog) {
+        throw invalidArg('sprint_id', 'Pass sprint_id or backlog: true, not both.');
+      }
+      const format = bodyFormat(args);
+      let patch = args.patch as Record<string, unknown> | undefined;
+      if (args.key !== undefined || args.assignee !== undefined) {
+        if (patch !== undefined && (typeof patch !== 'object' || patch === null)) {
+          throw invalidArg('patch', 'patch must be an object.');
+        }
+        patch = {
+          ...(patch ?? {}),
+          ...(args.key !== undefined ? { key: args.key } : {}),
+          ...(args.assignee !== undefined ? { assignee: args.assignee } : {}),
+        };
+      }
+      if (patch && typeof patch === 'object' && 'body' in patch) {
+        patch = { ...patch, body: bodyArg(patch.body, format) };
+      }
+      return {
+        kind: 'update',
+        id: idArg(args, 'id'),
+        expectedRevision: args.expected_revision as number,
+        reason: args.reason as string,
+        patch: patch as never,
+        ...(sprintId !== undefined ? { sprintId } : backlog ? { sprintId: null } : {}),
+      };
+    }
+    case 'archive':
+    case 'unarchive':
+      return {
+        kind: action,
+        id: idArg(args, 'id'),
+        reason: args.reason as string,
+        ...(args.expected_revision !== undefined
+          ? { expectedRevision: args.expected_revision as number }
+          : {}),
+      };
+    case 'link':
+      return {
+        kind: 'link',
+        fromId: idArg(args, 'from_id'),
+        toId: idArg(args, 'to_id'),
+        linkType: args.link_type as never,
+        ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
+        ...(args.replace_parent !== undefined
+          ? { replaceParent: args.replace_parent as boolean }
+          : {}),
+      };
+    default:
+      return {
+        kind: 'unlink',
+        fromId: idArg(args, 'from_id'),
+        toId: idArg(args, 'to_id'),
+        linkType: args.link_type as never,
+        reason: args.reason as string,
+      };
+  }
+}
+
+/** One write action's arguments (snake_case) as a store operation. */
+export function memoryOperationFromArgs(
+  action: MemoryBatchAction,
+  args: Record<string, unknown>,
+): MemoryBatchOperation {
+  switch (action) {
+    case 'create':
+    case 'update':
+    case 'archive':
+    case 'unarchive':
+    case 'link':
+    case 'unlink':
+      return { action, change: memoryChangeFromArgs(action, args) };
     case 'sprint_create': {
-      const sprint = await store.createSprint(
-        {
-          projectId: requiredString(args, 'project_id'),
+      const projectId = optionalId(args, 'project_id');
+      return {
+        action,
+        input: {
+          ...(projectId !== undefined ? { projectId } : {}),
           name: requiredString(args, 'name'),
           ...(args.slug !== undefined ? { slug: args.slug as string } : {}),
           ...(args.goal !== undefined ? { goal: args.goal as string } : {}),
@@ -488,57 +854,49 @@ async function runSprintWrite(
           ...(args.position !== undefined ? { position: args.position as number } : {}),
           ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
         },
-        context,
-      );
-      return { action, sprint: sprintView(sprint) };
+      };
     }
-    case 'sprint_update': {
-      const sprint = await store.updateSprint(
-        {
+    case 'sprint_update':
+      return {
+        action,
+        input: {
           sprintId: requiredString(args, 'sprint_id'),
           expectedRevision: args.expected_revision as number,
           reason: args.reason as string,
           patch: sprintPatchFromArgs(args.patch),
         },
-        context,
-      );
-      return { action, sprint: sprintView(sprint) };
-    }
-    case 'sprint_start': {
-      const sprint = await store.startSprint(
-        { sprintId: requiredString(args, 'sprint_id'), reason: args.reason as string },
-        context,
-      );
-      return { action, sprint: sprintView(sprint) };
-    }
+      };
+    case 'sprint_start':
+      return {
+        action,
+        input: {
+          sprintId: requiredString(args, 'sprint_id'),
+          ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
+        },
+      };
     case 'sprint_assign': {
       const sprintId = optionalString(args, 'sprint_id');
       const backlog = optionalBoolean(args, 'backlog');
-      const result = await store.assignSprint(
-        {
-          taskIds: args.task_ids as string[],
-          ...(sprintId !== undefined ? { sprintId } : {}),
-          ...(backlog !== undefined ? { backlog } : {}),
-          reason: args.reason as string,
-        },
-        context,
-      );
+      const taskIds = Array.isArray(args.task_ids)
+        ? (args.task_ids as unknown[]).map((id) =>
+            typeof id === 'number' && Number.isInteger(id) ? String(id) : id,
+          )
+        : args.task_ids;
       return {
         action,
-        sprint: result.sprint ? sprintView(result.sprint) : null,
-        moved: result.moved.map((record) => ({
-          id: record.id,
-          title: record.title,
-          revision: record.revision,
-          sprint_id: record.sprintId ?? null,
-        })),
-        unchanged_ids: result.unchangedIds,
+        input: {
+          taskIds: taskIds as string[],
+          ...(sprintId !== undefined ? { sprintId } : {}),
+          ...(backlog !== undefined ? { backlog } : {}),
+          ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
+        },
       };
     }
     case 'sprint_complete': {
       const unfinishedTo = optionalString(args, 'unfinished_to');
-      const result = await store.completeSprint(
-        {
+      return {
+        action,
+        input: {
           sprintId: requiredString(args, 'sprint_id'),
           ...(unfinishedTo !== undefined
             ? { unfinishedTo: unfinishedTo as 'backlog' | 'next_sprint' }
@@ -553,101 +911,197 @@ async function runSprintWrite(
           ...(args.dry_run !== undefined ? { dryRun: args.dry_run as boolean } : {}),
           ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
         },
-        context,
-      );
-      if (!result.completed) {
+      };
+    }
+    case 'sprint_archive':
+      return {
+        action,
+        input: { sprintId: requiredString(args, 'sprint_id'), reason: args.reason as string },
+      };
+    default:
+      return {
+        action: 'sprint_merge',
+        input: {
+          sourceSprintIds: args.source_sprint_ids as string[],
+          targetSprintId: requiredString(args, 'target_sprint_id'),
+          ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
+        },
+      };
+  }
+}
+
+/** Run one operation through the matching store method (not commitBatch). */
+async function runOperation(
+  store: MemoryStore,
+  operation: MemoryBatchOperation,
+  context: MemoryWriteContext,
+): Promise<MemoryBatchOperationResult> {
+  switch (operation.action) {
+    case 'create':
+    case 'update':
+    case 'archive':
+    case 'unarchive':
+    case 'link':
+    case 'unlink':
+      return store.commitChange({ ...context, change: operation.change });
+    case 'sprint_create':
+      return store.createSprint(operation.input, context);
+    case 'sprint_update':
+      return store.updateSprint(operation.input, context);
+    case 'sprint_start':
+      return store.startSprint(operation.input, context);
+    case 'sprint_assign':
+      return store.assignSprint(operation.input, context);
+    case 'sprint_complete':
+      return store.completeSprint(operation.input, context);
+    case 'sprint_archive':
+      return store.archiveSprint(operation.input, context);
+    default:
+      return store.mergeSprints(operation.input, context);
+  }
+}
+
+/** The tool payload for one write action's result. */
+export function memoryWriteResultView(
+  action: MemoryBatchAction,
+  result: MemoryBatchOperationResult,
+): Record<string, unknown> {
+  switch (action) {
+    case 'create':
+    case 'update':
+    case 'archive':
+    case 'unarchive':
+    case 'link':
+    case 'unlink':
+      return commitView(action, result as CommitResult);
+    case 'sprint_create':
+    case 'sprint_update':
+    case 'sprint_start':
+      return { action, sprint: sprintView(result as MemorySprint) };
+    case 'sprint_assign': {
+      const assigned = result as MemorySprintAssignResult;
+      return {
+        action,
+        sprint: assigned.sprint ? sprintView(assigned.sprint) : null,
+        moved: assigned.moved.map((record) => ({
+          id: record.id,
+          number: record.number ?? null,
+          ref: record.ref ?? null,
+          title: record.title,
+          revision: record.revision,
+          sprint_id: record.sprintId ?? null,
+          ...(record.url ? { url: record.url } : {}),
+        })),
+        unchanged_ids: assigned.unchangedIds,
+      };
+    }
+    case 'sprint_complete': {
+      const completed = result as MemorySprintCompleteResult;
+      if (!completed.completed) {
         return {
           action,
           completed: false,
           message:
             'Nothing changed. Unfinished tasks need a destination: call again with unfinished_to=backlog or unfinished_to=next_sprint (dry_run=false).',
-          preview: completionPreviewView(result.preview),
+          preview: completionPreviewView(completed.preview),
         };
       }
       return {
         action,
         completed: true,
-        sprint: sprintView(result.sprint),
-        completion_stats: result.stats,
-        next_sprint: result.nextSprint ? sprintView(result.nextSprint) : null,
-        moved_task_ids: result.movedTaskIds,
+        sprint: sprintView(completed.sprint),
+        completion_stats: completed.stats,
+        next_sprint: completed.nextSprint ? sprintView(completed.nextSprint) : null,
+        moved_task_ids: completed.movedTaskIds,
       };
     }
-    default: {
-      const result = await store.archiveSprint(
-        { sprintId: requiredString(args, 'sprint_id'), reason: args.reason as string },
-        context,
-      );
-      return { action, sprint: sprintView(result.sprint), moved_task_ids: result.movedTaskIds };
+    case 'sprint_archive': {
+      const archived = result as MemorySprintArchiveResult;
+      return { action, sprint: sprintView(archived.sprint), moved_task_ids: archived.movedTaskIds };
     }
+    default:
+      return { action, ...mergeResultView(result as MemorySprintMergeResult) };
   }
 }
 
-/** A memory_write call's record change, from snake_case arguments. */
-export function memoryChangeFromArgs(action: string, args: Record<string, unknown>): MemoryChange {
-  switch (action) {
-    case 'create':
-      return {
-        kind: 'create',
-        type: args.type as MemoryRecordType,
-        title: args.title as string,
-        ...(args.body !== undefined ? { body: args.body as string } : {}),
-        ...(args.tags !== undefined ? { tags: args.tags as string[] } : {}),
-        ...(args.status !== undefined ? { status: args.status as string } : {}),
-        ...(args.fields !== undefined ? { fields: args.fields as Record<string, unknown> } : {}),
-        ...(args.parent_project_id !== undefined
-          ? { parentProjectId: args.parent_project_id as string }
-          : {}),
-        ...(args.sprint_id !== undefined ? { sprintId: args.sprint_id as string } : {}),
-      };
-    case 'update': {
-      const sprintId = optionalString(args, 'sprint_id');
-      const backlog = optionalBoolean(args, 'backlog');
-      if (backlog === false) {
-        throw invalidArg('backlog', 'backlog only takes true (move the task to the backlog).');
-      }
-      if (sprintId !== undefined && backlog) {
-        throw invalidArg('sprint_id', 'Pass sprint_id or backlog: true, not both.');
-      }
-      return {
-        kind: 'update',
-        id: args.id as string,
-        expectedRevision: args.expected_revision as number,
-        reason: args.reason as string,
-        patch: args.patch as never,
-        ...(sprintId !== undefined ? { sprintId } : backlog ? { sprintId: null } : {}),
-      };
-    }
-    case 'archive':
-    case 'unarchive':
-      return {
-        kind: action,
-        id: args.id as string,
-        reason: args.reason as string,
-        ...(args.expected_revision !== undefined
-          ? { expectedRevision: args.expected_revision as number }
-          : {}),
-      };
-    case 'link':
-      return {
-        kind: 'link',
-        fromId: args.from_id as string,
-        toId: args.to_id as string,
-        linkType: args.link_type as never,
-        ...(args.reason !== undefined ? { reason: args.reason as string } : {}),
-        ...(args.replace_parent !== undefined
-          ? { replaceParent: args.replace_parent as boolean }
-          : {}),
-      };
-    default:
-      return {
-        kind: 'unlink',
-        fromId: args.from_id as string,
-        toId: args.to_id as string,
-        linkType: args.link_type as never,
-        reason: args.reason as string,
-      };
+/** Check one batch operation's shape and arguments; returns it as a store operation. */
+function batchOperation(
+  tool: string,
+  raw: unknown,
+  index: number,
+): MemoryBatchOperation {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new MemoryError('validation_failed', `operations[${index}] must be an object.`, {
+      field: 'operations',
+      index,
+    });
   }
+  const { client_ref: clientRef, ...args } = raw as Record<string, unknown>;
+  const action = typeof args.action === 'string' ? args.action : '';
+  if (!(MEMORY_BATCH_ACTIONS as readonly string[]).includes(action)) {
+    throw new MemoryError(
+      'validation_failed',
+      `operations[${index}].action must be one of: ${MEMORY_BATCH_ACTIONS.join(', ')}.`,
+      { field: 'operations', index },
+    );
+  }
+  const unknown = checkArguments(`${tool} operations[${index}]`, action, args, MEMORY_WRITE_ACTION_ARGS);
+  if (unknown) {
+    throw new MemoryError('validation_failed', unknown, { field: 'operations', index });
+  }
+  const missing = missingArgsError(`${tool} operations[${index}]`, action, args);
+  if (missing) {
+    throw new MemoryError(missing.code, missing.message, { ...missing.details, index });
+  }
+  if (clientRef !== undefined && typeof clientRef !== 'string') {
+    throw new MemoryError('validation_failed', `operations[${index}].client_ref must be text.`, {
+      field: 'client_ref',
+      index,
+    });
+  }
+  return {
+    ...memoryOperationFromArgs(action as MemoryBatchAction, args),
+    ...(clientRef !== undefined ? { clientRef } : {}),
+  };
+}
+
+async function runBatch(
+  store: MemoryStore,
+  tool: string,
+  args: Record<string, unknown>,
+  context: MemoryWriteContext,
+  names: MemoryToolNames,
+): Promise<Record<string, unknown>> {
+  if (!Array.isArray(args.operations) || args.operations.length === 0) {
+    throw invalidArg('operations', 'operations must list 1 or more operations.');
+  }
+  if (args.operations.length > MEMORY_LIMITS.batchMax) {
+    throw invalidArg(
+      'operations',
+      `operations can list at most ${MEMORY_LIMITS.batchMax} operations per batch.`,
+    );
+  }
+  const atomic = optionalBoolean(args, 'atomic');
+  const operations = args.operations.map((raw, index) => batchOperation(tool, raw, index));
+  const result = await store.commitBatch(
+    { operations, ...(atomic !== undefined ? { atomic } : {}) },
+    context,
+  );
+  return {
+    action: 'batch',
+    atomic: result.atomic,
+    ok: result.results.every((item) => item.ok),
+    results: result.results.map((item) =>
+      item.ok
+        ? {
+            index: item.index,
+            ok: true,
+            result: memoryWriteResultView(item.action, item.result),
+          }
+        : { index: item.index, ok: false, error: memoryErrorBody(item.error, names) },
+    ),
+    client_refs: result.clientRefs,
+  };
 }
 
 /**
@@ -698,14 +1152,14 @@ export async function callMemoryTool(
     if (kind === 'read') {
       return { ok: true, payload: await runRead(store, action, args, context) };
     }
-    if (action.startsWith('sprint_')) {
-      return { ok: true, payload: await runSprintWrite(store, action, args, writeContext) };
+    const missing = missingArgsError(tool, action, args);
+    if (missing) throw missing;
+    if (action === 'batch') {
+      return { ok: true, payload: await runBatch(store, tool, args, writeContext, names) };
     }
-    const result = await store.commitChange({
-      ...writeContext,
-      change: memoryChangeFromArgs(action, args),
-    });
-    return { ok: true, payload: commitView(action, result) };
+    const operation = memoryOperationFromArgs(action as MemoryBatchAction, args);
+    const result = await runOperation(store, operation, writeContext);
+    return { ok: true, payload: memoryWriteResultView(operation.action, result) };
   } catch (error) {
     if (isMemoryError(error)) {
       return { ok: false, error: memoryErrorBody(error, names) };

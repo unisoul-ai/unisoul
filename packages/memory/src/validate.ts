@@ -6,15 +6,16 @@ import { containsSecret } from '@unisoul-ai/knowledge';
 import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
-  MEMORY_DEFAULT_TASK_PRIORITY,
   MEMORY_FIELD_KEYS,
   MEMORY_LIMITS,
   MEMORY_LINK_TYPES,
+  MEMORY_PROJECT_KEY_PATTERN,
   MEMORY_RECORD_TYPES,
   MEMORY_STATUSES_BY_TYPE,
   MEMORY_TASK_PRIORITIES,
   MemoryError,
   type MemoryActor,
+  type MemoryAssigneeInput,
   type MemoryCreateChange,
   type MemoryFields,
   type MemoryLinkType,
@@ -48,6 +49,165 @@ export function normalizeMemoryId(value: unknown, field: string): string {
     fail(field, `${field} must be a record id (uuid).`);
   }
   return value.toLowerCase();
+}
+
+/** A record reference: a uuid, or a number from `KEY-12`, `#12` or `12`. */
+export type MemoryRecordRef = { id: string } | { number: number; key: string | null };
+
+const REF_PATTERN = /^([A-Za-z][A-Za-z0-9]{1,5})-(\d{1,9})$/;
+const NUMBER_PATTERN = /^#?(\d{1,9})$/;
+
+/** True when `value` reads as a readable ref (KEY-12 or #12), not a uuid or a bare number. */
+export function looksLikeMemoryRef(value: string): boolean {
+  const text = value.trim();
+  return REF_PATTERN.test(text) || /^#\d{1,9}$/.test(text);
+}
+
+/**
+ * Parse an id argument that may be a uuid, `KEY-n`, `#n` or `n` (a string or a
+ * whole number). The key in `KEY-n` is informational: numbers are unique per
+ * workspace, so a task moved to another project still resolves by number.
+ */
+export function parseMemoryRecordRef(value: unknown, field: string): MemoryRecordRef {
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 1) return { number: value, key: null };
+  } else if (typeof value === 'string') {
+    const text = value.trim();
+    if (UUID_PATTERN.test(text)) return { id: text.toLowerCase() };
+    const ref = REF_PATTERN.exec(text);
+    if (ref && Number(ref[2]) >= 1) return { number: Number(ref[2]), key: ref[1]!.toUpperCase() };
+    const plain = NUMBER_PATTERN.exec(text);
+    if (plain && Number(plain[1]) >= 1) return { number: Number(plain[1]), key: null };
+  }
+  return fail(field, `${field} must be a record id (uuid) or a ref like DEV-12, #12 or 12.`);
+}
+
+/** A project key: upper-cased, then 1 upper-case letter and 1 to 5 letters or digits. */
+export function normalizeProjectKey(value: unknown, field = 'key'): string {
+  if (typeof value !== 'string') {
+    fail(field, `${field} must be text.`);
+  }
+  const key = value.trim().toUpperCase();
+  if (!MEMORY_PROJECT_KEY_PATTERN.test(key)) {
+    fail(
+      field,
+      `${field} must be 2 to 6 letters or digits starting with a letter, for example DEV or WEB2.`,
+    );
+  }
+  return key;
+}
+
+/**
+ * A key from a project title: the initials of its words when there are two or
+ * more (Website relaunch -> WR), else the first three letters (Development ->
+ * DEV). Always matches MEMORY_PROJECT_KEY_PATTERN.
+ */
+export function deriveProjectKey(title: string): string {
+  const words = title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean);
+  let key = '';
+  if (words.length >= 2) {
+    key = words.map((word) => word[0]).join('');
+  }
+  if (key.length < 2) {
+    key = (words[0] ?? '').slice(0, 3);
+  }
+  key = key.replace(/^[0-9]+/, '');
+  if (key.length === 0) key = 'P';
+  if (key.length < 2) key = `${key}X`.slice(0, 2);
+  key = key.slice(0, 6);
+  return MEMORY_PROJECT_KEY_PATTERN.test(key) ? key : 'PRJ';
+}
+
+/** `base` if free, else base2, base3, ... trimmed so the result stays 6 characters or fewer. */
+export function dedupeProjectKey(base: string, taken: (key: string) => boolean): string {
+  if (!taken(base)) return base;
+  for (let n = 2; n < 1_000_000; n += 1) {
+    const suffix = String(n);
+    const candidate = `${base.slice(0, 6 - suffix.length)}${suffix}`;
+    if (MEMORY_PROJECT_KEY_PATTERN.test(candidate) && !taken(candidate)) return candidate;
+  }
+  return fail('key', 'Could not find a free project key.');
+}
+
+/** A normalised assignee write: a link, text, or nobody. */
+export type NormalizedAssignee =
+  | { kind: 'member'; id: string; name: string | null }
+  | { kind: 'agent'; id: string; name: string | null }
+  | { kind: 'text'; name: string }
+  | { kind: 'none' };
+
+const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+function assigneeName(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') fail('assignee.name', 'assignee.name must be text.');
+  const name = value.trim();
+  if (name.length < 1 || name.length > MEMORY_LIMITS.assigneeMax) {
+    fail('assignee.name', `assignee.name must be 1 to ${MEMORY_LIMITS.assigneeMax} characters.`);
+  }
+  return name;
+}
+
+/**
+ * Shape checks for an assignee write. `{user_id}` / `{userId}` links a member,
+ * `{agent_connection_id}` / `{agentConnectionId}` (or `{agent_id}` locally)
+ * links an Agent, text stays free text, null clears.
+ */
+export function normalizeAssigneeInput(value: MemoryAssigneeInput | unknown): NormalizedAssignee {
+  if (value === null) return { kind: 'none' };
+  if (typeof value === 'string') {
+    const name = value.trim();
+    if (name.length === 0) return { kind: 'none' };
+    if (name.length > MEMORY_LIMITS.assigneeMax) {
+      fail('assignee', `assignee must be 1 to ${MEMORY_LIMITS.assigneeMax} characters.`);
+    }
+    return { kind: 'text', name };
+  }
+  if (!isPlainObject(value)) {
+    return fail(
+      'assignee',
+      'assignee must be {user_id}, {agent_connection_id}, text, or null to clear it.',
+    );
+  }
+  const userId = value.userId ?? value.user_id;
+  const agentId = value.agentConnectionId ?? value.agent_connection_id ?? value.agent_id;
+  const allowed = [
+    'userId',
+    'user_id',
+    'agentConnectionId',
+    'agent_connection_id',
+    'agent_id',
+    'name',
+  ];
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      fail(`assignee.${key}`, `assignee.${key} is not allowed. Use user_id, agent_connection_id or name.`);
+    }
+  }
+  const name = assigneeName(value.name);
+  if ((userId === undefined) === (agentId === undefined)) {
+    fail('assignee', 'assignee takes exactly one of user_id or agent_connection_id.');
+  }
+  if (userId !== undefined) {
+    return { kind: 'member', id: normalizeMemoryId(userId, 'assignee.user_id'), name };
+  }
+  if (typeof agentId !== 'string') {
+    return fail('assignee.agent_connection_id', 'assignee.agent_connection_id must be text.');
+  }
+  const id = agentId.trim();
+  if (UUID_PATTERN.test(id)) return { kind: 'agent', id: id.toLowerCase(), name };
+  if (!AGENT_ID_PATTERN.test(id) || id.length > MEMORY_LIMITS.agentIdMax) {
+    fail(
+      'assignee.agent_connection_id',
+      `assignee.agent_connection_id must be a uuid or an Agent id of letters, digits and . _ : - (at most ${MEMORY_LIMITS.agentIdMax}).`,
+    );
+  }
+  return { kind: 'agent', id, name };
 }
 
 export function normalizeTitle(value: unknown): string {
@@ -243,17 +403,10 @@ function assertKnownKeys(type: MemoryRecordType, fields: Record<string, unknown>
   }
 }
 
-function withDefaults(type: MemoryRecordType, fields: MemoryFields): MemoryFields {
-  if (type === 'task' && fields.priority === undefined) {
-    return { ...fields, priority: MEMORY_DEFAULT_TASK_PRIORITY };
-  }
-  return fields;
-}
-
-/** Validated `fields` for a new record, with defaults applied. */
+/** Validated `fields` for a new record. A task without a priority has none. */
 export function normalizeFields(type: MemoryRecordType, value: unknown): MemoryFields {
   if (value === undefined || value === null) {
-    return withDefaults(type, {});
+    return {};
   }
   if (!isPlainObject(value)) {
     fail('fields', 'fields must be an object.');
@@ -266,10 +419,10 @@ export function normalizeFields(type: MemoryRecordType, value: unknown): MemoryF
     }
     out[key] = fieldValue(type, key, raw);
   }
-  return withDefaults(type, out);
+  return out;
 }
 
-/** Merge a fields patch into existing fields. `null` clears an optional field. */
+/** Merge a fields patch into existing fields. `null` clears a field, priority included. */
 export function mergeFieldsPatch(
   type: MemoryRecordType,
   existing: MemoryFields,
@@ -290,7 +443,7 @@ export function mergeFieldsPatch(
     }
     out[key] = fieldValue(type, key, raw);
   }
-  return withDefaults(type, out);
+  return out;
 }
 
 export function normalizeReason(value: unknown, required: boolean): string | null {
@@ -408,14 +561,17 @@ export function assertUpdatePatchShape(patch: unknown): asserts patch is MemoryU
   if (!isPlainObject(patch)) {
     fail('patch', 'patch must be an object.');
   }
-  const allowed = ['title', 'body', 'tags', 'status', 'fields'];
+  const allowed = ['title', 'body', 'tags', 'status', 'fields', 'key', 'assignee'];
   for (const key of Object.keys(patch)) {
     if (!allowed.includes(key)) {
       fail(`patch.${key}`, `patch.${key} cannot be changed. Allowed: ${allowed.join(', ')}.`);
     }
   }
   if (Object.values(patch).every((value) => value === undefined)) {
-    fail('patch', 'patch is empty: change at least one of title, body, tags, status or fields.');
+    fail(
+      'patch',
+      'patch is empty: change at least one of title, body, tags, status, fields, key or assignee.',
+    );
   }
 }
 

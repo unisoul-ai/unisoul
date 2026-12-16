@@ -16,10 +16,18 @@ interface State {
   revisions: Array<MemoryRevision & { workspaceId: string }>;
   links: Map<string, MemoryLink>;
   sprints: Map<string, MemorySprint>;
+  /** Next record number per workspace. */
+  counters: Map<string, number>;
 }
 
 function emptyState(): State {
-  return { records: new Map(), revisions: [], links: new Map(), sprints: new Map() };
+  return {
+    records: new Map(),
+    revisions: [],
+    links: new Map(),
+    sprints: new Map(),
+    counters: new Map(),
+  };
 }
 
 function cloneState(state: State): State {
@@ -54,9 +62,36 @@ export class InMemoryBackend implements MemoryBackend {
     return found && found.workspaceId === workspaceId ? copy(found) : null;
   }
 
+  getRecordByNumber(workspaceId: string, number: number): MemoryRecord | null {
+    for (const record of this.state.records.values()) {
+      if (record.workspaceId === workspaceId && record.number === number) return copy(record);
+    }
+    return null;
+  }
+
+  allocateRecordNumber(workspaceId: string): number {
+    const next = this.state.counters.get(workspaceId) ?? 1;
+    this.state.counters.set(workspaceId, next + 1);
+    return next;
+  }
+
   insertRecord(record: MemoryRecord): void {
     if (this.state.records.has(record.id)) {
       throw new Error(`duplicate memory record id ${record.id}`);
+    }
+    for (const other of this.state.records.values()) {
+      if (other.workspaceId !== record.workspaceId) continue;
+      if (record.number != null && other.number === record.number) {
+        throw new Error(`duplicate memory record number ${record.number}`);
+      }
+      if (
+        record.type === 'project' &&
+        other.type === 'project' &&
+        record.key != null &&
+        other.key === record.key
+      ) {
+        throw new Error(`duplicate project key ${record.key}`);
+      }
     }
     this.state.records.set(record.id, copy(record));
   }
@@ -90,6 +125,17 @@ export class InMemoryBackend implements MemoryBackend {
       throw new Error(`duplicate revision ${revision.revision} for ${revision.recordId}`);
     }
     this.state.revisions.push({ ...copy(revision), workspaceId });
+  }
+
+  listRevisionAgents(workspaceId: string): Array<{ agentConnectionId: string; name: string }> {
+    const latest = new Map<string, { name: string; at: number }>();
+    for (const row of this.state.revisions) {
+      if (row.workspaceId !== workspaceId || !row.agentConnectionId) continue;
+      const at = row.createdAt.getTime();
+      const seen = latest.get(row.agentConnectionId);
+      if (!seen || at >= seen.at) latest.set(row.agentConnectionId, { name: row.actorName, at });
+    }
+    return [...latest].map(([agentConnectionId, { name }]) => ({ agentConnectionId, name }));
   }
 
   listRevisions(workspaceId: string, recordId: string): MemoryRevision[] {
@@ -136,7 +182,7 @@ export class InMemoryBackend implements MemoryBackend {
       .filter(
         (sprint) =>
           sprint.workspaceId === workspaceId &&
-          (query.projectId === undefined || sprint.projectId === query.projectId) &&
+          (query.projectId === undefined || (sprint.projectId ?? null) === query.projectId) &&
           (query.includeArchived || sprint.archivedAt === null),
       )
       .sort(compareSprints)

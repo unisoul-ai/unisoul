@@ -36,7 +36,21 @@ export const MEMORY_TYPES_WITH_ARCHIVED_STATUS: readonly MemoryRecordType[] = ['
 
 export const MEMORY_TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
 export type MemoryTaskPriority = (typeof MEMORY_TASK_PRIORITIES)[number];
+/**
+ * @deprecated New tasks no longer default to a priority: a task without one has
+ * no priority (`null`). Kept for callers that still import it.
+ */
 export const MEMORY_DEFAULT_TASK_PRIORITY: MemoryTaskPriority = 'medium';
+/** The search `priority` value that finds tasks with no priority. */
+export const MEMORY_NO_PRIORITY = 'none';
+/** Sort order for priority sorting: no priority sorts after low. */
+export const MEMORY_PRIORITY_SORT_ORDER: readonly (MemoryTaskPriority | null)[] = [
+  'urgent',
+  'high',
+  'medium',
+  'low',
+  null,
+];
 
 /** Allowed `fields` keys per type. Unknown keys are rejected. */
 export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly string[]>> = {
@@ -67,7 +81,15 @@ export const MEMORY_LIMITS = {
   historyLimitDefault: 20,
   historyLimitMax: 100,
   queryMax: 500,
+  /** Operations in one batch write. */
+  batchMax: 100,
+  clientRefMax: 80,
+  /** Local Agent ids that are not uuids (assignees). */
+  agentIdMax: 120,
 } as const;
+
+/** Project keys: an upper-case letter, then 1 to 5 upper-case letters or digits (DEV, WEB2). */
+export const MEMORY_PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,5}$/;
 
 export const MEMORY_ERROR_CODES = [
   'validation_failed',
@@ -108,7 +130,8 @@ export function isMemoryError(error: unknown): error is MemoryError {
 }
 
 export interface TaskFields {
-  priority: MemoryTaskPriority;
+  /** Absent when the task has no priority. */
+  priority?: MemoryTaskPriority;
   area?: string;
   assignee?: string;
   /** YYYY-MM-DD */
@@ -123,7 +146,7 @@ export interface DecisionFields {
 
 export type MemoryFields = Record<string, unknown>;
 
-/** Patch values: `null` clears an optional field (priority resets to the default). */
+/** Patch values: `null` clears an optional field (priority included: the task then has none). */
 export type MemoryFieldsPatch = Record<string, unknown>;
 
 /**
@@ -169,8 +192,43 @@ export interface MemoryCreateChange {
    * active `contains` link are written in one transaction.
    */
   parentProjectId?: string;
-  /** Tasks only, with parentProjectId: a planned or active sprint of that project. */
+  /**
+   * Tasks only: a planned or active sprint. A project sprint needs parentProjectId
+   * of that project; a workspace sprint takes any task.
+   */
   sprintId?: string;
+  /** Projects only: the key used in task refs (DEV-12). Derived from the title when omitted. */
+  key?: string;
+  /** Tasks only: a linked person or Agent, free text, or null for nobody. */
+  assignee?: MemoryAssigneeInput;
+}
+
+/**
+ * Who a task is assigned to, as a write takes it: a workspace member
+ * (`userId`), an Agent (`agentConnectionId`; locally any Agent id), free text,
+ * or null for nobody. `name` is needed for an Agent the store has not seen.
+ */
+export type MemoryAssigneeInput =
+  | string
+  | null
+  | { userId: string; name?: string }
+  | { agentConnectionId: string; name?: string };
+
+export const MEMORY_ASSIGNEE_KINDS = ['member', 'agent', 'text'] as const;
+export type MemoryAssigneeKind = (typeof MEMORY_ASSIGNEE_KINDS)[number];
+
+/** Who a task is assigned to, as reads return it. `fields.assignee` mirrors `name`. */
+export interface MemoryAssignee {
+  kind: MemoryAssigneeKind;
+  /** The member's user id or the Agent id. Absent for text. */
+  id?: string;
+  name: string;
+}
+
+/** A person or Agent a task can be assigned to, for the `assignees` read. */
+export interface MemoryAssigneeOption extends MemoryAssignee {
+  /** Open tasks assigned to them now. */
+  taskCount: number;
 }
 
 export interface MemoryUpdatePatch {
@@ -179,6 +237,10 @@ export interface MemoryUpdatePatch {
   tags?: string[];
   status?: string;
   fields?: MemoryFieldsPatch;
+  /** Projects only: a new key. Old refs keep resolving by number. */
+  key?: string;
+  /** Tasks only: change the assignee (null clears it). */
+  assignee?: MemoryAssigneeInput;
 }
 
 export interface MemoryUpdateChange {
@@ -276,6 +338,18 @@ export interface MemoryRecord extends MemoryRecordContent {
   archivedAt: Date | null;
   /** Tasks: the sprint the task is in. null = backlog. */
   sprintId?: string | null;
+  /** Workspace-wide record number (DEV-<number>). Every record type has one. */
+  number?: number | null;
+  /** Projects: the key used in refs, e.g. DEV. */
+  key?: string | null;
+  /** Readable ref: `<project key>-<number>` inside a project, else `#<number>`. Set on reads. */
+  ref?: string | null;
+  /** Tasks: the linked workspace member, if any. fields.assignee holds the name. */
+  assigneeUserId?: string | null;
+  /** Tasks: the linked Agent, if any. fields.assignee holds the name. */
+  assigneeAgentConnectionId?: string | null;
+  /** Web link to the record. Only set when the store has a web base URL. */
+  url?: string;
 }
 
 export interface MemoryLink {
@@ -322,6 +396,9 @@ export interface MemoryLinkView {
     title: string;
     status: string;
     archived: boolean;
+    number?: number | null;
+    ref?: string | null;
+    url?: string;
   };
 }
 
@@ -335,11 +412,21 @@ export interface MemorySearchOptions {
   query?: string;
   type?: MemoryRecordType;
   status?: string;
-  priority?: MemoryTaskPriority;
+  /** A priority, or `none` for tasks without one. */
+  priority?: MemoryTaskPriority | typeof MEMORY_NO_PRIORITY;
   tag?: string;
   projectId?: string;
   /** Tasks whose fields.assignee matches, case-insensitive after trim. */
   assignee?: string;
+  /** Tasks linked to this member or Agent id. */
+  assigneeId?: string;
+  /**
+   * Tasks assigned to the caller: its Agent connection, else its user, else
+   * (locally) an Agent or text assignee with the caller's name.
+   */
+  assignedToMe?: boolean;
+  /** `priority` sorts urgent first and tasks without a priority last. Default: relevance or recency. */
+  sort?: 'priority';
   /** Tasks whose fields.area matches, case-insensitive after trim. */
   area?: string;
   /** ISO 8601 date (YYYY-MM-DD, 00:00Z) or datetime with Z or an offset; updated_at >= it. */
@@ -347,8 +434,9 @@ export interface MemorySearchOptions {
   /** Tasks in this sprint. */
   sprintId?: string;
   /**
-   * `backlog` (tasks with no sprint), `active` (tasks in an active sprint) or a sprint
-   * slug, which needs projectId.
+   * `backlog` (tasks with no sprint), `active` or `current` (tasks in an active
+   * sprint), `next` or `future` (by sprint label), or a sprint slug: a project
+   * sprint with projectId, else a workspace sprint.
    */
   sprint?: string;
   includeArchived?: boolean;
@@ -360,6 +448,10 @@ export interface MemorySprintRef {
   id: string;
   name: string;
   status: MemorySprintStatus;
+  label?: MemorySprintLabel;
+  /** null for a workspace sprint. */
+  projectId?: string | null;
+  url?: string;
 }
 
 export interface MemorySearchHit {
@@ -399,6 +491,7 @@ export interface MemoryRevision {
 export interface MemoryParentProject {
   id: string;
   title: string;
+  key?: string | null;
 }
 
 export interface MemorySummaryOptions {
@@ -426,6 +519,23 @@ export interface MemorySummary {
 export const MEMORY_SPRINT_STATUSES = ['planned', 'active', 'completed'] as const;
 export type MemorySprintStatus = (typeof MEMORY_SPRINT_STATUSES)[number];
 
+/**
+ * Labels people expect. Stored statuses stay planned, active and completed:
+ * active is Current, the first planned sprint by position is Next, later
+ * planned sprints are Future, completed is Done.
+ */
+export const MEMORY_SPRINT_LABELS = ['Current', 'Next', 'Future', 'Done'] as const;
+export type MemorySprintLabel = (typeof MEMORY_SPRINT_LABELS)[number];
+
+/** Read filter aliases: current = active, next and future by label, done = completed. */
+export const MEMORY_SPRINT_STATUS_ALIASES = ['current', 'next', 'future', 'done'] as const;
+export type MemorySprintStatusFilter =
+  | MemorySprintStatus
+  | (typeof MEMORY_SPRINT_STATUS_ALIASES)[number];
+
+/** Which sprints `listSprints` returns when no project is given. */
+export type MemorySprintListScope = 'workspace' | 'all';
+
 /** Task statuses that count as finished when a sprint completes. */
 export const MEMORY_SPRINT_FINISHED_STATUSES: readonly string[] = ['done', 'archived'];
 
@@ -436,6 +546,8 @@ export const MEMORY_SPRINT_LIMITS = {
   assignMax: 50,
   /** Tasks returned with one sprint read. */
   sprintTasksMax: 500,
+  /** Source sprints in one sprint_merge. */
+  mergeSourcesMax: 20,
 } as const;
 
 export interface MemorySprintCompletionStats {
@@ -451,7 +563,8 @@ export interface MemorySprintCompletionStats {
 export interface MemorySprint {
   id: string;
   workspaceId: string;
-  projectId: string;
+  /** The project, or null for a workspace sprint that takes tasks from any project. */
+  projectId: string | null;
   name: string;
   slug: string;
   goal: string | null;
@@ -473,6 +586,12 @@ export interface MemorySprint {
   updatedByAgentConnectionId: string | null;
   updatedByUserId: string | null;
   updatedByName: string;
+  /** Set when sprint_merge folded this sprint into another. */
+  mergedIntoSprintId?: string | null;
+  /** Current, Next, Future or Done. Set on reads. */
+  label?: MemorySprintLabel;
+  /** Web link. Only set when the store has a web base URL. */
+  url?: string;
 }
 
 /** A sprint plus live task counts (all tasks in the sprint, archived tasks under `archived`). */
@@ -488,7 +607,8 @@ export interface MemorySprintDetail {
 }
 
 export interface MemorySprintCreateInput {
-  projectId: string;
+  /** Omit (or null) for a workspace sprint. */
+  projectId?: string | null;
   name: string;
   slug?: string;
   goal?: string | null;
@@ -546,4 +666,112 @@ export interface MemorySprintAssignResult {
 export interface MemorySprintArchiveResult {
   sprint: MemorySprint;
   movedTaskIds: string[];
+}
+
+export interface MemorySprintMergeInput {
+  sourceSprintIds: string[];
+  targetSprintId: string;
+  reason?: string;
+}
+
+export interface MemorySprintMergeResult {
+  sprint: MemorySprint;
+  /**
+   * The sources after the merge: planned and active sources are archived with
+   * their tasks moved; completed sources keep their tasks and are marked merged.
+   */
+  sources: MemorySprint[];
+  movedTaskIds: string[];
+}
+
+/** A board: which sprint, which tasks, grouped by status. */
+export interface MemoryBoardInput {
+  sprintId?: string;
+  /** active, current, next or a sprint slug. A slug or alias with projectId looks in that project first. */
+  sprint?: string;
+  /** Only tasks of this project. */
+  projectId?: string;
+}
+
+export interface MemoryBoardTask {
+  task: MemoryRecord;
+  project: { id: string; title: string; key: string | null; ref: string | null } | null;
+}
+
+export interface MemoryBoard {
+  sprint: MemorySprintWithCounts;
+  /** Task statuses in board order, each with its tasks. */
+  columns: Array<{ status: string; tasks: MemoryBoardTask[] }>;
+  tasksTruncated: boolean;
+}
+
+// ------------------------------------------------------------------ batch
+
+/** Write actions a batch can run. */
+export const MEMORY_BATCH_ACTIONS = [
+  'create',
+  'update',
+  'archive',
+  'unarchive',
+  'link',
+  'unlink',
+  'sprint_create',
+  'sprint_update',
+  'sprint_start',
+  'sprint_assign',
+  'sprint_complete',
+  'sprint_archive',
+  'sprint_merge',
+] as const;
+export type MemoryBatchAction = (typeof MEMORY_BATCH_ACTIONS)[number];
+
+/**
+ * One operation of a batch. Any id in it may be `@<client_ref>` of an earlier
+ * operation, which the store swaps for that operation's id when it runs.
+ */
+export type MemoryBatchOperation = { clientRef?: string } & (
+  | { action: 'create' | 'update' | 'archive' | 'unarchive' | 'link' | 'unlink'; change: MemoryChange }
+  | { action: 'sprint_create'; input: MemorySprintCreateInput }
+  | {
+      action: 'sprint_update';
+      input: {
+        sprintId: string;
+        expectedRevision: number;
+        reason: string;
+        patch: MemorySprintPatch;
+      };
+    }
+  | { action: 'sprint_start'; input: { sprintId: string; reason?: string } }
+  | {
+      action: 'sprint_assign';
+      input: { taskIds: string[]; sprintId?: string | null; backlog?: boolean; reason?: string };
+    }
+  | { action: 'sprint_complete'; input: MemorySprintCompleteInput }
+  | { action: 'sprint_archive'; input: { sprintId: string; reason: string } }
+  | { action: 'sprint_merge'; input: MemorySprintMergeInput }
+);
+
+export interface MemoryBatchInput {
+  operations: MemoryBatchOperation[];
+  /** Default true: all operations commit together or none do. */
+  atomic?: boolean;
+}
+
+export type MemoryBatchOperationResult =
+  | CommitResult
+  | MemorySprint
+  | MemorySprintAssignResult
+  | MemorySprintCompleteResult
+  | MemorySprintArchiveResult
+  | MemorySprintMergeResult;
+
+export type MemoryBatchItem =
+  | { index: number; action: MemoryBatchAction; ok: true; result: MemoryBatchOperationResult }
+  | { index: number; action: MemoryBatchAction; ok: false; error: MemoryError };
+
+export interface MemoryBatchResult {
+  atomic: boolean;
+  results: MemoryBatchItem[];
+  /** client_ref to the id (and ref, for records) it stands for. */
+  clientRefs: Record<string, { id: string; ref: string | null }>;
 }

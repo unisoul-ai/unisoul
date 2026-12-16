@@ -14,23 +14,43 @@ import {
   normalizeSprintName,
   normalizeSprintPosition,
   normalizeSprintSlug,
+  memorySprintLabel,
+  parseSprintStatusFilter,
   sprintArchivedReason,
   sprintCompletedReason,
   sprintCounts,
+  sprintMatchesStatusFilter,
+  sprintMergedReason,
   sprintSlugFromName,
 } from './sprints.js';
+import { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
   MEMORY_LIMITS,
   MEMORY_RECORD_TYPES,
+  MEMORY_BATCH_ACTIONS,
+  MEMORY_NO_PRIORITY,
+  MEMORY_PRIORITY_SORT_ORDER,
   MEMORY_SPRINT_LIMITS,
+  MEMORY_STATUSES_BY_TYPE,
   MEMORY_TASK_PRIORITIES,
   MEMORY_TYPES_WITH_ARCHIVED_STATUS,
   MemoryError,
+  isMemoryError,
   type CommitChangeInput,
   type CommitResult,
   type MemoryArchiveChange,
+  type MemoryAssigneeInput,
+  type MemoryAssigneeOption,
+  type MemoryBatchInput,
+  type MemoryBatchItem,
+  type MemoryBatchOperation,
+  type MemoryBatchOperationResult,
+  type MemoryBatchResult,
+  type MemoryBoard,
+  type MemoryBoardInput,
+  type MemoryBoardTask,
   type MemoryHistoryOptions,
   type MemoryLink,
   type MemoryLinkChange,
@@ -57,6 +77,9 @@ import {
   type MemorySprintCompletionStats,
   type MemorySprintCreateInput,
   type MemorySprintDetail,
+  type MemorySprintListScope,
+  type MemorySprintMergeInput,
+  type MemorySprintMergeResult,
   type MemorySprintPatch,
   type MemorySprintRef,
   type MemorySprintWithCounts,
@@ -73,8 +96,14 @@ import {
   assertUpdatePatchShape,
   isMemoryLinkType,
   isMemoryRecordType,
+  dedupeProjectKey,
+  deriveProjectKey,
+  looksLikeMemoryRef,
+  normalizeAssigneeInput,
   normalizeExpectedRevision,
   normalizeMemoryId,
+  normalizeProjectKey,
+  parseMemoryRecordRef,
   normalizeReason,
   normalizeStatus,
   normalizeTags,
@@ -82,6 +111,7 @@ import {
   normalizeUpdatedSince,
   validateCreate,
   type NormalizedActor,
+  type NormalizedAssignee,
 } from './validate.js';
 
 /** The reason stored on the contains link written by create with parentProjectId. */
@@ -134,8 +164,28 @@ function snapshotOf(record: MemoryRecord): MemorySnapshot {
     archived_at: record.archivedAt ? record.archivedAt.toISOString() : null,
     // Task snapshots carry the sprint so history shows sprint moves.
     ...(record.type === 'task' ? { sprint_id: record.sprintId ?? null } : {}),
+    // Keys and linked assignees only when set, so older snapshots hash the same.
+    ...(record.type === 'project' && record.key ? { key: record.key } : {}),
+    ...(record.assigneeUserId ? { assignee_user_id: record.assigneeUserId } : {}),
+    ...(record.assigneeAgentConnectionId
+      ? { assignee_agent_connection_id: record.assigneeAgentConnectionId }
+      : {}),
   };
 }
+
+/** Record columns that are not content: key and linked assignee. */
+type RecordExtras = Partial<
+  Pick<MemoryRecord, 'key' | 'assigneeUserId' | 'assigneeAgentConnectionId'>
+>;
+
+/** Default stored reasons for writes whose reason is optional (the action name). */
+export const MEMORY_DEFAULT_REASONS = {
+  link: 'link',
+  sprint_create: 'sprint_create',
+  sprint_start: 'sprint_start',
+  sprint_assign: 'sprint_assign',
+  sprint_merge: 'sprint_merge',
+} as const;
 
 function clampLimit(value: unknown, fallback: number, max: number, field: string): number {
   if (value === undefined || value === null) {
@@ -160,11 +210,12 @@ const IN_LABELS: Record<MemoryLinkType, MemoryLinkLabel> = {
   related_to: 'related',
 };
 
-type CursorMode = 'rank' | 'order' | 'recent';
+type CursorMode = 'rank' | 'order' | 'recent' | 'priority';
 interface SearchCursor {
   m: CursorMode;
   r?: number;
   o?: number | null;
+  p?: number;
   u: string;
   i: string;
 }
@@ -204,6 +255,9 @@ function decodeCursor(value: string, mode: CursorMode): SearchCursor {
   if (mode === 'rank' && (typeof cursor.r !== 'number' || !Number.isFinite(cursor.r))) {
     throw invalid();
   }
+  if (mode === 'priority' && (typeof cursor.p !== 'number' || !Number.isInteger(cursor.p))) {
+    throw invalid();
+  }
   if (
     mode === 'order' &&
     cursor.o !== null &&
@@ -217,6 +271,7 @@ function decodeCursor(value: string, mode: CursorMode): SearchCursor {
 interface SortKey {
   rank: number | null;
   order: number | null;
+  priority?: number;
   updated: number;
   id: string;
 }
@@ -225,6 +280,9 @@ interface SortKey {
 function compareKeys(mode: CursorMode, left: SortKey, right: SortKey): number {
   if (mode === 'rank' && left.rank !== right.rank) {
     return (right.rank ?? 0) - (left.rank ?? 0);
+  }
+  if (mode === 'priority' && left.priority !== right.priority) {
+    return (left.priority ?? 0) - (right.priority ?? 0);
   }
   if (mode === 'order' && left.order !== right.order) {
     if (left.order === null) return 1;
@@ -246,17 +304,42 @@ function lowerText(value: unknown): string | null {
   return typeof value === 'string' ? value.toLowerCase() : null;
 }
 
+/** Priority rank for sorting: urgent 0 ... low 3, none 4. */
+function priorityRank(record: MemoryRecord): number {
+  const value = typeof record.fields.priority === 'string' ? record.fields.priority : null;
+  const index = MEMORY_PRIORITY_SORT_ORDER.indexOf(value as never);
+  return index === -1 ? MEMORY_PRIORITY_SORT_ORDER.length - 1 : index;
+}
+
+/** A local workspace member a task can be assigned to. Hosts that have people pass them in. */
+export interface MemoryMember {
+  userId: string;
+  name: string;
+}
+
 export interface MemoryEngineOptions {
   /** Clock override for tests. The default clock never repeats or goes backwards. */
   now?: () => Date;
   /** Id generator override for tests. Must return lower-case uuids. */
   newId?: () => string;
+  /**
+   * The web app origin (and optional path) records and sprints link to, e.g.
+   * https://unisoul.example. Without it, responses carry no `url`.
+   */
+  webBaseUrl?: string;
+  /**
+   * Workspace members tasks can be assigned to (kind `member`). Local memory has
+   * none by default, so assignees are Agents or text.
+   */
+  members?: readonly MemoryMember[] | (() => readonly MemoryMember[]);
 }
 
 export class MemoryEngine {
   private lastTick = 0;
   private readonly clock: (() => Date) | undefined;
   private readonly newId: () => string;
+  readonly webBaseUrl: string | null;
+  private readonly members: MemoryEngineOptions['members'];
 
   constructor(
     readonly backend: MemoryBackend,
@@ -264,6 +347,11 @@ export class MemoryEngine {
   ) {
     this.clock = options.now;
     this.newId = options.newId ?? (() => randomUUID());
+    this.webBaseUrl =
+      options.webBaseUrl === undefined || options.webBaseUrl === null
+        ? null
+        : normalizeWebBaseUrl(options.webBaseUrl);
+    this.members = options.members;
   }
 
   /** One timestamp per write, strictly after the previous one, like a database `now()`. */
@@ -283,7 +371,14 @@ export class MemoryEngine {
   // ------------------------------------------------------------- record writes
 
   commitChange(workspaceId: string, actor: Actor, input: CommitChangeInput): CommitResult {
-    const change = input?.change;
+    return this.presentCommit(workspaceId, this.commitRaw(workspaceId, actor, input?.change));
+  }
+
+  private commitRaw(
+    workspaceId: string,
+    actor: Actor,
+    change: CommitChangeInput['change'],
+  ): CommitResult {
     if (!change || typeof change !== 'object') {
       throw new MemoryError('validation_failed', 'change is required.', { field: 'change' });
     }
@@ -301,17 +396,25 @@ export class MemoryEngine {
             { field: 'sprint_id' },
           );
         }
-        if (change.parentProjectId === undefined || change.parentProjectId === null) {
-          if (sprintId) {
-            throw new MemoryError(
-              'sprint_rule_violation',
-              'A task with no project cannot be in a sprint. Pass parent_project_id with sprint_id.',
-              { field: 'sprint_id' },
-            );
-          }
-          return this.write((now) => this.create(workspaceId, actor, content, null, now));
+        const key =
+          change.key === undefined || change.key === null
+            ? null
+            : normalizeProjectKey(change.key, 'key');
+        if (key && content.type !== 'project') {
+          throw new MemoryError('validation_failed', 'key is only for projects.', {
+            field: 'key',
+          });
         }
-        const parentId = normalizeMemoryId(change.parentProjectId, 'parent_project_id');
+        const assignee = this.assigneeArg(content.type, change.assignee, content.fields);
+        if (change.parentProjectId === undefined || change.parentProjectId === null) {
+          return this.write((now) => {
+            if (sprintId) {
+              this.assertSprintTakesTasks(this.loadSprint(workspaceId, sprintId), null);
+            }
+            return this.create(workspaceId, actor, content, sprintId, now, { key, assignee });
+          });
+        }
+        const parentId = this.recordId(workspaceId, change.parentProjectId, 'parent_project_id');
         if (content.type === 'project') {
           throw new MemoryError(
             'link_rule_violation',
@@ -320,11 +423,11 @@ export class MemoryEngine {
           );
         }
         return this.write((now) =>
-          this.createInProject(workspaceId, actor, content, parentId, sprintId, now),
+          this.createInProject(workspaceId, actor, content, parentId, sprintId, now, assignee),
         );
       }
       case 'update': {
-        const id = normalizeMemoryId(change.id, 'id');
+        const id = this.recordId(workspaceId, change.id, 'id');
         const expected = normalizeExpectedRevision(change.expectedRevision, true)!;
         const reason = normalizeReason(change.reason, true)!;
         const moveSprint = change.sprintId !== undefined;
@@ -358,7 +461,7 @@ export class MemoryEngine {
       }
       case 'archive':
       case 'unarchive': {
-        const id = normalizeMemoryId(change.id, 'id');
+        const id = this.recordId(workspaceId, change.id, 'id');
         const expected = normalizeExpectedRevision(change.expectedRevision, false);
         const reason = normalizeReason(change.reason, true)!;
         return this.write((now) =>
@@ -366,7 +469,7 @@ export class MemoryEngine {
         );
       }
       case 'link': {
-        const ends = this.parseLinkEnds(change);
+        const ends = this.parseLinkEnds(workspaceId, change);
         const reason = normalizeReason(change.reason, false);
         if (change.replaceParent !== undefined && typeof change.replaceParent !== 'boolean') {
           throw new MemoryError('validation_failed', 'replaceParent must be true or false.', {
@@ -378,7 +481,7 @@ export class MemoryEngine {
         );
       }
       case 'unlink': {
-        const ends = this.parseLinkEnds(change);
+        const ends = this.parseLinkEnds(workspaceId, change);
         const reason = normalizeReason(change.reason, true)!;
         return this.write((now) => this.unlink(workspaceId, actor, ends, reason, now));
       }
@@ -389,6 +492,153 @@ export class MemoryEngine {
           { field: 'change.kind' },
         );
     }
+  }
+
+  // ------------------------------------------------------------ refs and views
+
+  /**
+   * A record id from a uuid, `KEY-n`, `#n` or `n`. Numbers are unique per
+   * workspace, so a ref with an old project key still finds the record.
+   */
+  recordId(workspaceId: string, value: unknown, field: string): string {
+    const ref = parseMemoryRecordRef(value, field);
+    if ('id' in ref) return ref.id;
+    const found = this.backend.getRecordByNumber(workspaceId, ref.number);
+    if (!found) {
+      throw new MemoryError('not_found', `No memory record numbered ${ref.number} in this workspace.`, {
+        field,
+        number: ref.number,
+      });
+    }
+    return found.id;
+  }
+
+  /** The readable ref: `<project key>-<number>` inside a project, else `#<number>`. */
+  private refOf(workspaceId: string, record: MemoryRecord): string | null {
+    if (record.number === null || record.number === undefined) return null;
+    if (record.type !== 'project') {
+      const parentId = this.projectIdOf(workspaceId, record.id);
+      const parent = parentId ? this.backend.getRecord(workspaceId, parentId) : null;
+      if (parent?.key) return `${parent.key}-${record.number}`;
+    }
+    return `#${record.number}`;
+  }
+
+  /** A record as callers see it: with its ref and, when configured, its url. */
+  present(workspaceId: string, record: MemoryRecord): MemoryRecord {
+    const out: MemoryRecord = { ...record, ref: this.refOf(workspaceId, record) };
+    if (this.webBaseUrl) out.url = memoryRecordUrl(this.webBaseUrl, record.id);
+    return out;
+  }
+
+  private presentCommit(workspaceId: string, result: CommitResult): CommitResult {
+    return { ...result, record: this.present(workspaceId, result.record) };
+  }
+
+  /** A sprint as callers see it: with its label and, when configured, its url. */
+  presentSprint<T extends MemorySprint>(workspaceId: string, sprint: T): T {
+    let first = false;
+    if (sprint.status === 'planned' && !sprint.archivedAt) {
+      const planned = this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
+      first = planned[0]?.id === sprint.id;
+    }
+    const out: T = { ...sprint, label: memorySprintLabel(sprint.status, first) };
+    if (this.webBaseUrl) out.url = memorySprintUrl(this.webBaseUrl, sprint);
+    return out;
+  }
+
+  private memberList(): readonly { userId: string; name: string }[] {
+    const members = typeof this.members === 'function' ? this.members() : this.members;
+    return members ?? [];
+  }
+
+  /**
+   * Validate an `assignee` argument for a record of `type`. Returns undefined
+   * when the call does not touch the assignee.
+   */
+  private assigneeArg(
+    type: MemoryRecordType,
+    value: MemoryAssigneeInput | undefined,
+    fields: Record<string, unknown> | undefined,
+  ): NormalizedAssignee | undefined {
+    if (value === undefined) return undefined;
+    if (type !== 'task') {
+      throw new MemoryError('validation_failed', `Only tasks have an assignee; this is a ${type}.`, {
+        field: 'assignee',
+      });
+    }
+    if (fields && fields.assignee !== undefined) {
+      throw new MemoryError(
+        'validation_failed',
+        'Pass assignee or fields.assignee, not both.',
+        { field: 'assignee' },
+      );
+    }
+    return normalizeAssigneeInput(value);
+  }
+
+  /** The stored columns for an assignee: the name in fields.assignee and at most one link. */
+  private resolveAssignee(
+    workspaceId: string,
+    assignee: NormalizedAssignee,
+  ): { name: string | null; userId: string | null; agentId: string | null } {
+    switch (assignee.kind) {
+      case 'none':
+        return { name: null, userId: null, agentId: null };
+      case 'text':
+        return { name: assignee.name, userId: null, agentId: null };
+      case 'member': {
+        const member = this.memberList().find((item) => item.userId.toLowerCase() === assignee.id);
+        if (!member) {
+          throw new MemoryError(
+            'validation_failed',
+            'assignee.user_id is not a member of this workspace. Assign an Agent or a name instead.',
+            { field: 'assignee.user_id' },
+          );
+        }
+        return { name: assignee.name ?? member.name, userId: assignee.id, agentId: null };
+      }
+      default: {
+        const known =
+          this.backend
+            .listRevisionAgents(workspaceId)
+            .find((agent) => agent.agentConnectionId === assignee.id)?.name ??
+          this.backend
+            .listRecords(workspaceId, { type: 'task', includeArchived: true })
+            .find((task) => task.assigneeAgentConnectionId === assignee.id)?.fields.assignee;
+        const name = assignee.name ?? (typeof known === 'string' ? known : null);
+        if (!name) {
+          throw new MemoryError(
+            'validation_failed',
+            'assignee.name is needed for an Agent this memory has not seen yet.',
+            { field: 'assignee.name' },
+          );
+        }
+        return { name: name.slice(0, MEMORY_LIMITS.assigneeMax), userId: null, agentId: assignee.id };
+      }
+    }
+  }
+
+  /** Apply an assignee to content and extras. */
+  private applyAssignee(
+    workspaceId: string,
+    content: MemoryRecordContent,
+    extras: RecordExtras,
+    assignee: NormalizedAssignee,
+  ): void {
+    const resolved = this.resolveAssignee(workspaceId, assignee);
+    const fields = { ...content.fields };
+    if (resolved.name === null) delete fields.assignee;
+    else fields.assignee = resolved.name;
+    content.fields = fields;
+    extras.assigneeUserId = resolved.userId;
+    extras.assigneeAgentConnectionId = resolved.agentId;
+  }
+
+  private projectKeyTaken(workspaceId: string, key: string, exceptId: string | null): boolean {
+    return this.backend
+      .listRecords(workspaceId, { type: 'project', includeArchived: true })
+      .some((project) => project.key === key && project.id !== exceptId);
   }
 
   private loadRecord(workspaceId: string, id: string): MemoryRecord {
@@ -449,14 +699,40 @@ export class MemoryEngine {
   private create(
     workspaceId: string,
     actor: Actor,
-    content: MemoryRecordContent,
+    input: MemoryRecordContent,
     sprintId: string | null,
     now: Date,
+    options: { key?: string | null; assignee?: NormalizedAssignee | undefined } = {},
   ): CommitResult {
+    const content: MemoryRecordContent = { ...input };
+    const extras: RecordExtras = {};
+    if (content.type === 'project') {
+      if (options.key) {
+        if (this.projectKeyTaken(workspaceId, options.key, null)) {
+          throw new MemoryError(
+            'validation_failed',
+            `Another project already uses the key ${options.key}. Pick another key.`,
+            { field: 'key' },
+          );
+        }
+        extras.key = options.key;
+      } else {
+        extras.key = dedupeProjectKey(deriveProjectKey(content.title), (key) =>
+          this.projectKeyTaken(workspaceId, key, null),
+        );
+      }
+    }
+    if (options.assignee) {
+      this.applyAssignee(workspaceId, content, extras, options.assignee);
+    }
     const record: MemoryRecord = {
       id: this.newId(),
       workspaceId,
       ...content,
+      number: this.backend.allocateRecordNumber(workspaceId),
+      key: extras.key ?? null,
+      assigneeUserId: extras.assigneeUserId ?? null,
+      assigneeAgentConnectionId: extras.assigneeAgentConnectionId ?? null,
       revision: 1,
       createdAt: now,
       createdByAgentConnectionId: actor.agentConnectionId,
@@ -486,6 +762,7 @@ export class MemoryEngine {
     parentId: string,
     sprintId: string | null,
     now: Date,
+    assignee?: NormalizedAssignee,
   ): CommitResult {
     if (sprintId) {
       this.assertSprintTakesTasks(this.loadSprint(workspaceId, sprintId), parentId);
@@ -493,7 +770,7 @@ export class MemoryEngine {
     const parent = this.loadRecord(workspaceId, parentId);
     this.assertNotArchived(parent);
     this.assertCanContain(parent, content.type);
-    const created = this.create(workspaceId, actor, content, sprintId, now);
+    const created = this.create(workspaceId, actor, content, sprintId, now, { assignee });
     const link = this.insertLink(
       workspaceId,
       actor,
@@ -511,9 +788,11 @@ export class MemoryEngine {
     archived: 'keep' | 'set' | 'clear',
     now: Date,
     sprint: { id: string | null } | null = null,
+    extras: RecordExtras = {},
   ): MemoryRecord {
     const record: MemoryRecord = {
       ...current,
+      ...extras,
       title: next.title,
       body: next.body,
       tags: next.tags,
@@ -543,10 +822,46 @@ export class MemoryEngine {
     const current = this.loadRecord(workspaceId, id);
     this.assertRevision(current, expected);
     this.assertNotArchived(current);
-    const next = applyUpdatePatch(contentOf(current), change.patch!);
-    const record = this.saveRecord(actor, current, next, 'keep', now);
+    const { next, extras } = this.patched(workspaceId, current, change.patch!);
+    const record = this.saveRecord(actor, current, next, 'keep', now, null, extras);
     this.writeRevision(workspaceId, actor, record, 'update', reason, now);
     return { record, revision: record.revision };
+  }
+
+  /** Content and extras after an update patch: fields, key and assignee rules applied. */
+  private patched(
+    workspaceId: string,
+    current: MemoryRecord,
+    patch: MemoryUpdatePatch,
+  ): { next: MemoryRecordContent; extras: RecordExtras } {
+    const next = applyUpdatePatch(contentOf(current), patch);
+    const extras: RecordExtras = {};
+    if (patch.key !== undefined) {
+      if (current.type !== 'project') {
+        throw new MemoryError('validation_failed', 'key is only for projects.', {
+          field: 'patch.key',
+        });
+      }
+      const key = normalizeProjectKey(patch.key, 'patch.key');
+      if (this.projectKeyTaken(workspaceId, key, current.id)) {
+        throw new MemoryError(
+          'validation_failed',
+          `Another project already uses the key ${key}. Pick another key.`,
+          { field: 'patch.key' },
+        );
+      }
+      extras.key = key;
+    }
+    const fieldsPatch = patch.fields as Record<string, unknown> | undefined;
+    const assignee = this.assigneeArg(current.type, patch.assignee, fieldsPatch);
+    if (assignee) {
+      this.applyAssignee(workspaceId, next, extras, assignee);
+    } else if (fieldsPatch && fieldsPatch.assignee !== undefined) {
+      // Free text (or null) through fields.assignee drops any link.
+      extras.assigneeUserId = null;
+      extras.assigneeAgentConnectionId = null;
+    }
+    return { next, extras };
   }
 
   private setArchived(
@@ -593,7 +908,10 @@ export class MemoryEngine {
     return { record, revision: record.revision };
   }
 
-  private parseLinkEnds(change: MemoryLinkChange | MemoryUnlinkChange): LinkEnds {
+  private parseLinkEnds(
+    workspaceId: string,
+    change: MemoryLinkChange | MemoryUnlinkChange,
+  ): LinkEnds {
     if (!isMemoryLinkType(change.linkType)) {
       throw new MemoryError(
         'validation_failed',
@@ -601,8 +919,8 @@ export class MemoryEngine {
         { field: 'linkType' },
       );
     }
-    let fromId = normalizeMemoryId(change.fromId, 'fromId');
-    let toId = normalizeMemoryId(change.toId, 'toId');
+    let fromId = this.recordId(workspaceId, change.fromId, 'fromId');
+    let toId = this.recordId(workspaceId, change.toId, 'toId');
     if (fromId === toId) {
       throw new MemoryError('link_rule_violation', 'A record cannot be linked to itself.', {});
     }
@@ -734,7 +1052,7 @@ export class MemoryEngine {
     if (linkType === 'contains') {
       this.assertCanContain(from, to.type);
       const parent = this.backend.listLinks(workspaceId, { toId, linkType: 'contains' })[0];
-      if (parent && to.sprintId) {
+      if (parent && this.inProjectSprint(workspaceId, to)) {
         throw new MemoryError(
           'sprint_rule_violation',
           `"${to.title}" is in a sprint of its current project. Move it to the backlog (sprint_assign with backlog: true) before moving it to another project.`,
@@ -764,7 +1082,13 @@ export class MemoryEngine {
       }
     }
 
-    const link = this.insertLink(workspaceId, actor, ends, reason, now);
+    const link = this.insertLink(
+      workspaceId,
+      actor,
+      ends,
+      reason ?? MEMORY_DEFAULT_REASONS.link,
+      now,
+    );
     return {
       record: from,
       revision: from.revision,
@@ -782,7 +1106,7 @@ export class MemoryEngine {
   ): CommitResult {
     const { fromId, toId, linkType } = ends;
     const { from, to } = this.loadEnds(workspaceId, fromId, toId);
-    if (linkType === 'contains' && to.sprintId) {
+    if (linkType === 'contains' && this.inProjectSprint(workspaceId, to)) {
       throw new MemoryError(
         'sprint_rule_violation',
         `"${to.title}" is in a sprint of this project. Move it to the backlog (sprint_assign with backlog: true) before removing it from the project.`,
@@ -797,11 +1121,18 @@ export class MemoryEngine {
     return { record: from, revision: from.revision, link };
   }
 
+  /** True when the task is in a sprint of a project (not a workspace sprint). */
+  private inProjectSprint(workspaceId: string, record: MemoryRecord): boolean {
+    if (!record.sprintId) return false;
+    const sprint = this.backend.getSprint(workspaceId, record.sprintId);
+    return Boolean(sprint?.projectId);
+  }
+
   // --------------------------------------------------------------------- reads
 
   /** The record plus its active links, labelled for the reader. Archived records are returned. */
   getRecord(workspaceId: string, rawId: string): MemoryRecordWithLinks {
-    const id = normalizeMemoryId(rawId, 'id');
+    const id = this.recordId(workspaceId, rawId, 'id');
     const record = this.loadRecord(workspaceId, id);
     const linksOut: MemoryLinkView[] = [];
     const linksIn: MemoryLinkView[] = [];
@@ -823,6 +1154,9 @@ export class MemoryEngine {
           title: other.title,
           status: other.status,
           archived: other.archivedAt !== null,
+          number: other.number ?? null,
+          ref: this.refOf(workspaceId, other),
+          ...(this.webBaseUrl ? { url: memoryRecordUrl(this.webBaseUrl, other.id) } : {}),
         },
       });
       if (link.linkType === 'related_to') {
@@ -835,10 +1169,14 @@ export class MemoryEngine {
         linksIn.push(view(IN_LABELS[link.linkType]));
       }
     }
-    return { record, linksOut, linksIn };
+    return { record: this.present(workspaceId, record), linksOut, linksIn };
   }
 
-  search(workspaceId: string, options: MemorySearchOptions = {}): MemorySearchResult {
+  search(
+    workspaceId: string,
+    options: MemorySearchOptions = {},
+    actor: Actor | null = null,
+  ): MemorySearchResult {
     const limit = clampLimit(
       options.limit,
       MEMORY_LIMITS.searchLimitDefault,
@@ -873,15 +1211,41 @@ export class MemoryEngine {
       filters.push((record) => record.status === status);
     }
     if (options.priority !== undefined) {
-      if (!(MEMORY_TASK_PRIORITIES as readonly string[]).includes(options.priority)) {
-        throw new MemoryError(
-          'validation_failed',
-          `priority must be one of: ${MEMORY_TASK_PRIORITIES.join(', ')}.`,
-          { field: 'priority' },
-        );
+      if (options.priority === MEMORY_NO_PRIORITY) {
+        filters.push((record) => record.type === 'task' && record.fields.priority === undefined);
+      } else {
+        if (!(MEMORY_TASK_PRIORITIES as readonly string[]).includes(options.priority)) {
+          throw new MemoryError(
+            'validation_failed',
+            `priority must be one of: ${MEMORY_TASK_PRIORITIES.join(', ')}, ${MEMORY_NO_PRIORITY}.`,
+            { field: 'priority' },
+          );
+        }
+        const priority = options.priority;
+        filters.push((record) => record.type === 'task' && record.fields.priority === priority);
       }
-      const priority = options.priority;
-      filters.push((record) => record.type === 'task' && record.fields.priority === priority);
+    }
+    if (options.assigneeId !== undefined) {
+      if (typeof options.assigneeId !== 'string' || options.assigneeId.trim().length === 0) {
+        throw new MemoryError('validation_failed', 'assignee_id must be a member or Agent id.', {
+          field: 'assignee_id',
+        });
+      }
+      const raw = options.assigneeId.trim();
+      const wanted = /^[0-9a-f-]{36}$/i.test(raw) ? raw.toLowerCase() : raw;
+      filters.push(
+        (record) =>
+          record.type === 'task' &&
+          (record.assigneeUserId === wanted || record.assigneeAgentConnectionId === wanted),
+      );
+    }
+    if (options.assignedToMe !== undefined && options.assignedToMe !== false) {
+      if (options.assignedToMe !== true) {
+        throw new MemoryError('validation_failed', 'assigned_to_me must be true or false.', {
+          field: 'assigned_to_me',
+        });
+      }
+      filters.push(this.assignedToFilter(actor));
     }
     if (options.tag !== undefined) {
       const [tag] = normalizeTags([options.tag]);
@@ -911,7 +1275,7 @@ export class MemoryEngine {
     }
     let projectId: string | null = null;
     if (options.projectId !== undefined) {
-      projectId = normalizeMemoryId(options.projectId, 'projectId');
+      projectId = this.recordId(workspaceId, options.projectId, 'projectId');
       const children = new Set(
         this.backend
           .listLinks(workspaceId, { fromId: projectId, linkType: 'contains' })
@@ -929,9 +1293,27 @@ export class MemoryEngine {
       filters.push(sprintFilter);
     }
 
-    const mode: CursorMode = query ? 'rank' : projectId ? 'order' : 'recent';
+    if (options.sort !== undefined && options.sort !== 'priority') {
+      throw new MemoryError('validation_failed', 'sort must be priority.', { field: 'sort' });
+    }
+    const mode: CursorMode = query
+      ? 'rank'
+      : options.sort === 'priority'
+        ? 'priority'
+        : projectId
+          ? 'order'
+          : 'recent';
     const cursor = options.cursor ? decodeCursor(options.cursor, mode) : null;
     const ranks = mode === 'rank' ? this.backend.textSearch(workspaceId, query) : null;
+    if (ranks && looksLikeMemoryRef(query)) {
+      // A query that is exactly a ref puts that record first.
+      const ref = parseMemoryRecordRef(query, 'query');
+      const exact = 'number' in ref ? this.backend.getRecordByNumber(workspaceId, ref.number) : null;
+      if (exact) {
+        const top = Math.max(0, ...ranks.values());
+        ranks.set(exact.id, top + 1000);
+      }
+    }
     if (ranks) {
       filters.push((record) => ranks.has(record.id));
     }
@@ -939,6 +1321,7 @@ export class MemoryEngine {
     const keyOf = (record: MemoryRecord): SortKey => ({
       rank: ranks ? (ranks.get(record.id) ?? null) : null,
       order: sortOrderOf(record),
+      priority: priorityRank(record),
       updated: record.updatedAt.getTime(),
       id: record.id,
     });
@@ -954,6 +1337,7 @@ export class MemoryEngine {
       const after: SortKey = {
         rank: cursor.r ?? null,
         order: cursor.o ?? null,
+        priority: cursor.p ?? 0,
         updated: Date.parse(cursor.u),
         id: cursor.i,
       };
@@ -967,6 +1351,7 @@ export class MemoryEngine {
             m: mode,
             ...(mode === 'rank' ? { r: last.key.rank ?? 0 } : {}),
             ...(mode === 'order' ? { o: last.key.order } : {}),
+            ...(mode === 'priority' ? { p: last.key.priority ?? 0 } : {}),
             u: last.record.updatedAt.toISOString(),
             i: last.record.id,
           })
@@ -975,14 +1360,27 @@ export class MemoryEngine {
     const sprintRef = (id: string | null | undefined): MemorySprintRef | null => {
       if (!id) return null;
       if (!sprintRefs.has(id)) {
-        const sprint = this.backend.getSprint(workspaceId, id);
-        sprintRefs.set(id, sprint ? { id, name: sprint.name, status: sprint.status } : null);
+        const found = this.backend.getSprint(workspaceId, id);
+        const sprint = found ? this.presentSprint(workspaceId, found) : null;
+        sprintRefs.set(
+          id,
+          sprint
+            ? {
+                id,
+                name: sprint.name,
+                status: sprint.status,
+                label: sprint.label!,
+                projectId: sprint.projectId ?? null,
+                ...(sprint.url ? { url: sprint.url } : {}),
+              }
+            : null,
+        );
       }
       return sprintRefs.get(id) ?? null;
     };
     return {
       items: page.map(({ record, key }): MemorySearchHit => ({
-        record,
+        record: this.present(workspaceId, record),
         rank: mode === 'rank' ? key.rank : null,
         sprint: sprintRef(record.sprintId),
       })),
@@ -990,12 +1388,39 @@ export class MemoryEngine {
     };
   }
 
+  /**
+   * Tasks assigned to the caller: its Agent connection, else its user, else
+   * an Agent or text assignee with the caller's name (local Agents have no id).
+   */
+  private assignedToFilter(actor: Actor | null): (record: MemoryRecord) => boolean {
+    if (!actor) {
+      throw new MemoryError(
+        'validation_failed',
+        'assigned_to_me needs to know who is asking; pass an actor.',
+        { field: 'assigned_to_me' },
+      );
+    }
+    if (actor.agentConnectionId) {
+      const id = actor.agentConnectionId;
+      return (record) => record.type === 'task' && record.assigneeAgentConnectionId === id;
+    }
+    if (actor.userId) {
+      const id = actor.userId;
+      return (record) => record.type === 'task' && record.assigneeUserId === id;
+    }
+    const name = actor.name.trim().toLowerCase();
+    return (record) =>
+      record.type === 'task' &&
+      !record.assigneeUserId &&
+      lowerText(record.fields.assignee)?.trim() === name;
+  }
+
   getHistory(
     workspaceId: string,
     rawId: string,
     options: MemoryHistoryOptions = {},
   ): MemoryRevision[] {
-    const id = normalizeMemoryId(rawId, 'id');
+    const id = this.recordId(workspaceId, rawId, 'id');
     const limit = clampLimit(
       options.limit,
       MEMORY_LIMITS.historyLimitDefault,
@@ -1015,13 +1440,13 @@ export class MemoryEngine {
 
   /** The active `contains` parent of each id. Ids without a parent are absent. */
   getParentProjects(workspaceId: string, ids: readonly string[]): Map<string, MemoryParentProject> {
-    const childIds = [...new Set(ids.map((id) => normalizeMemoryId(id, 'id')))];
+    const childIds = [...new Set(ids.map((id) => this.recordId(workspaceId, id, 'id')))];
     const parents = new Map<string, MemoryParentProject>();
     for (const childId of childIds) {
       const link = this.backend.listLinks(workspaceId, { toId: childId, linkType: 'contains' })[0];
       const parent = link ? this.backend.getRecord(workspaceId, link.fromId) : null;
       if (parent) {
-        parents.set(childId, { id: parent.id, title: parent.title });
+        parents.set(childId, { id: parent.id, title: parent.title, key: parent.key ?? null });
       }
     }
     return parents;
@@ -1094,6 +1519,10 @@ export class MemoryEngine {
   /** A task of `projectId` can join this sprint: same project, not archived, not completed. */
   private assertSprintTakesTasks(sprint: MemorySprint, projectId: string | null): void {
     this.assertSprintOpen(sprint);
+    if (sprint.projectId === null) {
+      // A workspace sprint takes tasks from any project, or from none.
+      return;
+    }
     if (!projectId) {
       throw new MemoryError(
         'sprint_rule_violation',
@@ -1104,7 +1533,7 @@ export class MemoryEngine {
     if (sprint.projectId !== projectId) {
       throw new MemoryError(
         'sprint_rule_violation',
-        `The sprint "${sprint.name}" belongs to another project. A task can only be in a sprint of its own project.`,
+        `The sprint "${sprint.name}" belongs to another project. A task can be in a sprint of its own project or in a workspace sprint.`,
         { field: 'sprint_id' },
       );
     }
@@ -1165,20 +1594,30 @@ export class MemoryEngine {
         this.projectIdOf(workspaceId, current.id),
       );
     }
-    const next = patch ? applyUpdatePatch(contentOf(current), patch) : contentOf(current);
-    const record = this.saveRecord(actor, current, next, 'keep', now, { id: targetSprintId });
+    const { next, extras } = patch
+      ? this.patched(workspaceId, current, patch)
+      : { next: contentOf(current), extras: {} };
+    const record = this.saveRecord(
+      actor,
+      current,
+      next,
+      'keep',
+      now,
+      { id: targetSprintId },
+      extras,
+    );
     this.writeRevision(workspaceId, actor, record, 'update', reason, now);
     return { record, revision: record.revision };
   }
 
-  private nextPosition(workspaceId: string, projectId: string): number {
+  private nextPosition(workspaceId: string, projectId: string | null): number {
     const all = this.backend.listSprints(workspaceId, { projectId, includeArchived: true });
     return all.reduce((max, sprint) => Math.max(max, sprint.position), -1) + 1;
   }
 
   private assertSlugFree(
     workspaceId: string,
-    projectId: string,
+    projectId: string | null,
     slug: string,
     exceptId: string | null,
   ): void {
@@ -1188,7 +1627,7 @@ export class MemoryEngine {
     if (clash) {
       throw new MemoryError(
         'validation_failed',
-        `The sprint "${clash.name}" in this project already uses the slug "${slug}". Pick another name or pass a slug.`,
+        `The sprint "${clash.name}" ${projectId ? 'in this project' : 'among workspace sprints'} already uses the slug "${slug}". Pick another name or pass a slug.`,
         { field: 'slug' },
       );
     }
@@ -1198,7 +1637,7 @@ export class MemoryEngine {
     workspaceId: string,
     actor: Actor,
     values: {
-      projectId: string;
+      projectId: string | null;
       name: string;
       slug: string;
       goal: string | null;
@@ -1227,6 +1666,7 @@ export class MemoryEngine {
       updatedByAgentConnectionId: actor.agentConnectionId,
       updatedByUserId: actor.userId,
       updatedByName: actor.name,
+      mergedIntoSprintId: null,
     };
     this.backend.insertSprint(sprint);
     return sprint;
@@ -1253,7 +1693,10 @@ export class MemoryEngine {
   }
 
   createSprint(workspaceId: string, actor: Actor, input: MemorySprintCreateInput): MemorySprint {
-    const projectId = normalizeMemoryId(input?.projectId, 'project_id');
+    const projectId =
+      input?.projectId === undefined || input?.projectId === null
+        ? null
+        : this.recordId(workspaceId, input.projectId, 'project_id');
     const name = normalizeSprintName(input.name);
     const slug =
       input.slug === undefined || input.slug === null
@@ -1269,16 +1712,18 @@ export class MemoryEngine {
         : normalizeSprintPosition(input.position);
     normalizeReason(input.reason, false);
     assertNoSecrets({ title: name, body: goal ?? '', tags: [] });
-    return this.write((now) => {
-      const project = this.loadRecord(workspaceId, projectId);
-      if (project.type !== 'project') {
-        throw new MemoryError(
-          'sprint_rule_violation',
-          `Sprints belong to a project; "${project.title}" is a ${project.type}.`,
-          { field: 'project_id' },
-        );
+    const created = this.write((now) => {
+      if (projectId) {
+        const project = this.loadRecord(workspaceId, projectId);
+        if (project.type !== 'project') {
+          throw new MemoryError(
+            'sprint_rule_violation',
+            `Sprints belong to a project or the workspace; "${project.title}" is a ${project.type}.`,
+            { field: 'project_id' },
+          );
+        }
+        this.assertNotArchived(project);
       }
-      this.assertNotArchived(project);
       return this.insertSprint(
         workspaceId,
         actor,
@@ -1294,6 +1739,7 @@ export class MemoryEngine {
         now,
       );
     });
+    return this.presentSprint(workspaceId, created);
   }
 
   updateSprint(
@@ -1320,7 +1766,7 @@ export class MemoryEngine {
     const position =
       patch.position === undefined ? undefined : normalizeSprintPosition(patch.position);
     assertNoSecrets({ title: name ?? '', body: goal ?? '', tags: [] });
-    return this.write((now) => {
+    const updated = this.write((now) => {
       const sprint = this.loadSprint(workspaceId, id);
       if (sprint.revision !== expected) {
         throw new MemoryError(
@@ -1334,7 +1780,7 @@ export class MemoryEngine {
       const nextEnds = endsOn === undefined ? sprint.endsOn : endsOn;
       assertSprintDates(nextStarts, nextEnds);
       if (slug !== undefined && slug !== sprint.slug) {
-        this.assertSlugFree(workspaceId, sprint.projectId, slug, sprint.id);
+        this.assertSlugFree(workspaceId, sprint.projectId ?? null, slug, sprint.id);
       }
       const set: Partial<MemorySprint> = {};
       if (name !== undefined) set.name = name;
@@ -1345,11 +1791,12 @@ export class MemoryEngine {
       if (position !== undefined) set.position = position;
       return this.saveSprint(actor, sprint, set, now);
     });
+    return this.presentSprint(workspaceId, updated);
   }
 
   private activeSprintOf(
     workspaceId: string,
-    projectId: string,
+    projectId: string | null,
     exceptId: string,
   ): MemorySprint | null {
     return (
@@ -1373,29 +1820,37 @@ export class MemoryEngine {
         { sprintId: sprint.id },
       );
     }
-    const active = this.activeSprintOf(workspaceId, sprint.projectId, sprint.id);
+    const active = this.activeSprintOf(workspaceId, sprint.projectId ?? null, sprint.id);
     if (active) {
       throw new MemoryError(
         'sprint_active_conflict',
-        `The sprint "${active.name}" is already active in this project. Complete it before starting "${sprint.name}".`,
+        `The sprint "${active.name}" is already active ${sprint.projectId ? 'in this project' : 'among workspace sprints'}. Complete it before starting "${sprint.name}".`,
         { activeSprintId: active.id, activeSprintName: active.name },
       );
     }
     return this.saveSprint(actor, sprint, { status: 'active', startedAt: now }, now);
   }
 
-  startSprint(workspaceId: string, actor: Actor, sprintId: string, reason: string): MemorySprint {
+  startSprint(
+    workspaceId: string,
+    actor: Actor,
+    sprintId: string,
+    reason?: string | null,
+  ): MemorySprint {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
-    normalizeReason(reason, true);
-    return this.write((now) =>
-      this.startLoaded(workspaceId, actor, this.loadSprint(workspaceId, id), now),
+    normalizeReason(reason, false);
+    return this.presentSprint(
+      workspaceId,
+      this.write((now) =>
+        this.startLoaded(workspaceId, actor, this.loadSprint(workspaceId, id), now),
+      ),
     );
   }
 
   assignSprint(
     workspaceId: string,
     actor: Actor,
-    input: { taskIds: string[]; sprintId?: string | null; backlog?: boolean; reason: string },
+    input: { taskIds: string[]; sprintId?: string | null; backlog?: boolean; reason?: string },
   ): MemorySprintAssignResult {
     if (!Array.isArray(input?.taskIds) || input.taskIds.length === 0) {
       throw new MemoryError('validation_failed', 'task_ids must list 1 or more task ids.', {
@@ -1409,7 +1864,9 @@ export class MemoryEngine {
         { field: 'task_ids' },
       );
     }
-    const taskIds = [...new Set(input.taskIds.map((id) => normalizeMemoryId(id, 'task_ids')))];
+    const taskIds = [
+      ...new Set(input.taskIds.map((id) => this.recordId(workspaceId, id, 'task_ids'))),
+    ];
     const hasSprint = input.sprintId !== undefined && input.sprintId !== null;
     if (hasSprint === (input.backlog === true)) {
       throw new MemoryError(
@@ -1419,8 +1876,8 @@ export class MemoryEngine {
       );
     }
     const targetId = hasSprint ? normalizeMemoryId(input.sprintId, 'sprint_id') : null;
-    const reason = normalizeReason(input.reason, true)!;
-    return this.write((now) => {
+    const reason = normalizeReason(input.reason, false) ?? MEMORY_DEFAULT_REASONS.sprint_assign;
+    const result = this.write((now): MemorySprintAssignResult => {
       const target = targetId ? this.loadSprint(workspaceId, targetId) : null;
       if (target) this.assertSprintOpen(target);
       const tasks = new Map<string, MemoryRecord>();
@@ -1463,6 +1920,11 @@ export class MemoryEngine {
       }
       return { sprint: target, moved, unchangedIds };
     });
+    return {
+      ...result,
+      sprint: result.sprint ? this.presentSprint(workspaceId, result.sprint) : null,
+      moved: result.moved.map((record) => this.present(workspaceId, record)),
+    };
   }
 
   private sprintTasks(workspaceId: string, sprintId: string): MemoryRecord[] {
@@ -1481,7 +1943,7 @@ export class MemoryEngine {
       .map(({ record }) => record);
   }
 
-  private plannedSprintsOf(workspaceId: string, projectId: string): MemorySprint[] {
+  private plannedSprintsOf(workspaceId: string, projectId: string | null): MemorySprint[] {
     return this.backend
       .listSprints(workspaceId, { projectId })
       .filter((sprint) => sprint.status === 'planned');
@@ -1524,11 +1986,28 @@ export class MemoryEngine {
   previewSprintCompletion(workspaceId: string, sprintId: string): MemorySprintCompletionPreview {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
     const sprint = this.loadSprint(workspaceId, id);
-    return this.preview(
-      sprint,
-      this.sprintTasks(workspaceId, id),
-      this.plannedSprintsOf(workspaceId, sprint.projectId),
+    return this.presentPreview(
+      workspaceId,
+      this.preview(
+        sprint,
+        this.sprintTasks(workspaceId, id),
+        this.plannedSprintsOf(workspaceId, sprint.projectId ?? null),
+      ),
     );
+  }
+
+  private presentPreview(
+    workspaceId: string,
+    preview: MemorySprintCompletionPreview,
+  ): MemorySprintCompletionPreview {
+    return {
+      ...preview,
+      sprint: this.presentSprint(workspaceId, preview.sprint),
+      unfinishedTasks: preview.unfinishedTasks.map((task) => this.present(workspaceId, task)),
+      candidateNextSprints: preview.candidateNextSprints.map((item) =>
+        this.presentSprint(workspaceId, item),
+      ),
+    };
   }
 
   completeSprint(
@@ -1575,7 +2054,7 @@ export class MemoryEngine {
     }
     const startNext = input.startNext === true;
     normalizeReason(input.reason, false);
-    return this.write((now): MemorySprintCompleteResult => {
+    const result = this.write((now): MemorySprintCompleteResult => {
       const sprint = this.loadSprint(workspaceId, id);
       this.assertSprintOpen(sprint);
       if (sprint.status !== 'active') {
@@ -1586,7 +2065,7 @@ export class MemoryEngine {
         );
       }
       const tasks = this.sprintTasks(workspaceId, id);
-      const planned = this.plannedSprintsOf(workspaceId, sprint.projectId);
+      const planned = this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
       const unfinished = tasks.filter((task) => !isFinishedTaskStatus(task.status));
       if (input.dryRun === true || (unfinished.length > 0 && unfinishedTo === undefined)) {
         return { completed: false, preview: this.preview(sprint, tasks, planned) };
@@ -1603,10 +2082,10 @@ export class MemoryEngine {
               id: nextId,
             });
           }
-          if (next.projectId !== sprint.projectId || next.id === sprint.id) {
+          if ((next.projectId ?? null) !== (sprint.projectId ?? null) || next.id === sprint.id) {
             throw new MemoryError(
               'sprint_rule_violation',
-              'next_sprint_id must be another sprint of the same project.',
+              'next_sprint_id must be another sprint of the same project (or, for a workspace sprint, another workspace sprint).',
               { field: 'next_sprint_id' },
             );
           }
@@ -1624,13 +2103,13 @@ export class MemoryEngine {
               workspaceId,
               actor,
               {
-                projectId: sprint.projectId,
+                projectId: sprint.projectId ?? null,
                 name: nextName,
                 slug: sprintSlugFromName(nextName),
                 goal: null,
                 startsOn: null,
                 endsOn: null,
-                position: this.nextPosition(workspaceId, sprint.projectId),
+                position: this.nextPosition(workspaceId, sprint.projectId ?? null),
               },
               now,
             );
@@ -1680,6 +2159,14 @@ export class MemoryEngine {
         movedTaskIds,
       };
     });
+    if (!result.completed) {
+      return { completed: false, preview: this.presentPreview(workspaceId, result.preview) };
+    }
+    return {
+      ...result,
+      sprint: this.presentSprint(workspaceId, result.sprint),
+      nextSprint: result.nextSprint ? this.presentSprint(workspaceId, result.nextSprint) : null,
+    };
   }
 
   archiveSprint(
@@ -1690,7 +2177,7 @@ export class MemoryEngine {
   ): MemorySprintArchiveResult {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
     const why = normalizeReason(reason, true)!;
-    return this.write((now) => {
+    const result = this.write((now) => {
       const sprint = this.loadSprint(workspaceId, id);
       this.assertSprintOpen(sprint);
       if (sprint.status !== 'planned') {
@@ -1711,63 +2198,548 @@ export class MemoryEngine {
       const archived = this.saveSprint(actor, sprint, { archivedAt: now }, now);
       return { sprint: archived, movedTaskIds };
     });
+    return { ...result, sprint: this.presentSprint(workspaceId, result.sprint) };
   }
 
   private countsFor(workspaceId: string, sprintId: string): MemorySprintWithCounts['counts'] {
     return this.withCounts({} as MemorySprint, this.sprintTasks(workspaceId, sprintId)).counts;
   }
 
-  /** A project's sprints in position order, with live task counts. */
+  /**
+   * Sprints in position order, with live task counts and labels. With a
+   * project: that project's sprints. Without: workspace sprints, or every sprint
+   * with `scope: 'all'`. `status` filters by status or label alias.
+   */
   listSprints(
     workspaceId: string,
-    projectId: string,
-    options: { includeArchived?: boolean } = {},
+    projectId: string | null | undefined,
+    options: {
+      includeArchived?: boolean;
+      scope?: MemorySprintListScope;
+      status?: string;
+    } = {},
   ): MemorySprintWithCounts[] {
-    const project = this.loadRecord(workspaceId, normalizeMemoryId(projectId, 'project_id'));
-    if (project.type !== 'project') {
-      throw new MemoryError(
-        'validation_failed',
-        `project_id must be a project; that record is a ${project.type}.`,
-        { field: 'project_id' },
-      );
+    if (options.scope !== undefined && options.scope !== 'workspace' && options.scope !== 'all') {
+      throw new MemoryError('validation_failed', 'scope must be workspace or all.', {
+        field: 'scope',
+      });
+    }
+    let filter = null;
+    if (options.status !== undefined) {
+      filter = typeof options.status === 'string' ? parseSprintStatusFilter(options.status) : null;
+      if (!filter) {
+        throw new MemoryError(
+          'validation_failed',
+          'status must be planned, active, completed, or the labels current, next, future or done.',
+          { field: 'status' },
+        );
+      }
+    }
+    let query: { projectId?: string | null } = { projectId: null };
+    if (projectId !== undefined && projectId !== null) {
+      const project = this.loadRecord(workspaceId, this.recordId(workspaceId, projectId, 'project_id'));
+      if (project.type !== 'project') {
+        throw new MemoryError(
+          'validation_failed',
+          `project_id must be a project; that record is a ${project.type}.`,
+          { field: 'project_id' },
+        );
+      }
+      query = { projectId: project.id };
+    } else if (options.scope === 'all') {
+      query = {};
     }
     return this.backend
-      .listSprints(workspaceId, {
-        projectId: project.id,
-        includeArchived: options.includeArchived === true,
-      })
-      .map((sprint) => ({ ...sprint, counts: this.countsFor(workspaceId, sprint.id) }));
+      .listSprints(workspaceId, { ...query, includeArchived: options.includeArchived === true })
+      .map((sprint) =>
+        this.presentSprint(workspaceId, {
+          ...sprint,
+          counts: this.countsFor(workspaceId, sprint.id),
+        }),
+      )
+      .filter((sprint) => !filter || sprintMatchesStatusFilter(sprint.status, sprint.label!, filter));
   }
 
-  /** One sprint with its tasks, by id or by project and slug (slug ignores archived sprints). */
+  /**
+   * One sprint by id, or by slug: a project's sprint with projectId, else a
+   * workspace sprint. The slug may also be active, current or next.
+   */
+  private findSprint(
+    workspaceId: string,
+    projectId: string | null,
+    value: string,
+    field: string,
+  ): MemorySprint {
+    const text = value.trim().toLowerCase();
+    const scopes: Array<string | null> = projectId ? [projectId, null] : [null];
+    const pick = (scope: string | null): MemorySprint | null => {
+      const sprints = this.backend.listSprints(workspaceId, { projectId: scope });
+      if (text === 'active' || text === 'current') {
+        return sprints.find((sprint) => sprint.status === 'active') ?? null;
+      }
+      if (text === 'next') {
+        return sprints.find((sprint) => sprint.status === 'planned') ?? null;
+      }
+      const slug = normalizeSprintSlug(text);
+      return sprints.find((sprint) => sprint.slug === slug) ?? null;
+    };
+    for (const scope of scopes) {
+      const found = pick(scope);
+      if (found) return found;
+    }
+    throw new MemoryError(
+      'not_found',
+      text === 'active' || text === 'current' || text === 'next'
+        ? `There is no ${text} sprint ${projectId ? 'in that project or the workspace' : 'among workspace sprints'}.`
+        : `No sprint with slug "${text}" ${projectId ? 'in that project or among workspace sprints' : 'among workspace sprints'}.`,
+      { field },
+    );
+  }
+
+  /** One sprint with its tasks, by id or by slug (slug ignores archived sprints). */
   getSprint(
     workspaceId: string,
-    ref: { sprintId: string } | { projectId: string; slug: string },
+    ref: { sprintId: string } | { projectId?: string | null; slug: string },
   ): MemorySprintDetail {
     let sprint: MemorySprint;
     if ('sprintId' in ref && ref.sprintId !== undefined) {
       sprint = this.loadSprint(workspaceId, normalizeMemoryId(ref.sprintId, 'sprint_id'));
     } else {
-      const { projectId, slug } = ref as { projectId: string; slug: string };
-      const project = normalizeMemoryId(projectId, 'project_id');
+      const { projectId, slug } = ref as { projectId?: string | null; slug: string };
+      const project =
+        projectId === undefined || projectId === null
+          ? null
+          : this.recordId(workspaceId, projectId, 'project_id');
       const wanted = normalizeSprintSlug(slug);
       const found = this.backend
         .listSprints(workspaceId, { projectId: project })
         .find((item) => item.slug === wanted);
       if (!found) {
-        throw new MemoryError('not_found', `No sprint with slug "${wanted}" in that project.`, {
-          slug: wanted,
-        });
+        throw new MemoryError(
+          'not_found',
+          `No sprint with slug "${wanted}" ${project ? 'in that project' : 'among workspace sprints'}.`,
+          { slug: wanted },
+        );
       }
       sprint = found;
     }
     const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
     const tasks = this.sprintTasks(workspaceId, sprint.id);
     return {
-      sprint: this.withCounts(sprint, tasks),
-      tasks: tasks.slice(0, max),
+      sprint: this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+      tasks: tasks.slice(0, max).map((task) => this.present(workspaceId, task)),
       tasksTruncated: tasks.length > max,
     };
+  }
+
+  /**
+   * A sprint board: its tasks grouped by status, each with its project. Works
+   * for project and workspace sprints; projectId filters the tasks.
+   */
+  board(workspaceId: string, input: MemoryBoardInput = {}): MemoryBoard {
+    if (input.sprintId !== undefined && input.sprint !== undefined) {
+      throw new MemoryError('validation_failed', 'Pass sprint_id or sprint, not both.', {
+        field: 'sprint',
+      });
+    }
+    const projectId =
+      input.projectId === undefined || input.projectId === null
+        ? null
+        : this.recordId(workspaceId, input.projectId, 'project_id');
+    if (projectId) {
+      const project = this.loadRecord(workspaceId, projectId);
+      if (project.type !== 'project') {
+        throw new MemoryError(
+          'validation_failed',
+          `project_id must be a project; that record is a ${project.type}.`,
+          { field: 'project_id' },
+        );
+      }
+    }
+    let sprint: MemorySprint;
+    if (input.sprintId !== undefined) {
+      sprint = this.loadSprint(workspaceId, normalizeMemoryId(input.sprintId, 'sprint_id'));
+    } else {
+      const value = input.sprint ?? 'active';
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new MemoryError(
+          'validation_failed',
+          'sprint must be active, current, next or a sprint slug.',
+          { field: 'sprint' },
+        );
+      }
+      sprint = this.findSprint(workspaceId, projectId, value, 'sprint');
+    }
+    const projects = new Map<string, MemoryRecord | null>();
+    const projectOf = (task: MemoryRecord): MemoryRecord | null => {
+      const id = this.projectIdOf(workspaceId, task.id);
+      if (!id) return null;
+      if (!projects.has(id)) projects.set(id, this.backend.getRecord(workspaceId, id));
+      return projects.get(id) ?? null;
+    };
+    const all = this.sprintTasks(workspaceId, sprint.id);
+    const tasks = projectId ? all.filter((task) => projectOf(task)?.id === projectId) : all;
+    const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
+    const columns = MEMORY_STATUSES_BY_TYPE.task.map((status) => ({
+      status,
+      tasks: [] as MemoryBoardTask[],
+    }));
+    for (const task of tasks.slice(0, max)) {
+      const project = projectOf(task);
+      const column = columns.find((item) => item.status === task.status);
+      const entry: MemoryBoardTask = {
+        task: this.present(workspaceId, task),
+        project: project
+          ? {
+              id: project.id,
+              title: project.title,
+              key: project.key ?? null,
+              ref: this.refOf(workspaceId, project),
+            }
+          : null,
+      };
+      if (column) column.tasks.push(entry);
+      else columns.push({ status: task.status, tasks: [entry] });
+    }
+    return {
+      sprint: this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+      columns,
+      tasksTruncated: tasks.length > max,
+    };
+  }
+
+  /**
+   * Fold sprints into one. Planned and active sources have all their tasks moved
+   * to the target and are archived; completed sources keep their tasks (history
+   * stays true) and are marked merged. Every source gets mergedIntoSprintId.
+   */
+  mergeSprints(
+    workspaceId: string,
+    actor: Actor,
+    input: MemorySprintMergeInput,
+  ): MemorySprintMergeResult {
+    if (!Array.isArray(input?.sourceSprintIds) || input.sourceSprintIds.length === 0) {
+      throw new MemoryError(
+        'validation_failed',
+        'source_sprint_ids must list 1 or more sprint ids.',
+        { field: 'source_sprint_ids' },
+      );
+    }
+    if (input.sourceSprintIds.length > MEMORY_SPRINT_LIMITS.mergeSourcesMax) {
+      throw new MemoryError(
+        'validation_failed',
+        `source_sprint_ids can list at most ${MEMORY_SPRINT_LIMITS.mergeSourcesMax} sprints.`,
+        { field: 'source_sprint_ids' },
+      );
+    }
+    const targetId = normalizeMemoryId(input.targetSprintId, 'target_sprint_id');
+    const sourceIds = [
+      ...new Set(input.sourceSprintIds.map((id) => normalizeMemoryId(id, 'source_sprint_ids'))),
+    ];
+    if (sourceIds.includes(targetId)) {
+      throw new MemoryError(
+        'sprint_rule_violation',
+        'target_sprint_id cannot also be a source.',
+        { field: 'source_sprint_ids' },
+      );
+    }
+    const reason = normalizeReason(input.reason, false);
+    const result = this.write((now): MemorySprintMergeResult => {
+      const target = this.loadSprint(workspaceId, targetId);
+      this.assertSprintOpen(target);
+      const sources = sourceIds.map((id) => this.loadSprint(workspaceId, id));
+      for (const source of sources) {
+        if (source.archivedAt || source.mergedIntoSprintId) {
+          throw new MemoryError(
+            'sprint_rule_violation',
+            `The sprint "${source.name}" is already archived or merged.`,
+            { sprintId: source.id },
+          );
+        }
+      }
+      const movedTaskIds: string[] = [];
+      const after: MemorySprint[] = [];
+      for (const source of sources) {
+        if (source.status === 'completed') {
+          after.push(this.saveSprint(actor, source, { mergedIntoSprintId: target.id }, now));
+          continue;
+        }
+        const why = sprintMergedReason(source.name, target.name, reason);
+        for (const task of this.backend.listRecords(workspaceId, {
+          sprintId: source.id,
+          includeArchived: true,
+        })) {
+          this.assertSprintTakesTasks(target, this.projectIdOf(workspaceId, task.id));
+          this.moveTask(workspaceId, actor, task, target.id, why, now);
+          movedTaskIds.push(task.id);
+        }
+        after.push(
+          this.saveSprint(
+            actor,
+            source,
+            { archivedAt: now, mergedIntoSprintId: target.id },
+            now,
+          ),
+        );
+      }
+      return { sprint: target, sources: after, movedTaskIds };
+    });
+    return {
+      sprint: this.presentSprint(workspaceId, this.loadSprint(workspaceId, targetId)),
+      sources: result.sources.map((item) => this.presentSprint(workspaceId, item)),
+      movedTaskIds: result.movedTaskIds,
+    };
+  }
+
+  // ----------------------------------------------------------------- assignees
+
+  /**
+   * People and Agents a task can be assigned to: configured members, Agents that
+   * wrote to this memory or are assigned, and free-text names in use.
+   */
+  listAssignees(workspaceId: string): MemoryAssigneeOption[] {
+    const options = new Map<string, MemoryAssigneeOption>();
+    const add = (option: Omit<MemoryAssigneeOption, 'taskCount'>, open: number) => {
+      const key = option.id ? `${option.kind}:${option.id}` : `text:${option.name.toLowerCase()}`;
+      const seen = options.get(key);
+      if (seen) seen.taskCount += open;
+      else options.set(key, { ...option, taskCount: open });
+    };
+    for (const member of this.memberList()) {
+      add({ kind: 'member', id: member.userId.toLowerCase(), name: member.name }, 0);
+    }
+    for (const agent of this.backend.listRevisionAgents(workspaceId)) {
+      add({ kind: 'agent', id: agent.agentConnectionId, name: agent.name }, 0);
+    }
+    for (const task of this.backend.listRecords(workspaceId, { type: 'task' })) {
+      const name = typeof task.fields.assignee === 'string' ? task.fields.assignee : null;
+      if (!name) continue;
+      const open = isFinishedTaskStatus(task.status) ? 0 : 1;
+      if (task.assigneeUserId) add({ kind: 'member', id: task.assigneeUserId, name }, open);
+      else if (task.assigneeAgentConnectionId) {
+        add({ kind: 'agent', id: task.assigneeAgentConnectionId, name }, open);
+      } else add({ kind: 'text', name }, open);
+    }
+    return [...options.values()].sort((left, right) => {
+      const a = left.name.toLowerCase();
+      const b = right.name.toLowerCase();
+      if (a !== b) return a < b ? -1 : 1;
+      return left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0;
+    });
+  }
+
+  // --------------------------------------------------------------------- batch
+
+  /**
+   * Run up to 100 write operations. Atomic (the default) runs them in one
+   * transaction: the first failure rolls everything back and names its index.
+   * Otherwise each runs on its own and fails on its own. An id written as
+   * `@<client_ref>` is swapped for the id an earlier operation produced.
+   */
+  commitBatch(workspaceId: string, actor: Actor, input: MemoryBatchInput): MemoryBatchResult {
+    const operations = input?.operations;
+    if (!Array.isArray(operations) || operations.length === 0) {
+      throw new MemoryError('validation_failed', 'operations must list 1 or more operations.', {
+        field: 'operations',
+      });
+    }
+    if (operations.length > MEMORY_LIMITS.batchMax) {
+      throw new MemoryError(
+        'validation_failed',
+        `operations can list at most ${MEMORY_LIMITS.batchMax} operations.`,
+        { field: 'operations' },
+      );
+    }
+    if (input.atomic !== undefined && typeof input.atomic !== 'boolean') {
+      throw new MemoryError('validation_failed', 'atomic must be true or false.', {
+        field: 'atomic',
+      });
+    }
+    const atomic = input.atomic !== false;
+    const seenRefs = new Set<string>();
+    operations.forEach((operation, index) => {
+      if (!operation || typeof operation !== 'object') {
+        throw new MemoryError('validation_failed', `operations[${index}] must be an object.`, {
+          field: 'operations',
+          index,
+        });
+      }
+      if (!(MEMORY_BATCH_ACTIONS as readonly string[]).includes(operation.action)) {
+        throw new MemoryError(
+          'validation_failed',
+          `operations[${index}].action must be one of: ${MEMORY_BATCH_ACTIONS.join(', ')}.`,
+          { field: 'operations', index },
+        );
+      }
+      if (operation.clientRef !== undefined) {
+        const ref = operation.clientRef;
+        if (
+          typeof ref !== 'string' ||
+          !/^[A-Za-z0-9_.-]+$/.test(ref) ||
+          ref.length > MEMORY_LIMITS.clientRefMax
+        ) {
+          throw new MemoryError(
+            'validation_failed',
+            `operations[${index}].client_ref must be letters, digits, _ . or - (at most ${MEMORY_LIMITS.clientRefMax}).`,
+            { field: 'client_ref', index },
+          );
+        }
+        if (seenRefs.has(ref)) {
+          throw new MemoryError(
+            'validation_failed',
+            `operations[${index}].client_ref "${ref}" is already used by an earlier operation.`,
+            { field: 'client_ref', index },
+          );
+        }
+        seenRefs.add(ref);
+      }
+    });
+
+    const refs = new Map<string, { id: string; ref: string | null }>();
+    const results: MemoryBatchItem[] = [];
+    const runOne = (operation: MemoryBatchOperation, index: number): MemoryBatchOperationResult => {
+      const resolved = this.resolveClientRefs(operation, refs, index);
+      const result = this.runOperation(workspaceId, actor, resolved);
+      if (operation.clientRef !== undefined) {
+        const produced = batchResultId(result);
+        if (produced) {
+          refs.set(operation.clientRef, {
+            id: produced.id,
+            ref: produced.record ? (produced.record.ref ?? null) : null,
+          });
+        }
+      }
+      return result;
+    };
+
+    if (atomic) {
+      this.backend.transaction(() => {
+        operations.forEach((operation, index) => {
+          try {
+            results.push({ index, action: operation.action, ok: true, result: runOne(operation, index) });
+          } catch (error) {
+            if (!isMemoryError(error)) throw error;
+            throw new MemoryError(
+              error.code,
+              `Operation ${index} (${operation.action}) failed, so nothing in the batch was saved: ${error.message}`,
+              { ...error.details, index, action: operation.action },
+            );
+          }
+        });
+      });
+    } else {
+      operations.forEach((operation, index) => {
+        try {
+          results.push({ index, action: operation.action, ok: true, result: runOne(operation, index) });
+        } catch (error) {
+          if (!isMemoryError(error)) throw error;
+          results.push({ index, action: operation.action, ok: false, error });
+        }
+      });
+    }
+    return { atomic, results, clientRefs: Object.fromEntries(refs) };
+  }
+
+  /** Swap `@ref` ids in the id fields of one operation. */
+  private resolveClientRefs(
+    operation: MemoryBatchOperation,
+    refs: Map<string, { id: string }>,
+    index: number,
+  ): MemoryBatchOperation {
+    const swap = (value: unknown): unknown => {
+      if (typeof value !== 'string' || !value.startsWith('@')) return value;
+      const found = refs.get(value.slice(1));
+      if (!found) {
+        throw new MemoryError(
+          'validation_failed',
+          `operations[${index}] refers to ${value}, which no earlier operation set as its client_ref. Refs only point backwards.`,
+          { field: 'client_ref', index, ref: value },
+        );
+      }
+      return found.id;
+    };
+    const ID_KEYS = [
+      'id',
+      'fromId',
+      'toId',
+      'parentProjectId',
+      'projectId',
+      'sprintId',
+      'targetSprintId',
+      'nextSprintId',
+    ];
+    const LIST_KEYS = ['taskIds', 'sourceSprintIds'];
+    const swapObject = (object: Record<string, unknown>): Record<string, unknown> => {
+      const out = { ...object };
+      for (const key of ID_KEYS) if (key in out) out[key] = swap(out[key]);
+      for (const key of LIST_KEYS) {
+        if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).map(swap);
+      }
+      if (out.assignee && typeof out.assignee === 'object') {
+        const assignee = { ...(out.assignee as Record<string, unknown>) };
+        for (const key of ['agentConnectionId', 'agent_connection_id', 'agent_id']) {
+          if (key in assignee) assignee[key] = swap(assignee[key]);
+        }
+        out.assignee = assignee;
+      }
+      return out;
+    };
+    if ('change' in operation) {
+      return { ...operation, change: swapObject(operation.change as never) as never };
+    }
+    return { ...operation, input: swapObject(operation.input as never) as never } as MemoryBatchOperation;
+  }
+
+  /** One batch operation through the same code path as the single call. */
+  private runOperation(
+    workspaceId: string,
+    actor: Actor,
+    operation: MemoryBatchOperation,
+  ): MemoryBatchOperationResult {
+    switch (operation.action) {
+      case 'create':
+      case 'update':
+      case 'archive':
+      case 'unarchive':
+      case 'link':
+      case 'unlink': {
+        const change = operation.change;
+        if (!change || change.kind !== operation.action) {
+          throw new MemoryError(
+            'validation_failed',
+            `change.kind must be ${operation.action} for a ${operation.action} operation.`,
+            { field: 'change.kind' },
+          );
+        }
+        return this.commitChange(workspaceId, actor, { change });
+      }
+      case 'sprint_create':
+        return this.createSprint(workspaceId, actor, operation.input);
+      case 'sprint_update':
+        return this.updateSprint(
+          workspaceId,
+          actor,
+          operation.input?.sprintId,
+          operation.input?.expectedRevision,
+          operation.input?.reason,
+          operation.input?.patch,
+        );
+      case 'sprint_start':
+        return this.startSprint(workspaceId, actor, operation.input?.sprintId, operation.input?.reason);
+      case 'sprint_assign':
+        return this.assignSprint(workspaceId, actor, operation.input);
+      case 'sprint_complete':
+        return this.completeSprint(workspaceId, actor, operation.input);
+      case 'sprint_archive':
+        return this.archiveSprint(
+          workspaceId,
+          actor,
+          operation.input?.sprintId,
+          operation.input?.reason,
+        );
+      default:
+        return this.mergeSprints(workspaceId, actor, operation.input);
+    }
   }
 
   /** Resolve the search sprint filters to a predicate. */
@@ -1791,39 +2763,57 @@ export class MemoryEngine {
     if (typeof sprint !== 'string' || sprint.trim().length === 0) {
       throw new MemoryError(
         'validation_failed',
-        'sprint must be backlog, active or a sprint slug.',
+        'sprint must be backlog, active, current, next, future or a sprint slug.',
         { field: 'sprint' },
       );
     }
-    const value = sprint.trim();
+    const value = sprint.trim().toLowerCase();
     if (value === 'backlog') {
       return (record) => record.type === 'task' && !record.sprintId;
     }
-    if (value === 'active') {
-      const active = new Set(
-        this.backend
-          .listSprints(workspaceId, projectId ? { projectId } : {})
-          .filter((item) => item.status === 'active')
+    const alias = parseSprintStatusFilter(value);
+    if (alias && alias !== 'planned' && alias !== 'completed' && alias !== 'done') {
+      // active/current, next, future: across this project's sprints and workspace
+      // sprints, or across every sprint without a project.
+      const scoped = projectId
+        ? [
+            ...this.backend.listSprints(workspaceId, { projectId }),
+            ...this.backend.listSprints(workspaceId, { projectId: null }),
+          ]
+        : this.backend.listSprints(workspaceId, {});
+      const ids = new Set(
+        scoped
+          .map((item) => this.presentSprint(workspaceId, item))
+          .filter((item) => sprintMatchesStatusFilter(item.status, item.label!, alias))
           .map((item) => item.id),
       );
-      return (record) => Boolean(record.sprintId) && active.has(record.sprintId!);
+      return (record) => Boolean(record.sprintId) && ids.has(record.sprintId!);
     }
-    const slug = normalizeSprintSlug(value);
-    if (!projectId) {
-      throw new MemoryError(
-        'validation_failed',
-        'sprint as a slug needs project_id (slugs are unique within a project).',
-        { field: 'sprint' },
-      );
-    }
-    const found = this.backend
-      .listSprints(workspaceId, { projectId })
-      .find((item) => item.slug === slug);
-    if (!found) {
-      throw new MemoryError('validation_failed', `No sprint with slug "${slug}" in that project.`, {
-        field: 'sprint',
-      });
+    let found: MemorySprint;
+    try {
+      found = this.findSprint(workspaceId, projectId, value, 'sprint');
+    } catch (error) {
+      // A search filter that names no sprint is a bad argument, as before.
+      if (isMemoryError(error) && error.code === 'not_found') {
+        throw new MemoryError('validation_failed', error.message, { field: 'sprint' });
+      }
+      throw error;
     }
     return (record) => record.sprintId === found.id;
   }
+}
+
+/** The id a batch operation produced, for client_ref. */
+function batchResultId(
+  result: MemoryBatchOperationResult,
+): { id: string; record?: MemoryRecord } | null {
+  if ('record' in result && result.record && 'type' in result.record) {
+    return { id: result.record.id, record: result.record };
+  }
+  if ('sprint' in result && result.sprint) return { id: result.sprint.id };
+  if ('completed' in result) {
+    return result.completed ? { id: result.sprint.id } : { id: result.preview.sprint.id };
+  }
+  if ('id' in result && 'slug' in result) return { id: result.id };
+  return null;
 }

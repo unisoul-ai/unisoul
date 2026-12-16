@@ -70,6 +70,10 @@ function mockStore(overrides: Partial<MemoryStore> = {}) {
     assignSprint: vi.fn<MemoryStore['assignSprint']>(),
     completeSprint: vi.fn<MemoryStore['completeSprint']>(),
     archiveSprint: vi.fn<MemoryStore['archiveSprint']>(),
+    getBoard: vi.fn<MemoryStore['getBoard']>(),
+    listAssignees: vi.fn<MemoryStore['listAssignees']>(async () => []),
+    mergeSprints: vi.fn<MemoryStore['mergeSprints']>(),
+    commitBatch: vi.fn<MemoryStore['commitBatch']>(),
     close: vi.fn<MemoryStore['close']>(async () => undefined),
   };
   if (overrides.commitChange) store.commitChange.mockImplementation(overrides.commitChange);
@@ -152,11 +156,14 @@ describe('memory tools: argument mapping', () => {
         updatedSince: undefined,
         sprintId: undefined,
         sprint: undefined,
+        assigneeId: undefined,
+        assignedToMe: undefined,
+        sort: undefined,
         includeArchived: false,
         limit: 5,
         cursor: 'abc',
       },
-      { workspaceId: WS },
+      { workspaceId: WS, actor: ACTOR },
     );
     const items = payload(search).items as Array<Record<string, unknown>>;
     expect(items[0]).toMatchObject({
@@ -626,13 +633,17 @@ describe('memory tools on a real store', () => {
       dry_run: true,
     });
     expect(preview).toMatchObject({ completed: false });
-    const completed = await run('write', { action: 'sprint_complete', sprint_id: sprint.id });
+    const completed = await run('write', {
+      action: 'sprint_complete',
+      sprint_id: sprint.id,
+      reason: 'Week done',
+    });
     expect(completed).toMatchObject({ completed: true, moved_task_ids: [] });
 
     const found = await run('read', { action: 'search', query: 'press release' });
     expect((found.items as Array<{ id: string; sprint: unknown }>)[0]).toMatchObject({
       id: task.id,
-      sprint: { id: sprint.id, name: 'Week 1', status: 'completed' },
+      sprint: { id: sprint.id, name: 'Week 1', status: 'completed', label: 'Done' },
     });
     const children = await run('read', { action: 'search', project_id: project.id });
     expect(children.items as unknown[]).toHaveLength(2);

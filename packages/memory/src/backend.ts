@@ -36,7 +36,8 @@ export interface LinkQuery {
 }
 
 export interface SprintQuery {
-  projectId?: string;
+  /** A project's sprints; null for workspace sprints; undefined for every sprint. */
+  projectId?: string | null;
   includeArchived?: boolean;
 }
 
@@ -45,6 +46,13 @@ export interface MemoryBackend {
   transaction<T>(fn: () => T): T;
 
   getRecord(workspaceId: string, id: string): MemoryRecord | null;
+  /** The record with this workspace number, archived included. */
+  getRecordByNumber(workspaceId: string, number: number): MemoryRecord | null;
+  /**
+   * The next record number for the workspace, allocated inside the current
+   * write transaction so two writers never get the same one.
+   */
+  allocateRecordNumber(workspaceId: string): number;
   insertRecord(record: MemoryRecord): void;
   /** Replace the stored record with the same id. */
   updateRecord(record: MemoryRecord): void;
@@ -58,6 +66,8 @@ export interface MemoryBackend {
   insertRevision(workspaceId: string, revision: MemoryRevision): void;
   /** Revisions of one record, newest first. */
   listRevisions(workspaceId: string, recordId: string): MemoryRevision[];
+  /** Distinct Agents (connection id and latest name) that wrote a revision in the workspace. */
+  listRevisionAgents(workspaceId: string): Array<{ agentConnectionId: string; name: string }>;
 
   insertLink(link: MemoryLink): void;
   updateLink(link: MemoryLink): void;

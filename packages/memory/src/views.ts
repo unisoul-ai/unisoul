@@ -8,6 +8,9 @@ import {
   MEMORY_LIMITS,
   MEMORY_STATUSES_BY_TYPE,
   MemoryError,
+  type MemoryAssignee,
+  type MemoryAssigneeOption,
+  type MemoryBoard,
   type MemoryLink,
   type MemoryLinkView,
   type MemoryRecord,
@@ -18,9 +21,9 @@ import {
   type MemorySprint,
   type MemorySprintCompletionPreview,
   type MemorySprintDetail,
+  type MemorySprintMergeResult,
   type MemorySprintRef,
   type MemorySprintWithCounts,
-  type MemoryTaskPriority,
 } from './types.js';
 import { normalizeTaskTextFilter, normalizeUpdatedSince } from './validate.js';
 
@@ -35,9 +38,38 @@ export function invalid(field: string, message: string): MemoryError {
 
 const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
 
+/** The assignee of a task as reads return it, or null. */
+export function memoryAssigneeOf(record: MemoryRecord): MemoryAssignee | null {
+  const name = typeof record.fields.assignee === 'string' ? record.fields.assignee : null;
+  if (record.assigneeUserId) {
+    return { kind: 'member', id: record.assigneeUserId, name: name ?? '' };
+  }
+  if (record.assigneeAgentConnectionId) {
+    return { kind: 'agent', id: record.assigneeAgentConnectionId, name: name ?? '' };
+  }
+  return name ? { kind: 'text', name } : null;
+}
+
+/** number, ref, key, url, and for tasks priority and assignee: the fields every record view adds. */
+function identityView(record: MemoryRecord): Record<string, unknown> {
+  return {
+    number: record.number ?? null,
+    ref: record.ref ?? null,
+    ...(record.type === 'project' ? { key: record.key ?? null } : {}),
+    ...(record.url ? { url: record.url } : {}),
+    ...(record.type === 'task'
+      ? {
+          priority: typeof record.fields.priority === 'string' ? record.fields.priority : null,
+          assignee: memoryAssigneeOf(record),
+        }
+      : {}),
+  };
+}
+
 export function memoryRecordView(record: MemoryRecord): Record<string, unknown> {
   return {
     id: record.id,
+    ...identityView(record),
     type: record.type,
     title: record.title,
     body: record.body,
@@ -69,6 +101,7 @@ export function searchItemView(
   const body = record.body.trim();
   return {
     id: record.id,
+    ...identityView(record),
     type: record.type,
     title: record.title,
     status: record.status,
@@ -87,7 +120,11 @@ export function searchItemView(
 export function sprintView(sprint: MemorySprint): Record<string, unknown> {
   return {
     id: sprint.id,
-    project_id: sprint.projectId,
+    project_id: sprint.projectId ?? null,
+    scope: sprint.projectId ? 'project' : 'workspace',
+    ...(sprint.label ? { label: sprint.label } : {}),
+    ...(sprint.url ? { url: sprint.url } : {}),
+    merged_into_sprint_id: sprint.mergedIntoSprintId ?? null,
     name: sprint.name,
     slug: sprint.slug,
     goal: sprint.goal,
@@ -145,6 +182,41 @@ export function completionPreviewView(
     unfinished_tasks: preview.unfinishedTasks.map((task) => searchItemView(task, null)),
     candidate_next_sprints: preview.candidateNextSprints.map(sprintView),
     default_next_sprint_id: preview.defaultNextSprintId,
+  };
+}
+
+/** A board: columns by task status, each task with its project ref and title. */
+export function boardView(board: MemoryBoard): Record<string, unknown> {
+  return {
+    sprint: sprintWithCountsView(board.sprint),
+    columns: board.columns.map((column) => ({
+      status: column.status,
+      count: column.tasks.length,
+      tasks: column.tasks.map(({ task, project }) => ({
+        ...searchItemView(task, null),
+        project: project
+          ? { id: project.id, title: project.title, key: project.key, ref: project.ref }
+          : null,
+      })),
+    })),
+    tasks_truncated: board.tasksTruncated,
+  };
+}
+
+export function mergeResultView(result: MemorySprintMergeResult): Record<string, unknown> {
+  return {
+    sprint: sprintView(result.sprint),
+    sources: result.sources.map(sprintView),
+    moved_task_ids: result.movedTaskIds,
+  };
+}
+
+export function assigneeOptionView(option: MemoryAssigneeOption): Record<string, unknown> {
+  return {
+    kind: option.kind,
+    ...(option.id ? { id: option.id } : {}),
+    name: option.name,
+    open_task_count: option.taskCount,
   };
 }
 
@@ -272,7 +344,7 @@ export async function searchOptions(
     query: optionalString(args, 'query'),
     type: type as MemoryRecordType | undefined,
     status,
-    priority: optionalString(args, 'priority') as MemoryTaskPriority | undefined,
+    priority: optionalString(args, 'priority') as MemorySearchOptions['priority'],
     tag: optionalString(args, 'tag'),
     projectId,
     assignee: optionalTaskText(args, 'assignee', MEMORY_LIMITS.assigneeMax),
@@ -280,6 +352,9 @@ export async function searchOptions(
     updatedSince: optionalUpdatedSince(args),
     sprintId: optionalString(args, 'sprint_id'),
     sprint: optionalString(args, 'sprint'),
+    assigneeId: optionalString(args, 'assignee_id'),
+    assignedToMe: optionalBoolean(args, 'assigned_to_me'),
+    sort: optionalString(args, 'sort') as MemorySearchOptions['sort'],
     includeArchived: includeArchived ?? false,
     limit: optionalNumber(args, 'limit'),
     cursor: optionalString(args, 'cursor') ?? null,

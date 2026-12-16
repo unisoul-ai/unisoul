@@ -52,7 +52,8 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
         archivedAt: null,
       });
       if (type === 'task') {
-        expect(result.record.fields).toEqual({ priority: 'medium' });
+        // A new task without a priority has none.
+        expect(result.record.fields).toEqual({});
       }
       const history = await store.getHistory(result.record.id, {}, a);
       expect(history).toHaveLength(1);
@@ -245,8 +246,8 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
       expect.objectContaining({ label: 'part of', other: expect.objectContaining({ id: p2.id }) }),
     ]);
     const parents = await store.getParentProjects([task.id, decision.id, p1.id], a);
-    expect(parents.get(task.id)).toEqual({ id: p2.id, title: 'Parent two' });
-    expect(parents.get(decision.id)).toEqual({ id: p1.id, title: 'Parent one' });
+    expect(parents.get(task.id)).toEqual({ id: p2.id, title: 'Parent two', key: 'PT' });
+    expect(parents.get(decision.id)).toEqual({ id: p1.id, title: 'Parent one', key: 'PO' });
     expect(parents.has(p1.id)).toBe(false);
 
     await expectMemoryError(

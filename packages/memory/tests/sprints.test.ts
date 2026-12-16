@@ -279,7 +279,13 @@ describe.each(BACKENDS)('memory sprints ($name)', (kind) => {
     expect(search.items[0]!.sprint).toBeNull();
     const inSprint = await store.search({ projectId: p.id, sprint: 's' }, a);
     expect(inSprint.items.map((hit) => hit.record.id)).toEqual([t1.id]);
-    expect(inSprint.items[0]!.sprint).toEqual({ id: sp.id, name: 'S', status: 'planned' });
+    expect(inSprint.items[0]!.sprint).toEqual({
+      id: sp.id,
+      name: 'S',
+      status: 'planned',
+      label: 'Next',
+      projectId: p.id,
+    });
     expect((await store.search({ sprintId: sp.id }, a)).items.map((hit) => hit.record.id)).toEqual([
       t1.id,
     ]);
