@@ -125,6 +125,7 @@ export async function startSession(
     async close() {
       stdin.end();
       await done;
+      await server.close();
     },
   };
   return session;

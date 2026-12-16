@@ -62,7 +62,7 @@ describe('protocol', () => {
       inputSchema: { type: string; additionalProperties: boolean };
     }>;
     expect(tools.map((tool) => tool.name).sort()).toEqual(Object.values(T).sort());
-    expect(tools).toHaveLength(12);
+    expect(tools).toHaveLength(14);
     for (const tool of tools) {
       expect(tool.inputSchema.type).toBe('object');
       expect(tool.inputSchema.additionalProperties).toBe(false);

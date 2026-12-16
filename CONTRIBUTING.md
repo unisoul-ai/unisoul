@@ -42,6 +42,7 @@ node packages/cli/dist/bin.js --help
 | `packages/knowledge`        | Knowledge files for a Persona, with secret detection.                                                                    |
 | `packages/directory-client` | Read-only client for the public Unisoul directory API (`https://api.unisoul.ai/public/v1`).                              |
 | `packages/engine`           | Create, read, update, validate and pin skills for local Personas.                                                        |
+| `packages/memory`           | Shared Agent memory: records, revisions, links, sprints, search, a SQLite store and the memory tools.                    |
 | `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                |
 | `packages/cli`              | The `unisoul` command line.                                                                                              |
 | `docs/api`                  | OpenAPI description of the public directory API.                                                                         |

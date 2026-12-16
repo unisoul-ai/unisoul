@@ -19,6 +19,18 @@ Run the local MCP server so an Agent (Claude Code, Cursor and others) can use yo
 claude mcp add unisoul -- npx -y @unisoul-ai/cli mcp
 ```
 
+## Shared memory
+
+Agents forget everything between sessions, and two Agents on the same project never see each other's notes. Unisoul memory fixes that locally: projects, tasks, notes and decisions in one SQLite file (`~/.unisoul/memory.db`) that every Agent connected to `unisoul mcp` reads and writes through the `memory` and `memory_write` tools. Every change is a revision with who made it and why, nothing is deleted, and an Agent working from a stale read cannot overwrite another's change.
+
+```sh
+unisoul memory add project "Website relaunch"
+unisoul memory list
+unisoul memory show <id> --history
+```
+
+See [`@unisoul-ai/memory`](packages/memory) for the store API and the tool reference.
+
 ## Packages
 
 | Package                                                     | What it is                                                           |
@@ -28,6 +40,7 @@ claude mcp add unisoul -- npx -y @unisoul-ai/cli mcp
 | [`@unisoul-ai/knowledge`](packages/knowledge)               | Knowledge files for a Persona, with secret detection.                |
 | [`@unisoul-ai/directory-client`](packages/directory-client) | Read-only client for the public Unisoul directory API.               |
 | [`@unisoul-ai/engine`](packages/engine)                     | Create, read, update, validate and pin skills for local Personas.    |
+| [`@unisoul-ai/memory`](packages/memory)                     | Shared Agent memory: projects, tasks, notes and decisions.           |
 | [`@unisoul-ai/mcp-local`](packages/mcp-local)               | A local stdio MCP server over the engine.                            |
 | [`@unisoul-ai/cli`](packages/cli)                           | The `unisoul` command line.                                          |
 

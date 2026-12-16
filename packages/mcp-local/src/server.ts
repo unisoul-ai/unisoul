@@ -13,6 +13,14 @@ import {
 } from './jsonrpc.js';
 import type { FetchLike } from '@unisoul-ai/directory-client';
 import { PersonaLibrary } from '@unisoul-ai/engine';
+import {
+  MEMORY_DB_FILE,
+  MEMORY_LIMITS,
+  SqliteMemoryStore,
+  type MemoryActor,
+  type MemoryStore,
+} from '@unisoul-ai/memory';
+import { join } from 'node:path';
 import { Args } from './args.js';
 import { resolveConfig, type Env, type LocalMcpConfig } from './config.js';
 import { toToolErrorBody } from './errors.js';
@@ -20,7 +28,7 @@ import { TOOL_NAMES } from './tool-names.js';
 import { allowedArguments, findTool, LOCAL_TOOLS, type ToolContext } from './tools.js';
 
 export const SERVER_NAME = 'unisoul-local';
-export const SERVER_VERSION = '0.1.1';
+export const SERVER_VERSION = '0.2.0';
 
 /**
  * Protocol revisions this server answers. It only uses the lifecycle and tools parts,
@@ -37,6 +45,7 @@ export const SERVER_INSTRUCTIONS = [
   `Start with ${TOOL_NAMES.listPersonas}, then ${TOOL_NAMES.getPersona}. Its adoption receipt says what you received in full (the soul), what is only indexed (knowledge) and which skills are pinned or only referenced, with the next call for each. Do not say you have loaded knowledge or a skill until you have fetched it.`,
   `Knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
+  `Shared memory holds projects, tasks, notes and decisions that every Agent on this machine can see. Read it with ${TOOL_NAMES.memory} at the start of a session and before planning or reporting; record progress, decisions and handoff notes with ${TOOL_NAMES.memoryWrite} without being asked. Never store secrets.`,
 ].join('\n');
 
 export interface LocalMcpServerOptions {
@@ -47,6 +56,8 @@ export interface LocalMcpServerOptions {
   fetch?: FetchLike;
   /** Diagnostics. Must not write to stdout, which carries the protocol. */
   log?: (line: string) => void;
+  /** Memory store override, for tests and embedders. Defaults to SQLite at `config.memoryDb`. */
+  memory?: MemoryStore;
 }
 
 export type JsonRpcResponse = JsonRpcSuccess | JsonRpcFailure;
@@ -55,6 +66,23 @@ export interface LocalMcpServer {
   readonly config: LocalMcpConfig;
   /** Answer one JSON-RPC message. Returns null for notifications. */
   handle(message: unknown): Promise<JsonRpcResponse | null>;
+  /** Release the memory store if it was opened. */
+  close(): Promise<void>;
+}
+
+function clip(value: unknown, max: number): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+}
+
+/** The memory actor for a host, from the `clientInfo` it sent in `initialize`. */
+export function memoryActorFromClientInfo(clientInfo: unknown): MemoryActor {
+  const info = (clientInfo && typeof clientInfo === 'object' ? clientInfo : {}) as Record<
+    string,
+    unknown
+  >;
+  const client = clip(info.name, MEMORY_LIMITS.clientMax);
+  const name = clip(info.title, MEMORY_LIMITS.actorNameMax) ?? client ?? 'Agent';
+  return { name, client };
 }
 
 function toolResult(value: unknown, isError = false): McpToolCallResult {
@@ -66,10 +94,23 @@ function toolResult(value: unknown, isError = false): McpToolCallResult {
 
 export function createLocalMcpServer(options: LocalMcpServerOptions = {}): LocalMcpServer {
   const config = options.config ?? resolveConfig(options.env ?? {});
+  let memory: MemoryStore | undefined = options.memory;
+  let openedMemory = false;
+  let actor: MemoryActor = { name: 'Agent', client: null };
   const context: ToolContext = {
     library: new PersonaLibrary({ root: config.home }),
     config,
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    memory: () => {
+      if (!memory) {
+        memory = new SqliteMemoryStore({
+          path: config.memoryDb ?? join(config.home, MEMORY_DB_FILE),
+        });
+        openedMemory = true;
+      }
+      return memory;
+    },
+    memoryActor: () => actor,
   };
   const log = options.log ?? (() => {});
 
@@ -95,6 +136,13 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
 
   return {
     config,
+    async close() {
+      if (memory && openedMemory) {
+        await memory.close();
+        memory = undefined;
+        openedMemory = false;
+      }
+    },
     async handle(message) {
       let request;
       try {
@@ -111,8 +159,10 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
       const id = request.id ?? null;
       switch (request.method) {
         case 'initialize': {
-          const asked = (request.params as { protocolVersion?: unknown } | undefined)
-            ?.protocolVersion;
+          const params = request.params as
+            { protocolVersion?: unknown; clientInfo?: unknown } | undefined;
+          const asked = params?.protocolVersion;
+          actor = memoryActorFromClientInfo(params?.clientInfo);
           const protocolVersion =
             typeof asked === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(asked)
               ? asked

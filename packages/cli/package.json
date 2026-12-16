@@ -1,8 +1,8 @@
 {
   "name": "@unisoul-ai/cli",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Small CLI on the local Persona engine: init and validate persona folders, list or fetch public personas and skills through the directory client, and start the local MCP server.",
+  "description": "Small CLI on the local Persona engine: init and validate persona folders, list or fetch public personas and skills through the directory client, read and write shared memory, and start the local MCP server.",
   "license": "Apache-2.0",
   "author": "Unisoul",
   "homepage": "https://github.com/unisoul-ai/unisoul/tree/main/packages/cli#readme",
@@ -46,7 +46,8 @@
   "dependencies": {
     "@unisoul-ai/directory-client": "workspace:*",
     "@unisoul-ai/engine": "workspace:*",
-    "@unisoul-ai/mcp-local": "workspace:*"
+    "@unisoul-ai/mcp-local": "workspace:*",
+    "@unisoul-ai/memory": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

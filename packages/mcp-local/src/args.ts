@@ -29,6 +29,11 @@ export class Args {
     this.values = raw as Record<string, unknown>;
   }
 
+  /** The checked arguments object, for tools that read their own arguments. */
+  raw(): Record<string, unknown> {
+    return { ...this.values };
+  }
+
   has(key: string): boolean {
     return this.values[key] !== undefined && this.values[key] !== null;
   }

@@ -94,7 +94,7 @@ describe('unisoul init and validate', () => {
     expect((await run(['frobnicate'])).code).toBe(2);
     expect((await run(['--nope'])).code).toBe(2);
     expect((await run(['--help'])).code).toBe(0);
-    expect((await run(['--version'])).stdout).toBe('0.1.1\n');
+    expect((await run(['--version'])).stdout).toBe('0.2.0\n');
   });
 
   it('reports engine errors without a stack trace', async () => {

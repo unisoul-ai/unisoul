@@ -1,0 +1,549 @@
+/** Agent memory types and constants. No storage imports, so any store can share them. */
+
+export const MEMORY_RECORD_TYPES = ['project', 'task', 'note', 'decision'] as const;
+export type MemoryRecordType = (typeof MEMORY_RECORD_TYPES)[number];
+
+export const MEMORY_PROJECT_STATUSES = ['planned', 'active', 'paused', 'done', 'archived'] as const;
+/** The six Sprint board statuses. */
+export const MEMORY_TASK_STATUSES = [
+  'not_started',
+  'in_progress',
+  'waiting',
+  'on_hold',
+  'done',
+  'archived',
+] as const;
+export const MEMORY_NOTE_STATUSES = ['active'] as const;
+export const MEMORY_DECISION_STATUSES = ['proposed', 'accepted', 'superseded'] as const;
+
+export const MEMORY_STATUSES_BY_TYPE: Readonly<Record<MemoryRecordType, readonly string[]>> = {
+  project: MEMORY_PROJECT_STATUSES,
+  task: MEMORY_TASK_STATUSES,
+  note: MEMORY_NOTE_STATUSES,
+  decision: MEMORY_DECISION_STATUSES,
+};
+
+export const MEMORY_DEFAULT_STATUS: Readonly<Record<MemoryRecordType, string>> = {
+  project: 'planned',
+  task: 'not_started',
+  note: 'active',
+  decision: 'proposed',
+};
+
+/** Status set by archive for types that carry an `archived` status. */
+export const MEMORY_ARCHIVED_STATUS = 'archived';
+export const MEMORY_TYPES_WITH_ARCHIVED_STATUS: readonly MemoryRecordType[] = ['project', 'task'];
+
+export const MEMORY_TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
+export type MemoryTaskPriority = (typeof MEMORY_TASK_PRIORITIES)[number];
+export const MEMORY_DEFAULT_TASK_PRIORITY: MemoryTaskPriority = 'medium';
+
+/** Allowed `fields` keys per type. Unknown keys are rejected. */
+export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly string[]>> = {
+  project: [],
+  task: ['priority', 'area', 'assignee', 'due', 'order'],
+  note: [],
+  decision: ['decided_on'],
+};
+
+export const MEMORY_LINK_TYPES = ['contains', 'depends_on', 'related_to'] as const;
+export type MemoryLinkType = (typeof MEMORY_LINK_TYPES)[number];
+
+export const MEMORY_CHANGE_KINDS = ['create', 'update', 'archive', 'unarchive'] as const;
+export type MemoryRevisionKind = (typeof MEMORY_CHANGE_KINDS)[number];
+
+export const MEMORY_LIMITS = {
+  titleMax: 200,
+  bodyMax: 100_000,
+  tagMax: 40,
+  tagsMax: 20,
+  areaMax: 80,
+  assigneeMax: 80,
+  reasonMax: 500,
+  clientMax: 80,
+  actorNameMax: 200,
+  searchLimitDefault: 25,
+  searchLimitMax: 100,
+  historyLimitDefault: 20,
+  historyLimitMax: 100,
+  queryMax: 500,
+} as const;
+
+export const MEMORY_ERROR_CODES = [
+  'validation_failed',
+  'secret_detected',
+  'not_found',
+  'revision_conflict',
+  'record_archived',
+  'link_rule_violation',
+  'parent_conflict',
+  'cycle_detected',
+  /** Sprints: another sprint in the project is already active. */
+  'sprint_active_conflict',
+  /** Sprints: the sprint is completed and read-only. */
+  'sprint_completed',
+  /** Sprints: a sprint rule was broken (wrong project, not a task, wrong status). */
+  'sprint_rule_violation',
+] as const;
+export type MemoryErrorCode = (typeof MEMORY_ERROR_CODES)[number];
+
+/**
+ * The one error type a MemoryStore throws for expected failures. `message` is
+ * safe to show to an Agent: no SQL and no ids from other workspaces.
+ */
+export class MemoryError extends Error {
+  readonly code: MemoryErrorCode;
+  readonly details: Record<string, unknown>;
+
+  constructor(code: MemoryErrorCode, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'MemoryError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function isMemoryError(error: unknown): error is MemoryError {
+  return error instanceof MemoryError;
+}
+
+export interface TaskFields {
+  priority: MemoryTaskPriority;
+  area?: string;
+  assignee?: string;
+  /** YYYY-MM-DD */
+  due?: string;
+  order?: number;
+}
+
+export interface DecisionFields {
+  /** YYYY-MM-DD */
+  decided_on?: string;
+}
+
+export type MemoryFields = Record<string, unknown>;
+
+/** Patch values: `null` clears an optional field (priority resets to the default). */
+export type MemoryFieldsPatch = Record<string, unknown>;
+
+/**
+ * Who made a change. Locally only `name` (and optionally `client`) matter.
+ * A hosted store passes the Agent connection and the person behind it; both
+ * are recorded as provenance and never used to allow or deny a write here.
+ */
+export interface MemoryActor {
+  agentConnectionId?: string | null;
+  name: string;
+  client?: string | null;
+  /** The person behind the Agent, when the host knows it. Provenance only. */
+  userId?: string | null;
+}
+
+/**
+ * Which workspace a call reads or writes. Local stores have one implicit
+ * workspace (LOCAL_WORKSPACE_ID), so callers can leave it out. A hosted store
+ * passes the workspace of the Agent connection on every call.
+ */
+export interface MemoryScope {
+  workspaceId?: string;
+}
+
+/** Scope plus the actor for a write. The actor defaults to the store's default actor. */
+export interface MemoryWriteContext extends MemoryScope {
+  actor?: MemoryActor;
+}
+
+/** The workspace id local stores use when a call passes none. */
+export const LOCAL_WORKSPACE_ID = '00000000-0000-0000-0000-000000000000';
+
+export interface MemoryCreateChange {
+  kind: 'create';
+  type: MemoryRecordType;
+  title: string;
+  body?: string;
+  tags?: string[];
+  status?: string;
+  fields?: MemoryFields;
+  /**
+   * Optional parent project (task, note or decision only). The record and its
+   * active `contains` link are written in one transaction.
+   */
+  parentProjectId?: string;
+  /** Tasks only, with parentProjectId: a planned or active sprint of that project. */
+  sprintId?: string;
+}
+
+export interface MemoryUpdatePatch {
+  title?: string;
+  body?: string;
+  tags?: string[];
+  status?: string;
+  fields?: MemoryFieldsPatch;
+}
+
+export interface MemoryUpdateChange {
+  kind: 'update';
+  id: string;
+  expectedRevision: number;
+  reason: string;
+  /** May be empty when sprintId moves the task and nothing else changes. */
+  patch?: MemoryUpdatePatch;
+  /**
+   * Tasks only: a sprint id moves the task into that sprint of its
+   * own project; null moves it to the backlog; undefined leaves it.
+   */
+  sprintId?: string | null;
+}
+
+export interface MemoryArchiveChange {
+  kind: 'archive';
+  id: string;
+  expectedRevision?: number;
+  reason: string;
+}
+
+export interface MemoryUnarchiveChange {
+  kind: 'unarchive';
+  id: string;
+  expectedRevision?: number;
+  reason: string;
+}
+
+export interface MemoryLinkChange {
+  kind: 'link';
+  fromId: string;
+  toId: string;
+  linkType: MemoryLinkType;
+  reason?: string;
+  replaceParent?: boolean;
+}
+
+export interface MemoryUnlinkChange {
+  kind: 'unlink';
+  fromId: string;
+  toId: string;
+  linkType: MemoryLinkType;
+  reason: string;
+}
+
+export type MemoryChange =
+  | MemoryCreateChange
+  | MemoryUpdateChange
+  | MemoryArchiveChange
+  | MemoryUnarchiveChange
+  | MemoryLinkChange
+  | MemoryUnlinkChange;
+
+export interface CommitChangeInput {
+  /** Defaults to LOCAL_WORKSPACE_ID. */
+  workspaceId?: string;
+  /** Defaults to the store's default actor. */
+  actor?: MemoryActor;
+  change: MemoryChange;
+}
+
+/** The content part of a record. Also the shape of a revision snapshot. */
+export interface MemoryRecordContent {
+  type: MemoryRecordType;
+  title: string;
+  body: string;
+  tags: string[];
+  status: string;
+  fields: MemoryFields;
+}
+
+export interface MemorySnapshot extends MemoryRecordContent {
+  archived_at: string | null;
+  /**
+   * Task snapshots carry the sprint (null = backlog).
+   * Older snapshots have no key, which reads as backlog.
+   */
+  sprint_id?: string | null;
+}
+
+export interface MemoryRecord extends MemoryRecordContent {
+  id: string;
+  workspaceId: string;
+  revision: number;
+  createdAt: Date;
+  createdByAgentConnectionId: string | null;
+  createdByName: string;
+  createdByUserId?: string | null;
+  updatedAt: Date;
+  updatedByAgentConnectionId: string | null;
+  updatedByName: string;
+  updatedByUserId?: string | null;
+  archivedAt: Date | null;
+  /** Tasks: the sprint the task is in. null = backlog. */
+  sprintId?: string | null;
+}
+
+export interface MemoryLink {
+  id: string;
+  workspaceId: string;
+  fromId: string;
+  toId: string;
+  linkType: MemoryLinkType;
+  reason: string | null;
+  createdAt: Date;
+  createdByAgentConnectionId: string | null;
+  createdByName: string;
+  createdByUserId?: string | null;
+  removedAt: Date | null;
+  removedByAgentConnectionId: string | null;
+  removedByName: string | null;
+  removedByUserId?: string | null;
+  removedReason: string | null;
+}
+
+export interface CommitResult {
+  record: MemoryRecord;
+  revision: number;
+  /** The link created by `link`, or the link soft-removed by `unlink`. */
+  link?: MemoryLink;
+  /** The old parent link soft-removed by `link` with `replaceParent: true`. */
+  replacedLink?: MemoryLink;
+}
+
+/** Reader-facing labels: contains / part of, depends on / blocks, related. */
+export type MemoryLinkLabel = 'contains' | 'part of' | 'depends on' | 'blocks' | 'related';
+
+export interface MemoryLinkView {
+  linkId: string;
+  linkType: MemoryLinkType;
+  label: MemoryLinkLabel;
+  reason: string | null;
+  createdAt: Date;
+  createdByName: string;
+  createdByUserId?: string | null;
+  other: {
+    id: string;
+    type: MemoryRecordType;
+    title: string;
+    status: string;
+    archived: boolean;
+  };
+}
+
+export interface MemoryRecordWithLinks {
+  record: MemoryRecord;
+  linksOut: MemoryLinkView[];
+  linksIn: MemoryLinkView[];
+}
+
+export interface MemorySearchOptions {
+  query?: string;
+  type?: MemoryRecordType;
+  status?: string;
+  priority?: MemoryTaskPriority;
+  tag?: string;
+  projectId?: string;
+  /** Tasks whose fields.assignee matches, case-insensitive after trim. */
+  assignee?: string;
+  /** Tasks whose fields.area matches, case-insensitive after trim. */
+  area?: string;
+  /** ISO 8601 date (YYYY-MM-DD, 00:00Z) or datetime with Z or an offset; updated_at >= it. */
+  updatedSince?: string;
+  /** Tasks in this sprint. */
+  sprintId?: string;
+  /**
+   * `backlog` (tasks with no sprint), `active` (tasks in an active sprint) or a sprint
+   * slug, which needs projectId.
+   */
+  sprint?: string;
+  includeArchived?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface MemorySprintRef {
+  id: string;
+  name: string;
+  status: MemorySprintStatus;
+}
+
+export interface MemorySearchHit {
+  record: MemoryRecord;
+  /** The task's sprint, or null (backlog, or not a task). */
+  sprint?: MemorySprintRef | null;
+  /** Text relevance (higher is better), only when a text query was given. */
+  rank: number | null;
+}
+
+export interface MemorySearchResult {
+  items: MemorySearchHit[];
+  nextCursor: string | null;
+}
+
+export interface MemoryHistoryOptions {
+  limit?: number;
+  beforeRevision?: number;
+}
+
+export interface MemoryRevision {
+  id: string;
+  recordId: string;
+  revision: number;
+  changeKind: MemoryRevisionKind;
+  reason: string | null;
+  snapshot: MemorySnapshot;
+  contentSha256: string;
+  agentConnectionId: string | null;
+  actorName: string;
+  actorUserId?: string | null;
+  client: string | null;
+  createdAt: Date;
+}
+
+/** The `contains` parent of a record, for list views. */
+export interface MemoryParentProject {
+  id: string;
+  title: string;
+}
+
+export interface MemorySummaryOptions {
+  includeArchived?: boolean;
+}
+
+/** Workspace counts and the project list, for a list or overview page. */
+export interface MemorySummary {
+  total: number;
+  byType: Record<MemoryRecordType, number>;
+  /** Counts keyed by type, then status. */
+  byStatus: Record<MemoryRecordType, Record<string, number>>;
+  projects: Array<{
+    id: string;
+    title: string;
+    status: string;
+    archived: boolean;
+    /** Tasks the project contains (archived tasks only with includeArchived). */
+    taskCount: number;
+  }>;
+}
+
+// ---------------------------------------------------------------- sprints
+
+export const MEMORY_SPRINT_STATUSES = ['planned', 'active', 'completed'] as const;
+export type MemorySprintStatus = (typeof MEMORY_SPRINT_STATUSES)[number];
+
+/** Task statuses that count as finished when a sprint completes. */
+export const MEMORY_SPRINT_FINISHED_STATUSES: readonly string[] = ['done', 'archived'];
+
+export const MEMORY_SPRINT_LIMITS = {
+  nameMax: 120,
+  slugMax: 120,
+  goalMax: 500,
+  assignMax: 50,
+  /** Tasks returned with one sprint read. */
+  sprintTasksMax: 500,
+} as const;
+
+export interface MemorySprintCompletionStats {
+  total: number;
+  done: number;
+  unfinished: number;
+  moved_to: { sprint_id: string | null; count: number };
+  by_status: Record<string, number>;
+  started_at: string | null;
+  completed_at: string;
+}
+
+export interface MemorySprint {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  name: string;
+  slug: string;
+  goal: string | null;
+  /** YYYY-MM-DD */
+  startsOn: string | null;
+  endsOn: string | null;
+  status: MemorySprintStatus;
+  position: number;
+  revision: number;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  completionStats: MemorySprintCompletionStats | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  createdByAgentConnectionId: string | null;
+  createdByUserId: string | null;
+  createdByName: string;
+  updatedAt: Date;
+  updatedByAgentConnectionId: string | null;
+  updatedByUserId: string | null;
+  updatedByName: string;
+}
+
+/** A sprint plus live task counts (all tasks in the sprint, archived tasks under `archived`). */
+export interface MemorySprintWithCounts extends MemorySprint {
+  counts: { total: number; done: number; unfinished: number; byStatus: Record<string, number> };
+}
+
+export interface MemorySprintDetail {
+  sprint: MemorySprintWithCounts;
+  tasks: MemoryRecord[];
+  /** True when the sprint has more tasks than MEMORY_SPRINT_LIMITS.sprintTasksMax. */
+  tasksTruncated: boolean;
+}
+
+export interface MemorySprintCreateInput {
+  projectId: string;
+  name: string;
+  slug?: string;
+  goal?: string | null;
+  startsOn?: string | null;
+  endsOn?: string | null;
+  position?: number;
+  reason?: string;
+}
+
+export interface MemorySprintPatch {
+  name?: string;
+  slug?: string;
+  goal?: string | null;
+  startsOn?: string | null;
+  endsOn?: string | null;
+  position?: number;
+}
+
+export interface MemorySprintCompleteInput {
+  sprintId: string;
+  unfinishedTo?: 'backlog' | 'next_sprint';
+  nextSprintId?: string;
+  nextSprintName?: string;
+  startNext?: boolean;
+  dryRun?: boolean;
+  reason?: string;
+}
+
+export interface MemorySprintCompletionPreview {
+  sprint: MemorySprintWithCounts;
+  unfinishedTasks: MemoryRecord[];
+  /** Planned sprints of the same project, in position order; the first after this one is the default. */
+  candidateNextSprints: MemorySprint[];
+  /** The planned sprint `next_sprint` would use when no id is given, if any. */
+  defaultNextSprintId: string | null;
+}
+
+export type MemorySprintCompleteResult =
+  | { completed: false; preview: MemorySprintCompletionPreview }
+  | {
+      completed: true;
+      sprint: MemorySprint;
+      stats: MemorySprintCompletionStats;
+      nextSprint: MemorySprint | null;
+      movedTaskIds: string[];
+    };
+
+export interface MemorySprintAssignResult {
+  sprint: MemorySprint | null;
+  moved: MemoryRecord[];
+  /** Tasks already where they were asked to go. */
+  unchangedIds: string[];
+}
+
+export interface MemorySprintArchiveResult {
+  sprint: MemorySprint;
+  movedTaskIds: string[];
+}

@@ -53,6 +53,9 @@ importers:
       '@unisoul-ai/mcp-local':
         specifier: workspace:*
         version: link:../mcp-local
+      '@unisoul-ai/memory':
+        specifier: workspace:*
+        version: link:../memory
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -131,9 +134,28 @@ importers:
       '@unisoul-ai/knowledge':
         specifier: workspace:*
         version: link:../knowledge
+      '@unisoul-ai/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@unisoul-ai/persona-spec':
         specifier: workspace:*
         version: link:../persona-spec
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/node@22.20.8)(yaml@2.9.1)
+
+  packages/memory:
+    dependencies:
+      '@unisoul-ai/knowledge':
+        specifier: workspace:*
+        version: link:../knowledge
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

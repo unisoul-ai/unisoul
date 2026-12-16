@@ -24,8 +24,11 @@ import {
   type PersonaFolderValidation,
 } from '@unisoul-ai/engine';
 import { runStdioServer } from '@unisoul-ai/mcp-local';
+import { MemoryError } from '@unisoul-ai/memory';
+import { cmdMemory } from './memory.js';
+import { UsageError } from './usage.js';
 
-export const CLI_VERSION = '0.1.1';
+export const CLI_VERSION = '0.2.0';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -50,12 +53,31 @@ Usage:
   unisoul skills list [--q <text>] [--app <slug>] [--limit <n>]
   unisoul skills fetch <slug> --persona <dir> [--revision <n>]
   unisoul listings list [--q <text>] [--limit <n>]
+  unisoul memory list [--type <type>] [--status <s>] [--project <id>] [--tag <t>] [--archived]
+  unisoul memory search <text> [same filters as list]
+  unisoul memory show <id> [--history]
+  unisoul memory add <project|task|note|decision> <title> [--body <text>] [--tag <t>]...
+                     [--status <s>] [--project <id>] [--priority <p>] [--assignee <name>]
+                     [--area <name>] [--due <YYYY-MM-DD>]
+  unisoul memory update <id> --revision <n> --reason <text> [--title <t>] [--body <text>]
+                     [--status <s>] [--tag <t>]... [--priority <p>] [--assignee <name>] [--due <date>]
+  unisoul memory archive|unarchive <id> --reason <text>
+  unisoul memory link <from-id> <to-id> [--link-type contains|depends_on|related_to]
+                     [--reason <text>] [--replace-parent]
   unisoul mcp [--home <dir>]
 
 MCP server (unisoul mcp):
   Starts the local MCP server on stdin and stdout so an Agent can use local personas.
   --home <dir>        Library root, or set $UNISOUL_HOME. Defaults to ~/.unisoul.
   Directory tools use the hosted directory unless --fixtures or --base-url is given.
+
+Memory (unisoul memory):
+  Projects, tasks, notes and decisions shared by every Agent on this machine, kept in
+  one SQLite file. The same memory the MCP server's memory tools read and write.
+  --db <path>         Memory database, or set $UNISOUL_MEMORY_DB.
+                      Defaults to memory.db in --home, $UNISOUL_HOME or ~/.unisoul.
+  update (alias write) needs the revision you last read, so two writers cannot clobber
+  each other. Nothing is deleted; archive hides a record and unarchive restores it.
 
 Directory options:
   --fixtures          Answer directory calls from the bundled contract fixtures (offline).
@@ -66,8 +88,6 @@ Other options:
   --json              Print machine-readable JSON.
   --help, --version
 `;
-
-class UsageError extends Error {}
 
 const OPTIONS = {
   name: { type: 'string' },
@@ -83,6 +103,22 @@ const OPTIONS = {
   out: { type: 'string' },
   persona: { type: 'string' },
   home: { type: 'string' },
+  db: { type: 'string' },
+  type: { type: 'string' },
+  status: { type: 'string' },
+  project: { type: 'string' },
+  tag: { type: 'string', multiple: true },
+  body: { type: 'string' },
+  title: { type: 'string' },
+  priority: { type: 'string' },
+  assignee: { type: 'string' },
+  area: { type: 'string' },
+  due: { type: 'string' },
+  reason: { type: 'string' },
+  'link-type': { type: 'string' },
+  'replace-parent': { type: 'boolean' },
+  archived: { type: 'boolean' },
+  history: { type: 'boolean' },
   'base-url': { type: 'string' },
   fixtures: { type: 'boolean' },
   force: { type: 'boolean' },
@@ -421,7 +457,11 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
     );
     return 1;
   }
-  if (error instanceof DirectoryError || error instanceof EngineError) {
+  if (
+    error instanceof DirectoryError ||
+    error instanceof EngineError ||
+    error instanceof MemoryError
+  ) {
     io.stderr(`Error (${error.code}): ${error.message}\n`);
     return 1;
   }
@@ -469,6 +509,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return await cmdListings(rest, values, io);
       case 'mcp':
         return await cmdMcp(rest, values, io);
+      case 'memory':
+        return await cmdMemory(rest, values, io);
       default:
         throw new UsageError(`Unknown command "${command}".`);
     }

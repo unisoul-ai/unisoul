@@ -30,6 +30,7 @@ The server speaks MCP on stdin and stdout and writes diagnostics to stderr.
 | `UNISOUL_HOME`                 | Library root. Defaults to `~/.unisoul`. A leading `~` is expanded.                     |
 | `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. Defaults to `https://api.unisoul.ai`.                      |
 | `UNISOUL_DIRECTORY_FIXTURES=1` | Answer directory tools from the bundled contract fixtures. Offline. Wins over the URL. |
+| `UNISOUL_MEMORY_DB`            | Memory database file. Defaults to `memory.db` in the library root.                     |
 
 With neither directory setting, the four directory tools use the hosted directory. They only call the network when an Agent uses them. Local persona and knowledge tools always work, offline. An embedder that passes `config.directory = { mode: 'none' }` to `createLocalMcpServer` gets `directory_not_configured` instead.
 
@@ -104,6 +105,8 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 | `directory_fetch_persona` | Save a public persona into the local library. Revoked versions are refused.                                                     |
 | `directory_list_skills`   | List public skills with licence and scan status.                                                                                |
 | `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                  |
+| `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`.                                                            |
+| `memory_write`            | Write shared memory: create, update, archive and link records, and plan sprints. Every write is a revision.                     |
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 
@@ -178,9 +181,13 @@ Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Publi
 }
 ```
 
+### Shared memory
+
+`memory` and `memory_write` come from [`@unisoul-ai/memory`](../memory). They keep projects, tasks, notes and decisions in one SQLite file that every Agent on the machine shares, so one Agent can pick up where another stopped. Writes are recorded as the host named in `initialize` (for example `Claude Code`). Updates need the revision the Agent last read, so a stale write fails with `revision_conflict` and the current record instead of overwriting another Agent's change. The `unisoul memory` CLI commands read and write the same file.
+
 ### Errors
 
-A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`.
+A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`, and the memory codes such as `revision_conflict`, `not_found` and `secret_detected`.
 
 Knowledge writes that hold secrets, credentials or personal data are refused. Writes that look like client names or private figures are refused until rewritten in general terms. Agent-written entries are always private and are stored outside the persona folder, so they are never exported with it.
 

@@ -23,11 +23,19 @@ import {
   type PersonaAppRef,
   type PersonaLibrary,
 } from '@unisoul-ai/engine';
+import {
+  callMemoryTool,
+  memoryToolDefinitions,
+  memoryToolNames,
+  type MemoryActor,
+  type MemoryStore,
+  type MemoryToolKind,
+} from '@unisoul-ai/memory';
 import { Args } from './args.js';
 import type { LocalMcpConfig } from './config.js';
 import { ToolError } from './errors.js';
 import { buildAdoptionReceipt } from './receipt.js';
-import { TOOL_NAMES, type ToolKey } from './tool-names.js';
+import { TOOL_NAME_PREFIX, TOOL_NAMES, type ToolKey } from './tool-names.js';
 
 export const SERVER_USER_AGENT = 'unisoul-mcp-local/0.0.0';
 
@@ -36,6 +44,10 @@ export interface ToolContext {
   config: LocalMcpConfig;
   /** Overrides the network fetch for a live directory. Ignored in fixture mode. */
   fetch?: FetchLike;
+  /** The memory store, opened on first use. */
+  memory: () => MemoryStore;
+  /** Who memory writes are recorded as: the host from `initialize`, else "Agent". */
+  memoryActor: () => MemoryActor;
 }
 
 export interface LocalTool {
@@ -836,6 +848,37 @@ const tools: LocalTool[] = [
     },
   },
 ];
+
+const MEMORY_TOOL_KEYS: Record<MemoryToolKind, ToolKey> = { read: 'memory', write: 'memoryWrite' };
+const memoryNames = { read: TOOL_NAMES.memory, write: TOOL_NAMES.memoryWrite };
+
+for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
+  const kind = definition.kind;
+  tools.push({
+    key: MEMORY_TOOL_KEYS[kind],
+    definition: {
+      name: TOOL_NAMES[MEMORY_TOOL_KEYS[kind]],
+      description: definition.description,
+      inputSchema: definition.inputSchema,
+      annotations: definition.annotations,
+    },
+    async run(args, context) {
+      const result = await callMemoryTool(context.memory(), kind, args.raw(), {
+        actor: context.memoryActor(),
+        names: memoryNames,
+      });
+      if (!result.ok) {
+        throw new ToolError(result.error.code, result.error.message, result.error.details);
+      }
+      return result.payload;
+    },
+  });
+}
+
+// The memory package and this server agree on names, so messages that name a tool are right.
+if (memoryToolNames(TOOL_NAME_PREFIX).read !== TOOL_NAMES.memory) {
+  throw new Error('Memory tool names are out of step with TOOL_NAMES.');
+}
 
 export const LOCAL_TOOLS: readonly LocalTool[] = tools;
 

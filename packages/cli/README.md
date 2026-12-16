@@ -57,6 +57,21 @@ Directory commands call the hosted Unisoul directory at `https://api.unisoul.ai`
 unisoul skills fetch unisoul-knowledge --persona launch-desk   # hosted directory
 ```
 
-Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill), `2` usage error.
+### Memory
+
+```sh
+unisoul memory add project "Website relaunch"
+unisoul memory add task "Write the launch post" --project <project-id> --priority high
+unisoul memory list --type task --status not_started
+unisoul memory search launch post
+unisoul memory show <id> --history
+unisoul memory update <id> --revision 1 --reason "Drafted" --status in_progress
+unisoul memory link <note-id> <task-id> --link-type related_to
+unisoul memory archive <id> --reason "Done with it"
+```
+
+Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. Add `--json` to any memory command for machine-readable output.
+
+Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill, memory errors such as `revision_conflict`), `2` usage error.
 
 From a checkout: `pnpm --filter @unisoul-ai/cli build && node packages/cli/dist/bin.js --help`.

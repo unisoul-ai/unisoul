@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- New `unisoul memory` commands: `list`, `search`, `show`, `add`, `update` (alias `write`), `archive`, `unarchive` and `link`, on the same database the MCP server's memory tools use. `--db` or `UNISOUL_MEMORY_DB` picks another file.
+- Depends on `@unisoul-ai/mcp-local` 0.2.0 and `@unisoul-ai/memory` 0.2.0-beta.0.
+
 ## 0.1.1
 
 - Directory commands default to the hosted directory at `https://api.unisoul.ai` when neither `--base-url` nor `UNISOUL_DIRECTORY_URL` is set. `--fixtures` still works offline.

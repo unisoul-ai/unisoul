@@ -71,5 +71,10 @@ export async function runStdioServer(options: RunStdioOptions = {}): Promise<voi
           : 'not configured'
     }`,
   );
-  await serveStreams(server, options.stdin ?? process.stdin, options.stdout ?? process.stdout);
+  log(`memory ${server.config.memoryDb ?? 'not configured'} (opened on first use)`);
+  try {
+    await serveStreams(server, options.stdin ?? process.stdin, options.stdout ?? process.stdout);
+  } finally {
+    await server.close();
+  }
 }

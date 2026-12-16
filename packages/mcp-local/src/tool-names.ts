@@ -21,6 +21,8 @@ const BASE_TOOL_NAMES = {
   directoryFetchPersona: 'directory_fetch_persona',
   directoryListSkills: 'directory_list_skills',
   directoryPinSkill: 'directory_pin_skill',
+  memory: 'memory',
+  memoryWrite: 'memory_write',
 } as const;
 
 export type ToolKey = keyof typeof BASE_TOOL_NAMES;

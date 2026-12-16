@@ -1,0 +1,308 @@
+/**
+ * The MemoryStore interface every memory store implements, and the local
+ * stores built on the shared engine.
+ */
+import type { MemoryBackend } from './backend.js';
+import { MemoryEngine, type MemoryEngineOptions } from './engine.js';
+import { InMemoryBackend } from './in-memory.js';
+import {
+  LOCAL_WORKSPACE_ID,
+  type CommitChangeInput,
+  type CommitResult,
+  type MemoryActor,
+  type MemoryHistoryOptions,
+  type MemoryParentProject,
+  type MemoryRecordWithLinks,
+  type MemoryRevision,
+  type MemoryScope,
+  type MemorySearchOptions,
+  type MemorySearchResult,
+  type MemorySprint,
+  type MemorySprintArchiveResult,
+  type MemorySprintAssignResult,
+  type MemorySprintCompleteInput,
+  type MemorySprintCompleteResult,
+  type MemorySprintCompletionPreview,
+  type MemorySprintCreateInput,
+  type MemorySprintDetail,
+  type MemorySprintPatch,
+  type MemorySprintWithCounts,
+  type MemorySummary,
+  type MemorySummaryOptions,
+  type MemoryWriteContext,
+} from './types.js';
+import { normalizeActor, normalizeMemoryId, type NormalizedActor } from './validate.js';
+
+/** A sprint by id, or by its project and slug. */
+export type MemorySprintRefInput = { sprintId: string } | { projectId: string; slug: string };
+
+export interface MemorySprintUpdateInput {
+  sprintId: string;
+  expectedRevision: number;
+  reason: string;
+  patch: MemorySprintPatch;
+}
+
+export interface MemorySprintAssignInput {
+  taskIds: string[];
+  sprintId?: string | null;
+  backlog?: boolean;
+  reason: string;
+}
+
+/**
+ * Agent memory: projects, tasks, notes and decisions with revisions, links and
+ * sprints. Every write goes through `commitChange` or a sprint method and is
+ * all-or-nothing. Nothing is ever deleted; records are archived and links are
+ * soft-removed.
+ *
+ * Every method takes an optional workspace scope. Local stores have one
+ * implicit workspace, so callers leave it out; a hosted store passes the
+ * workspace of the Agent on every call. Records, links and sprints in another
+ * workspace read exactly like missing ids (`not_found`).
+ *
+ * Errors the caller can act on are `MemoryError`s with a stable `code`.
+ */
+export interface MemoryStore {
+  commitChange(input: CommitChangeInput): Promise<CommitResult>;
+  /** The record plus its active links, labelled for the reader. Archived records are returned. */
+  getRecord(id: string, scope?: MemoryScope): Promise<MemoryRecordWithLinks>;
+  /** Text search (ranked) or a filtered list (newest first, or by order inside a project). */
+  search(options?: MemorySearchOptions, scope?: MemoryScope): Promise<MemorySearchResult>;
+  /** Revisions newest first. */
+  getHistory(
+    id: string,
+    options?: MemoryHistoryOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryRevision[]>;
+  /** The active `contains` parent of each id. Ids without a parent are absent. */
+  getParentProjects(
+    ids: readonly string[],
+    scope?: MemoryScope,
+  ): Promise<Map<string, MemoryParentProject>>;
+  /** Counts by type and status, plus projects with their task counts. */
+  getSummary(options?: MemorySummaryOptions, scope?: MemoryScope): Promise<MemorySummary>;
+
+  listSprints(
+    projectId: string,
+    options?: { includeArchived?: boolean },
+    scope?: MemoryScope,
+  ): Promise<MemorySprintWithCounts[]>;
+  getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail>;
+  previewSprintCompletion(
+    sprintId: string,
+    scope?: MemoryScope,
+  ): Promise<MemorySprintCompletionPreview>;
+  createSprint(input: MemorySprintCreateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
+  updateSprint(input: MemorySprintUpdateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
+  startSprint(
+    input: { sprintId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprint>;
+  assignSprint(
+    input: MemorySprintAssignInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintAssignResult>;
+  completeSprint(
+    input: MemorySprintCompleteInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintCompleteResult>;
+  archiveSprint(
+    input: { sprintId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintArchiveResult>;
+
+  /** Release the store. Further calls fail. */
+  close(): Promise<void>;
+}
+
+export interface LocalMemoryStoreOptions extends MemoryEngineOptions {
+  /** The actor for writes that pass none. Defaults to `{ name: 'Agent' }`. */
+  defaultActor?: MemoryActor;
+  /** The workspace for calls that pass none. Defaults to LOCAL_WORKSPACE_ID. */
+  workspaceId?: string;
+}
+
+export const DEFAULT_MEMORY_ACTOR: MemoryActor = { name: 'Agent' };
+
+/**
+ * A MemoryStore on a synchronous backend. Methods are async to match the
+ * interface; the work itself runs to completion before the promise settles,
+ * so two writes in one process never interleave.
+ */
+export class LocalMemoryStore implements MemoryStore {
+  protected readonly engine: MemoryEngine;
+  private readonly defaultWorkspace: string;
+  private readonly defaultActor: MemoryActor;
+  private closed = false;
+
+  constructor(backend: MemoryBackend, options: LocalMemoryStoreOptions = {}) {
+    this.engine = new MemoryEngine(backend, options);
+    this.defaultWorkspace = normalizeMemoryId(
+      options.workspaceId ?? LOCAL_WORKSPACE_ID,
+      'workspaceId',
+    );
+    this.defaultActor = options.defaultActor ?? DEFAULT_MEMORY_ACTOR;
+    normalizeActor(this.defaultActor);
+  }
+
+  private ws(scope: MemoryScope | undefined): string {
+    if (this.closed) {
+      throw new Error('This memory store is closed.');
+    }
+    return scope?.workspaceId === undefined
+      ? this.defaultWorkspace
+      : normalizeMemoryId(scope.workspaceId, 'workspaceId');
+  }
+
+  private actor(actor: MemoryActor | undefined): NormalizedActor {
+    return normalizeActor(actor ?? this.defaultActor);
+  }
+
+  private run<T>(fn: () => T): Promise<T> {
+    try {
+      return Promise.resolve(fn());
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  commitChange(input: CommitChangeInput): Promise<CommitResult> {
+    return this.run(() => {
+      const workspaceId = this.ws({ workspaceId: input?.workspaceId });
+      return this.engine.commitChange(workspaceId, this.actor(input?.actor), input);
+    });
+  }
+
+  getRecord(id: string, scope?: MemoryScope): Promise<MemoryRecordWithLinks> {
+    return this.run(() => this.engine.getRecord(this.ws(scope), id));
+  }
+
+  search(options?: MemorySearchOptions, scope?: MemoryScope): Promise<MemorySearchResult> {
+    return this.run(() => this.engine.search(this.ws(scope), options));
+  }
+
+  getHistory(
+    id: string,
+    options?: MemoryHistoryOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryRevision[]> {
+    return this.run(() => this.engine.getHistory(this.ws(scope), id, options));
+  }
+
+  getParentProjects(
+    ids: readonly string[],
+    scope?: MemoryScope,
+  ): Promise<Map<string, MemoryParentProject>> {
+    return this.run(() => this.engine.getParentProjects(this.ws(scope), ids));
+  }
+
+  getSummary(options?: MemorySummaryOptions, scope?: MemoryScope): Promise<MemorySummary> {
+    return this.run(() => this.engine.getSummary(this.ws(scope), options));
+  }
+
+  listSprints(
+    projectId: string,
+    options?: { includeArchived?: boolean },
+    scope?: MemoryScope,
+  ): Promise<MemorySprintWithCounts[]> {
+    return this.run(() => this.engine.listSprints(this.ws(scope), projectId, options));
+  }
+
+  getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail> {
+    return this.run(() => this.engine.getSprint(this.ws(scope), ref));
+  }
+
+  previewSprintCompletion(
+    sprintId: string,
+    scope?: MemoryScope,
+  ): Promise<MemorySprintCompletionPreview> {
+    return this.run(() => this.engine.previewSprintCompletion(this.ws(scope), sprintId));
+  }
+
+  createSprint(
+    input: MemorySprintCreateInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprint> {
+    return this.run(() =>
+      this.engine.createSprint(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  updateSprint(
+    input: MemorySprintUpdateInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprint> {
+    return this.run(() =>
+      this.engine.updateSprint(
+        this.ws(context),
+        this.actor(context?.actor),
+        input?.sprintId,
+        input?.expectedRevision,
+        input?.reason,
+        input?.patch,
+      ),
+    );
+  }
+
+  startSprint(
+    input: { sprintId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprint> {
+    return this.run(() =>
+      this.engine.startSprint(
+        this.ws(context),
+        this.actor(context?.actor),
+        input?.sprintId,
+        input?.reason,
+      ),
+    );
+  }
+
+  assignSprint(
+    input: MemorySprintAssignInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintAssignResult> {
+    return this.run(() =>
+      this.engine.assignSprint(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  completeSprint(
+    input: MemorySprintCompleteInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintCompleteResult> {
+    return this.run(() =>
+      this.engine.completeSprint(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  archiveSprint(
+    input: { sprintId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintArchiveResult> {
+    return this.run(() =>
+      this.engine.archiveSprint(
+        this.ws(context),
+        this.actor(context?.actor),
+        input?.sprintId,
+        input?.reason,
+      ),
+    );
+  }
+
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.engine.backend.close?.();
+    }
+    return Promise.resolve();
+  }
+}
+
+/** A MemoryStore that lives in process memory. For tests and short-lived embeds. */
+export class InMemoryMemoryStore extends LocalMemoryStore {
+  constructor(options: LocalMemoryStoreOptions = {}) {
+    super(new InMemoryBackend(), options);
+  }
+}
