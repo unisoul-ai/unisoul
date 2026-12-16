@@ -68,6 +68,9 @@ unisoul memory show <id> --history
 unisoul memory update <id> --revision 1 --reason "Drafted" --status in_progress
 unisoul memory link <note-id> <task-id> --link-type related_to
 unisoul memory archive <id> --reason "Done with it"
+unisoul memory show DEV-12                      # any id also takes a ref: DEV-12, #12 or 12
+unisoul memory sprints --status current
+unisoul memory board current --project <project-id>
 ```
 
 Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. Add `--json` to any memory command for machine-readable output.

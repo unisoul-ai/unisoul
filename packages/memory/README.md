@@ -14,20 +14,30 @@ Most people use memory through the [local MCP server](../mcp-local) (`memory` an
 
 ## What it stores
 
-| Type       | Statuses                                                                         | Fields                                                                                     |
-| ---------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `project`  | `planned` (default), `active`, `paused`, `done`, `archived`                      | none                                                                                       |
-| `task`     | `not_started` (default), `in_progress`, `waiting`, `on_hold`, `done`, `archived` | `priority` (`urgent`, `high`, `medium` default, `low`), `area`, `assignee`, `due`, `order` |
-| `note`     | `active`                                                                         | none                                                                                       |
-| `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`                                                                               |
+| Type       | Statuses                                                                         | Fields                                                                                      |
+| ---------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `project`  | `planned` (default), `active`, `paused`, `done`, `archived`                      | none                                                                                        |
+| `task`     | `not_started` (default), `in_progress`, `waiting`, `on_hold`, `done`, `archived` | `priority` (`urgent`, `high`, `medium`, `low`, or none), `area`, `assignee`, `due`, `order` |
+| `note`     | `active`                                                                         | none                                                                                        |
+| `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`                                                                                |
 
 Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 characters), up to 20 lower-case tags and a revision number.
+
+- **Numbers and refs.** Every record gets a `number`, unique in the workspace and never reused. Projects get a `key` (2 to 6 upper-case letters or digits, starting with a letter), derived from the title when not given: initials of two or more words (Website relaunch -> `WR`), else the first three letters (Development -> `DEV`), deduped with a number (`DEV2`). A record inside a project has the ref `<key>-<number>` (`DEV-12`), any other record `#<number>`. Every id argument takes a uuid, `DEV-12`, `#12` or `12`; because numbers are workspace-wide, a task moved to another project keeps its number and its old ref still resolves.
+- **Priority.** A task without a priority has none (reads return `priority: null`); `fields.priority: null` clears it. Search `priority: 'none'` finds those tasks, and `sort: 'priority'` lists urgent first and no priority after low.
+- **Assignees.** A task's assignee is an Agent (`{ agentConnectionId, name }`; locally any Agent id, and the name is needed only the first time), a workspace member (`{ userId }`, only when the host passes `members`), free text, or `null`. Reads return `assignee: { kind: 'agent' | 'member' | 'text', id?, name }`; `fields.assignee` always holds the name. Search takes `assigneeId` and `assignedToMe` (the calling Agent by id, else by name).
+- **Web links.** With `webBaseUrl` set, records, link ends, search hits, sprints and board tasks carry `url`: `<base>/my-anything/memory/<id>` for records, the project page with `?sprint=<slug>` for project sprints, and `<base>/my-anything/memory/sprints/<id>` for workspace sprints. Without it, there is no `url`.
 
 - **Revisions.** Every create, update, archive and unarchive writes a revision with a snapshot of the record, a SHA-256 of the snapshot, the actor, the client and the reason. Updates need the revision you last read (`expectedRevision`) and a reason; a stale revision fails with `revision_conflict` and returns the current record.
 - **Archive, never delete.** Archiving hides a record from search and blocks edits. `archived` is set by archiving, never by an update, and unarchive restores the status the record had before.
 - **Links.** `contains` (a project contains tasks, notes and decisions; one parent each, `replaceParent` moves a record), `depends_on` (task to task, cycles refused) and `related_to` (any two records, stored once, shown from both ends). Unlinking keeps the link row with who removed it and why.
 - **Sprints.** A project's tasks can be grouped into sprints: `planned`, then `active` (one per project), then `completed`. Completing a sprint moves unfinished tasks to the backlog or the next sprint without changing their status. Completed sprints are read-only; only planned sprints can be archived.
-- **Search.** Full-text search over title and body (SQLite FTS5 with stemming; title matches rank higher). Quoted phrases, `or` and `-word` work. Without a query, search lists records newest-updated first, or by `fields.order` inside a project. Filters: type, status, priority, tag, project, assignee, area, `updatedSince`, sprint.
+- **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned and active sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`.
+- **Sprint labels.** Stored statuses stay `planned`, `active` and `completed`. Reads add `label`: active is `Current`, the first planned sprint by position (in its project, or among workspace sprints) is `Next`, later planned sprints are `Future`, completed is `Done`. Sprint filters take `current`, `next`, `future` and `done` too.
+- **Boards.** `getBoard` returns a sprint's tasks grouped by status, each with its project's id, title, key and ref.
+- **Batches.** `commitBatch` runs up to 100 operations. Atomic (the default) runs them in one transaction (SQLite) or with a snapshot and rollback (in-memory): the first failure saves nothing and its error names the operation `index`. With `atomic: false` each operation commits or fails on its own. An operation can set `clientRef`, and later operations use `@<clientRef>` in any id.
+- **Notion markup.** `normalizeNotionMarkup(md)` turns Notion-flavoured markup into Markdown: `<b>`, `<i>`, `<s>` and `<code>` into emphasis, `<toggle>`/`<details>` into a heading and its content, `<callout>` into a blockquote, `<mention-*>`/`<page url>` into links; `<br>` and colour spans are dropped and unknown tags kept. It is pure and idempotent. The tools take `body_format: 'notion'` to run it before saving.
+- **Search.** Full-text search over title and body (SQLite FTS5 with stemming; title matches rank higher). Quoted phrases, `or` and `-word` work, and a query that is exactly a ref puts that record first. Without a query, search lists records newest-updated first, or by `fields.order` inside a project, or by priority with `sort: 'priority'`. Filters: type, status, priority (or `none`), tag, project, assignee, `assigneeId`, `assignedToMe`, area, `updatedSince`, sprint (`backlog`, `active`/`current`, `next`, `future` or a slug).
 - **No secrets.** Writes whose title, body or tags look like a secret or credential are refused with `secret_detected` (the check from `@unisoul-ai/knowledge`).
 
 ## Store API
@@ -38,6 +48,7 @@ import { SqliteMemoryStore } from '@unisoul-ai/memory';
 const memory = new SqliteMemoryStore({
   // path: './memory.db',                      default: $UNISOUL_MEMORY_DB, else ~/.unisoul/memory.db
   defaultActor: { name: 'Release bot', client: 'release-bot' },
+  // webBaseUrl: 'https://unisoul.example',    adds `url` to records and sprints
 });
 
 const { record: project } = await memory.commitChange({
@@ -63,11 +74,14 @@ await memory.commitChange({
 });
 
 const { items } = await memory.search({ query: 'launch post' });
+await memory.getRecord('WR-2'); // the task, by ref
 const history = await memory.getHistory(task.id);
 await memory.close();
 ```
 
 `InMemoryMemoryStore` has the same behaviour without a file, for tests.
+
+Opening an older database upgrades it in place (schema 2): records are numbered per workspace by creation time, projects get keys from their titles, and a task's free-text assignee is linked to an Agent when exactly one Agent that wrote to the memory has that name. The text stays.
 
 Several processes can open the same file at once (for example the MCP server and the CLI). Writes take SQLite's write lock, so they never interleave, and revisions catch edits made from stale reads.
 
@@ -91,11 +105,13 @@ interface MemoryStore {
   ): Promise<Map<string, MemoryParentProject>>;
   getSummary(options?: MemorySummaryOptions, scope?: MemoryScope): Promise<MemorySummary>;
   listSprints(
-    projectId: string,
-    options?: { includeArchived?: boolean },
+    projectId: string | null | undefined, // none: workspace sprints, or every sprint with scope 'all'
+    options?: MemorySprintListOptions, // includeArchived, scope, status
     scope?: MemoryScope,
   ): Promise<MemorySprintWithCounts[]>;
   getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail>;
+  getBoard(input: MemoryBoardInput, scope?: MemoryScope): Promise<MemoryBoard>;
+  listAssignees(scope?: MemoryScope): Promise<MemoryAssigneeOption[]>;
   previewSprintCompletion(
     sprintId: string,
     scope?: MemoryScope,
@@ -103,7 +119,7 @@ interface MemoryStore {
   createSprint(input: MemorySprintCreateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
   updateSprint(input: MemorySprintUpdateInput, context?: MemoryWriteContext): Promise<MemorySprint>;
   startSprint(
-    input: { sprintId: string; reason: string },
+    input: { sprintId: string; reason?: string },
     context?: MemoryWriteContext,
   ): Promise<MemorySprint>;
   assignSprint(
@@ -118,11 +134,16 @@ interface MemoryStore {
     input: { sprintId: string; reason: string },
     context?: MemoryWriteContext,
   ): Promise<MemorySprintArchiveResult>;
+  mergeSprints(
+    input: MemorySprintMergeInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemorySprintMergeResult>;
+  commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult>;
   close(): Promise<void>;
 }
 ```
 
-`scope.workspaceId` and `context.actor` are optional. Local stores have one implicit workspace (`LOCAL_WORKSPACE_ID`) and a default actor (`{ name: 'Agent' }`); a multi-workspace store passes the workspace on every call, and an id from another workspace reads exactly like a missing one.
+`search` takes `{ workspaceId?, actor? }` as its second argument; the actor is only used by `assignedToMe`. `scope.workspaceId` and `context.actor` are optional. Local stores have one implicit workspace (`LOCAL_WORKSPACE_ID`) and a default actor (`{ name: 'Agent' }`); a multi-workspace store passes the workspace on every call, and an id from another workspace reads exactly like a missing one.
 
 Expected failures throw `MemoryError` with a stable `code`: `validation_failed`, `secret_detected`, `not_found`, `revision_conflict`, `record_archived`, `link_rule_violation`, `parent_conflict`, `cycle_detected`, `sprint_active_conflict`, `sprint_completed` or `sprint_rule_violation`. `details.field` names the bad argument when there is one.
 
@@ -151,12 +172,34 @@ if (result.ok) {
 }
 ```
 
-| Tool           | Actions                                                                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`                                                                                                                      |
-| `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive` |
+| Tool           | Actions                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`                                                                                                                         |
+| `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `batch` |
 
-Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
+Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them, and a call missing required arguments gets one error naming all of them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
+
+Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool description lists them too):
+
+| Action                 | Required                                                                   |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `create`               | `type`, `title`                                                            |
+| `update`               | `id`, `expected_revision`, `reason`                                        |
+| `archive`, `unarchive` | `id`, `reason`                                                             |
+| `link`                 | `from_id`, `to_id`, `link_type`                                            |
+| `unlink`               | `from_id`, `to_id`, `link_type`, `reason`                                  |
+| `sprint_create`        | `name` (no `project_id`: a workspace sprint)                               |
+| `sprint_update`        | `sprint_id`, `expected_revision`, `reason`, `patch`                        |
+| `sprint_start`         | `sprint_id`                                                                |
+| `sprint_assign`        | `task_ids`                                                                 |
+| `sprint_complete`      | `sprint_id`, `reason` (not with `dry_run: true`)                           |
+| `sprint_archive`       | `sprint_id`, `reason`                                                      |
+| `sprint_merge`         | `source_sprint_ids`, `target_sprint_id`                                    |
+| `batch`                | `operations` (each `{ action, client_ref?, ...its arguments }`), `atomic`? |
+
+`reason` is optional for `link`, `sprint_create`, `sprint_start`, `sprint_assign` and `sprint_merge`; the stored reason is then the action name.
+
+New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority` and `priority: none` on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
 
 ## Licence
 

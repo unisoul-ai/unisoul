@@ -143,6 +143,61 @@ describe('memory tools', () => {
     expect(SqliteMemoryStore).toBeTypeOf('function');
   });
 
+  it('documents the PM actions and runs refs, batch and boards end to end', async () => {
+    const session = await startSession();
+    const list = await session.request('tools/list');
+    const tools = list.result?.tools as Array<{
+      name: string;
+      description: string;
+      inputSchema: { properties: Record<string, { description?: string; enum?: string[] }> };
+    }>;
+    const read = tools.find((tool) => tool.name === T.memory)!;
+    const write = tools.find((tool) => tool.name === T.memoryWrite)!;
+    expect(read.inputSchema.properties.action!.enum).toEqual(
+      expect.arrayContaining(['board', 'assignees']),
+    );
+    expect(write.inputSchema.properties.action!.enum).toEqual(
+      expect.arrayContaining(['sprint_merge', 'batch']),
+    );
+    expect(write.inputSchema.properties.reason!.description).toContain('Required for update');
+    expect(write.description).toContain('update: id, expected_revision, reason');
+
+    await session.request('initialize', {
+      protocolVersion: '2025-06-18',
+      clientInfo: { name: 'claude-code', title: 'Claude Code', version: '2' },
+    });
+    const batch = await session.call(T.memoryWrite, {
+      action: 'batch',
+      operations: [
+        { action: 'create', client_ref: 'p', type: 'project', title: 'Development' },
+        {
+          action: 'create',
+          type: 'task',
+          title: 'Ship',
+          parent_project_id: '@p',
+          assignee: 'Claude Code',
+        },
+        { action: 'sprint_create', client_ref: 's', name: 'MVP' },
+        { action: 'sprint_assign', task_ids: ['DEV-2'], sprint_id: '@s' },
+        { action: 'sprint_start', sprint_id: '@s' },
+      ],
+    });
+    expect(batch.isError).toBe(false);
+    expect(batch.data.client_refs.p).toMatchObject({ ref: '#1' });
+    const board = await session.call(T.memory, { action: 'board', sprint: 'current' });
+    expect(board.data.sprint).toMatchObject({ name: 'MVP', label: 'Current', scope: 'workspace' });
+    const mine = await session.call(T.memory, { action: 'search', assigned_to_me: true });
+    expect(mine.data.items[0]).toMatchObject({ ref: 'DEV-2', assignee: { kind: 'text' } });
+    await session.close();
+  });
+
+  it('links records to the web when UNISOUL_MEMORY_WEB_URL is set', async () => {
+    expect(resolveConfig({ UNISOUL_MEMORY_WEB_URL: 'https://unisoul.example' })).toMatchObject({
+      memoryWebBaseUrl: 'https://unisoul.example',
+    });
+    expect(resolveConfig({}).memoryWebBaseUrl).toBeUndefined();
+  });
+
   it('derives the actor from clientInfo', () => {
     expect(memoryActorFromClientInfo(undefined)).toEqual({ name: 'Agent', client: null });
     expect(memoryActorFromClientInfo({ name: ' cursor ' })).toEqual({

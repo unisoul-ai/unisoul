@@ -33,7 +33,9 @@ describe('unisoul memory', () => {
     const { run, env } = await workspace();
     const project = await run(['memory', 'add', 'project', 'Website relaunch', '--tag', 'web']);
     expect(project.code).toBe(0);
-    expect(project.stdout).toMatch(/^Added project [0-9a-f-]{36} \(revision 1\): Website relaunch/);
+    expect(project.stdout).toMatch(
+      /^Added project [0-9a-f-]{36} #1 \(revision 1\): Website relaunch/,
+    );
     const projectId = idOf(project.stdout);
 
     const task = await run([
@@ -58,8 +60,8 @@ describe('unisoul memory', () => {
 
     const list = await run(['memory', 'list']);
     expect(list.stdout.split('\n').filter(Boolean)).toEqual([
-      `${taskId}  r1  task · not_started  Write the launch post`,
-      `${projectId}  r1  project · planned  Website relaunch [web]`,
+      `${taskId}  WR-2  r1  task · not_started  Write the launch post`,
+      `${projectId}  #1  r1  project · planned  Website relaunch [web]`,
     ]);
     const tasks = await run(['memory', 'list', '--project', projectId, '--json']);
     expect(JSON.parse(tasks.stdout).items.map((item: { id: string }) => item.id)).toEqual([taskId]);
@@ -127,6 +129,24 @@ describe('unisoul memory', () => {
     const store = new SqliteMemoryStore({ path: join(env.UNISOUL_HOME, 'memory.db') });
     expect((await store.getRecord(taskId)).record.createdByName).toBe('unisoul CLI');
     await store.close();
+  });
+
+  it('takes refs and keys, and shows sprints and the board', async () => {
+    const { run, env } = await workspace();
+    await run(['memory', 'add', 'project', 'Development', '--key', 'dev']);
+    const task = await run(['memory', 'add', 'task', 'Ship', '--project', 'DEV-1']);
+    expect(task.stdout).toContain(' DEV-2 (revision 1): Ship');
+    const show = await run(['memory', 'show', 'DEV-2']);
+    expect(show.stdout).toContain('ref:      DEV-2');
+    const store = new SqliteMemoryStore({ path: join(env.UNISOUL_HOME, 'memory.db') });
+    const sprint = await store.createSprint({ name: 'MVP' });
+    await store.assignSprint({ taskIds: ['DEV-2'], sprintId: sprint.id });
+    await store.startSprint({ sprintId: sprint.id });
+    await store.close();
+    const sprints = await run(['memory', 'sprints']);
+    expect(sprints.stdout).toContain('Current  MVP  (workspace, 0/1 done)');
+    const board = await run(['memory', 'board']);
+    expect(board.stdout).toBe('MVP (Current)\n\nnot_started (1)\n  DEV-2  Ship  [Development]\n');
   });
 
   it('uses --db and reports usage and memory errors', async () => {

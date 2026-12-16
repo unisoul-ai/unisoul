@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Project-management parity with the hosted Unisoul service. Every change is additive: existing arguments and response fields keep working.
+
+- **Readable refs.** Every record gets a workspace-wide `number`; projects get a `key` (derived from the title initials, e.g. Development -> DEV, or set with `key`). A record inside a project has the ref `DEV-12`, others `#12`. Any id argument takes a uuid, `KEY-n`, `#n` or `n`; old refs keep resolving after a move. A search query that is exactly a ref returns that record first.
+- **Web links.** With the `webBaseUrl` option, records, link ends, search hits, sprints and board items carry `url`.
+- **Workspace sprints.** `projectId` is optional on sprints: a workspace sprint takes tasks from any project. New `getBoard` (read `board`), `mergeSprints` (write `sprint_merge`), and `listSprints` without a project (workspace sprints, or `scope: 'all'`).
+- **Sprint labels.** Sprints carry `label`: Current, Next, Future or Done. Filters accept `current`, `next`, `future` and `done`.
+- **Batch writes.** `commitBatch` and write action `batch`: up to 100 operations, atomic by default, with `@client_ref` ids.
+- **Reasons.** `reason` is optional for link, sprint_create, sprint_start, sprint_assign and sprint_merge (stored as the action name), and required for sprint_complete (except dry runs). A missing-arguments error names every missing argument.
+- **Assignees.** Tasks take `assignee` as an Agent (`{agent_connection_id, name}`), a member (`{user_id}`, when the host passes `members`), text or null. Responses carry `assignee: {kind, id?, name}`; `fields.assignee` still holds the name. Search takes `assigneeId` and `assignedToMe`; new read `assignees`.
+- **No default priority.** New tasks without a priority have none (`priority: null` in responses), `fields.priority: null` clears it, `priority=none` finds them, and `sort: 'priority'` puts them after low. Existing data is unchanged.
+- **Notion markup.** `normalizeNotionMarkup(md)` and `body_format: 'notion'` on create, update and batch.
+- **SQLite schema 2.** Existing databases upgrade in place on open: numbers by creation time, project keys from title initials, and free-text assignees linked to an Agent when exactly one Agent that wrote to the memory has that name.
+
 ## 0.2.0-beta.0
 
 - First release: projects, tasks, notes and decisions with revisions, archive and unarchive, links (`contains`, `depends_on`, `related_to`), sprints and full-text search.

@@ -10,6 +10,11 @@ export interface LocalMcpConfig {
   directory: DirectoryConfig;
   /** Memory database file. `UNISOUL_MEMORY_DB`, or `memory.db` inside `home`. */
   memoryDb?: string;
+  /**
+   * Web origin memory records and sprints link to (`url` in responses).
+   * `UNISOUL_MEMORY_WEB_URL`; unset means responses carry no url.
+   */
+  memoryWebBaseUrl?: string;
   /** Handoff database file. `UNISOUL_HANDOFF_DB`, or `handoff.db` inside `home`. */
   handoffDb?: string;
   /** Routine tokens and webhook secrets. `handoff-secrets` inside `home`. */
@@ -44,6 +49,8 @@ function expandHome(value: string, home: string): string {
  *   `DEFAULT_DIRECTORY_URL` from `@unisoul-ai/directory-client`.
  *
  * - `UNISOUL_MEMORY_DB`: memory database file. Defaults to `memory.db` inside the library root.
+ * - `UNISOUL_MEMORY_WEB_URL`: web origin for memory `url` links (for example a self-hosted
+ *   Unisoul web app). Unset: no links.
  *
  * - `UNISOUL_HANDOFF_DB`: handoff database file. Defaults to `handoff.db` inside the library root.
  * - `UNISOUL_AGENT_ID`: the Agent name handoff grants and runner checks use. Defaults to the
@@ -68,10 +75,12 @@ export function resolveConfig(env: Env, options: { homedir?: string } = {}): Loc
     ? resolve(expandHome(rawHandoffDb, userHome))
     : join(home, HANDOFF_DB_FILE);
   const agentId = env.UNISOUL_AGENT_ID?.trim() || undefined;
+  const memoryWebBaseUrl = env.UNISOUL_MEMORY_WEB_URL?.trim() || undefined;
   return {
     home,
     directory,
     memoryDb,
+    ...(memoryWebBaseUrl ? { memoryWebBaseUrl } : {}),
     handoffDb,
     handoffSecretsDir: join(home, HANDOFF_SECRETS_DIR),
     ...(agentId ? { agentId } : {}),

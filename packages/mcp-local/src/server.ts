@@ -123,6 +123,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
       if (!memory) {
         memory = new SqliteMemoryStore({
           path: config.memoryDb ?? join(config.home, MEMORY_DB_FILE),
+          ...(config.memoryWebBaseUrl ? { webBaseUrl: config.memoryWebBaseUrl } : {}),
         });
         openedMemory = true;
       }

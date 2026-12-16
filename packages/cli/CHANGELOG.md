@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `unisoul memory` takes refs (`DEV-12`, `#12`) wherever it takes an id, shows refs in `list`, `show` and write output, and takes `--key` on `add` and `update`.
+- New `unisoul memory sprints` and `unisoul memory board`.
+
 ## 0.3.0
 
 - New `unisoul handoff` commands: `targets add|list|remove|token`, `grants add|remove|list`, `webhook set|remove|test`, `dispatch`, `list`, `show`, `report` and `tick`, on the same database the MCP server's handoff tools use.

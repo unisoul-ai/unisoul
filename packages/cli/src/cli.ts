@@ -57,15 +57,17 @@ Usage:
   unisoul listings list [--q <text>] [--limit <n>]
   unisoul memory list [--type <type>] [--status <s>] [--project <id>] [--tag <t>] [--archived]
   unisoul memory search <text> [same filters as list]
-  unisoul memory show <id> [--history]
+  unisoul memory show <id|ref> [--history]
   unisoul memory add <project|task|note|decision> <title> [--body <text>] [--tag <t>]...
                      [--status <s>] [--project <id>] [--priority <p>] [--assignee <name>]
-                     [--area <name>] [--due <YYYY-MM-DD>]
+                     [--area <name>] [--due <YYYY-MM-DD>] [--key <KEY>]
   unisoul memory update <id> --revision <n> --reason <text> [--title <t>] [--body <text>]
                      [--status <s>] [--tag <t>]... [--priority <p>] [--assignee <name>] [--due <date>]
   unisoul memory archive|unarchive <id> --reason <text>
   unisoul memory link <from-id> <to-id> [--link-type contains|depends_on|related_to]
                      [--reason <text>] [--replace-parent]
+  unisoul memory sprints [--project <id>] [--status current|next|future|done] [--archived]
+  unisoul memory board [current|next|<slug>|<sprint-id>] [--project <id>]
   unisoul handoff targets add --agent <runner> --provider claude-routine|webhook --fire-url <url>
                      [--name <text>] [--token-file <path> | --token-env <VAR>]
   unisoul handoff targets list | remove <target-id> | token <target-id>
@@ -91,6 +93,7 @@ Memory (unisoul memory):
                       Defaults to memory.db in --home, $UNISOUL_HOME or ~/.unisoul.
   update (alias write) needs the revision you last read, so two writers cannot clobber
   each other. Nothing is deleted; archive hides a record and unarchive restores it.
+  Any id also takes a ref: DEV-12 (project key and number), #12 or 12.
 
 Agent Handoff (unisoul handoff):
   One Agent hands a task to another: a Claude Code routine (experimental) or any runner
@@ -141,6 +144,7 @@ const OPTIONS = {
   area: { type: 'string' },
   due: { type: 'string' },
   reason: { type: 'string' },
+  key: { type: 'string' },
   'link-type': { type: 'string' },
   'replace-parent': { type: 'boolean' },
   archived: { type: 'boolean' },

@@ -7,6 +7,8 @@ import {
   revisionView,
   SqliteMemoryStore,
   linkView,
+  boardView,
+  sprintWithCountsView,
   type MemoryActor,
   type MemoryLinkType,
   type MemoryLinkView,
@@ -37,6 +39,7 @@ export interface MemoryCommandValues {
   limit?: string;
   db?: string;
   home?: string;
+  key?: string;
   'link-type'?: string;
   'replace-parent'?: boolean;
   archived?: boolean;
@@ -98,7 +101,8 @@ function printJson(io: MemoryCommandIo, value: unknown): void {
 function recordLine(record: MemoryRecord): string {
   const tags = record.tags.length > 0 ? ` [${record.tags.join(', ')}]` : '';
   const archived = record.archivedAt ? ' (archived)' : '';
-  return `${record.id}  r${record.revision}  ${record.type} · ${record.status}  ${record.title}${tags}${archived}\n`;
+  const ref = record.ref ? `${record.ref}  ` : '';
+  return `${record.id}  ${ref}r${record.revision}  ${record.type} · ${record.status}  ${record.title}${tags}${archived}\n`;
 }
 
 function fieldsText(fields: Record<string, unknown>): string {
@@ -175,6 +179,8 @@ async function cmdShow(
   const record = found.record;
   io.stdout(`${record.title}\n`);
   io.stdout(`  id:       ${record.id}\n`);
+  if (record.ref)
+    io.stdout(`  ref:      ${record.ref}${record.key ? ` (key ${record.key})` : ''}\n`);
   io.stdout(
     `  type:     ${record.type} · ${record.status}, revision ${record.revision}${record.archivedAt ? ' (archived)' : ''}\n`,
   );
@@ -217,7 +223,9 @@ function printWrite(
     printJson(io, { record: memoryRecordView(record), ...extra });
     return;
   }
-  io.stdout(`${verb} ${record.type} ${record.id} (revision ${record.revision}): ${record.title}\n`);
+  io.stdout(
+    `${verb} ${record.type} ${record.id}${record.ref ? ` ${record.ref}` : ''} (revision ${record.revision}): ${record.title}\n`,
+  );
 }
 
 async function cmdAdd(
@@ -244,6 +252,7 @@ async function cmdAdd(
       ...(values.status !== undefined ? { status: values.status } : {}),
       ...(Object.keys(fields).length > 0 ? { fields } : {}),
       ...(values.project !== undefined ? { parentProjectId: values.project } : {}),
+      ...(values.key !== undefined ? { key: values.key } : {}),
     },
   });
   printWrite(io, 'Added', result.record, values.json);
@@ -280,6 +289,7 @@ async function cmdUpdate(
         ...(values.tag ? { tags: values.tag } : {}),
         ...(values.status !== undefined ? { status: values.status } : {}),
         ...(Object.keys(fields).length > 0 ? { fields } : {}),
+        ...(values.key !== undefined ? { key: values.key } : {}),
       },
     },
   });
@@ -357,6 +367,58 @@ async function cmdLink(
   return 0;
 }
 
+async function cmdSprints(
+  store: MemoryStore,
+  values: MemoryCommandValues,
+  io: MemoryCommandIo,
+): Promise<number> {
+  const sprints = await store.listSprints(values.project ?? null, {
+    includeArchived: values.archived === true,
+    ...(values.project === undefined ? { scope: 'all' as const } : {}),
+    ...(values.status !== undefined ? { status: values.status } : {}),
+  });
+  if (values.json) {
+    printJson(io, { sprints: sprints.map(sprintWithCountsView) });
+    return 0;
+  }
+  for (const sprint of sprints) {
+    const where = sprint.projectId ? `project ${sprint.projectId}` : 'workspace';
+    io.stdout(
+      `${sprint.id}  ${sprint.label ?? sprint.status}  ${sprint.name}  (${where}, ${sprint.counts.done}/${sprint.counts.total} done)\n`,
+    );
+  }
+  if (sprints.length === 0) io.stdout('No sprints yet.\n');
+  return 0;
+}
+
+async function cmdBoard(
+  store: MemoryStore,
+  sprint: string | undefined,
+  values: MemoryCommandValues,
+  io: MemoryCommandIo,
+): Promise<number> {
+  const isId = sprint !== undefined && /^[0-9a-f-]{36}$/i.test(sprint);
+  const board = await store.getBoard({
+    ...(isId ? { sprintId: sprint } : { sprint: sprint ?? 'current' }),
+    ...(values.project !== undefined ? { projectId: values.project } : {}),
+  });
+  if (values.json) {
+    printJson(io, boardView(board));
+    return 0;
+  }
+  io.stdout(`${board.sprint.name} (${board.sprint.label ?? board.sprint.status})\n`);
+  for (const column of board.columns) {
+    if (column.tasks.length === 0) continue;
+    io.stdout(`\n${column.status} (${column.tasks.length})\n`);
+    for (const { task, project } of column.tasks) {
+      io.stdout(
+        `  ${task.ref ?? task.id}  ${task.title}${project ? `  [${project.title}]` : ''}\n`,
+      );
+    }
+  }
+  return 0;
+}
+
 /** `unisoul memory <action> ...`. Opens the store for the one command and closes it. */
 export async function cmdMemory(
   positionals: string[],
@@ -376,6 +438,8 @@ export async function cmdMemory(
     'archive',
     'unarchive',
     'link',
+    'sprints',
+    'board',
   ];
   if (!action || !known.includes(action)) {
     throw new UsageError(`memory takes ${known.filter((name) => name !== 'write').join(', ')}.`);
@@ -400,6 +464,10 @@ export async function cmdMemory(
       case 'archive':
       case 'unarchive':
         return await cmdArchive(store, action, rest[0], values, io);
+      case 'sprints':
+        return await cmdSprints(store, values, io);
+      case 'board':
+        return await cmdBoard(store, rest[0], values, io);
       default:
         return await cmdLink(store, rest, values, io);
     }

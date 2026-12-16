@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The memory tools gain refs (`DEV-12`), workspace sprints, `board`, `assignees`, `sprint_merge`, `batch`, sprint labels, linked assignees, `priority=none` and `body_format=notion`, from `@unisoul-ai/memory`. The write tool documents which arguments each action needs.
+- `UNISOUL_MEMORY_WEB_URL` adds `url` links to memory responses.
+
 ## 0.3.0
 
 - New Agent Handoff tools from `@unisoul-ai/handoff`: `dispatch_task`, `get_dispatch_task`, `read_task` and `report_result`. Stored in `handoff.db` inside the library root, or `UNISOUL_HANDOFF_DB`; tokens and secrets owner-only in `handoff-secrets/`. The database is opened, and the local runner started, on first use.
