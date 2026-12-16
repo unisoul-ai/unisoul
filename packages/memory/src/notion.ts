@@ -73,8 +73,10 @@ function replacePairs(
   );
   let out = input;
   for (let guard = 0; guard < 50; guard += 1) {
-    const next = out.replace(pattern, (_all, tag: string, attrs: string | undefined, inner: string) =>
-      render(tag.toLowerCase(), attrs ?? '', inner),
+    const next = out.replace(
+      pattern,
+      (_all, tag: string, attrs: string | undefined, inner: string) =>
+        render(tag.toLowerCase(), attrs ?? '', inner),
     );
     if (next === out) break;
     out = next;
@@ -129,7 +131,7 @@ export function normalizeNotionMarkup(markdown: string): string {
         return `\n${quote(`${icon ? `${icon} ` : ''}${inner.trim()}`)}\n`;
       }
       case 'summary':
-        return `\u0000summary\u0000${inner.trim()}\u0000`;
+        return `\uE000summary\uE000${inner.trim()}\uE000`;
       case 'page': {
         const url = attr(attrs, 'url') ?? attr(attrs, 'href');
         return url ? `[${inner.trim() || url}](${url})` : inner;
@@ -138,7 +140,7 @@ export function normalizeNotionMarkup(markdown: string): string {
         // toggle / details: a heading, then the content.
         let title = attr(attrs, 'title') ?? '';
         let body = inner;
-        const summary = /\u0000summary\u0000([\s\S]*?)\u0000/.exec(body);
+        const summary = /\uE000summary\uE000([\s\S]*?)\uE000/.exec(body);
         if (summary) {
           title = title || summary[1]!.trim();
           body = body.replace(summary[0], '');
@@ -155,7 +157,7 @@ export function normalizeNotionMarkup(markdown: string): string {
   });
 
   // A summary outside a toggle keeps its text.
-  out = out.replace(/\u0000summary\u0000([\s\S]*?)\u0000/g, '$1');
+  out = out.replace(/\uE000summary\uE000([\s\S]*?)\uE000/g, '$1');
   // Unpaired colour spans and stray closing tags of known wrappers: keep the text.
   out = out.replace(/<span(\s[^>]*)?>/gi, '').replace(/<\/span\s*>/gi, '');
   out = decodeEntities(out);

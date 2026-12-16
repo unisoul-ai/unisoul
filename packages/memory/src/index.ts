@@ -3,6 +3,14 @@ export {
   applyUpdatePatch,
   assertNoSecrets,
   assertUpdatePatchShape,
+  dedupeProjectKey,
+  deriveProjectKey,
+  looksLikeMemoryRef,
+  normalizeAssigneeInput,
+  normalizeProjectKey,
+  parseMemoryRecordRef,
+  type MemoryRecordRef,
+  type NormalizedAssignee,
   isMemoryLinkType,
   isMemoryRecordType,
   isValidMemoryDate,
@@ -25,6 +33,10 @@ export {
 export {
   assertSprintDates,
   isFinishedTaskStatus,
+  memorySprintLabel,
+  parseSprintStatusFilter,
+  sprintMatchesStatusFilter,
+  sprintMergedReason,
   normalizeSprintDate,
   normalizeSprintGoal,
   normalizeSprintName,
@@ -46,9 +58,13 @@ export {
 } from './search-query.js';
 export type { LinkQuery, MemoryBackend, RecordQuery, SprintQuery } from './backend.js';
 export { InMemoryBackend } from './in-memory.js';
+export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
+export { normalizeNotionMarkup } from './notion.js';
 export {
   CREATED_IN_PROJECT_REASON,
+  MEMORY_DEFAULT_REASONS,
   MemoryEngine,
+  type MemoryMember,
   memorySnapshotSha256,
   type MemoryEngineOptions,
 } from './engine.js';
@@ -57,7 +73,9 @@ export {
   InMemoryMemoryStore,
   LocalMemoryStore,
   type LocalMemoryStoreOptions,
+  type MemoryReadContext,
   type MemorySprintAssignInput,
+  type MemorySprintListOptions,
   type MemorySprintRefInput,
   type MemorySprintUpdateInput,
   type MemoryStore,
@@ -73,6 +91,10 @@ export {
   type SqliteMemoryStoreOptions,
 } from './sqlite.js';
 export {
+  assigneeOptionView,
+  boardView,
+  memoryAssigneeOf,
+  mergeResultView,
   completionPreviewView,
   EXCERPT_CHARS,
   historyPageView,
@@ -90,6 +112,11 @@ export {
 export {
   callMemoryTool,
   MEMORY_READ_ACTION_ARGS,
+  MEMORY_REASON_REQUIRED_ACTIONS,
+  MEMORY_WRITE_REQUIRED_ARGS,
+  memoryOperationFromArgs,
+  memoryWriteRequiredArgsText,
+  memoryWriteResultView,
   MEMORY_TOOL,
   MEMORY_WRITE_ACTION_ARGS,
   MEMORY_WRITE_TOOL,

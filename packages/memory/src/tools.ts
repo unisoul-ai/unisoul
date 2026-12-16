@@ -213,7 +213,9 @@ function readDescription(names: MemoryToolNames): string {
 export function memoryWriteRequiredArgsText(): string {
   return `Required arguments: ${Object.entries(MEMORY_WRITE_REQUIRED_ARGS)
     .map(([action, args]) => `${action}: ${args.join(', ')}`)
-    .join('; ')}. reason is optional everywhere else (link, sprint_create, sprint_start, sprint_assign, sprint_merge) and defaults to the action name; sprint_complete with dry_run needs no reason.`;
+    .join(
+      '; ',
+    )}. reason is optional everywhere else (link, sprint_create, sprint_start, sprint_assign, sprint_merge) and defaults to the action name; sprint_complete with dry_run needs no reason.`;
 }
 
 function writeDescription(names: MemoryToolNames): string {
@@ -586,12 +588,18 @@ function commitView(action: string, result: CommitResult): Record<string, unknow
 }
 
 /** Missing required arguments, all of them, in one error. */
-function missingArgsError(tool: string, action: string, args: Record<string, unknown>): MemoryError | null {
+function missingArgsError(
+  tool: string,
+  action: string,
+  args: Record<string, unknown>,
+): MemoryError | null {
   const required = MEMORY_WRITE_REQUIRED_ARGS[action] ?? [];
   const missing = required.filter((key) => {
     if (key === 'reason' && action === 'sprint_complete' && args.dry_run === true) return false;
     const value = args[key];
-    return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    return (
+      value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+    );
   });
   if (missing.length === 0) return null;
   return new MemoryError(
@@ -700,10 +708,16 @@ async function runRead(
       const projectId = optionalId(args, 'project_id');
       const slug = optionalString(args, 'slug');
       if (sprintId !== undefined && (projectId !== undefined || slug !== undefined)) {
-        throw invalidArg('sprint_id', 'Pass sprint_id, or slug (with project_id for a project sprint), not both.');
+        throw invalidArg(
+          'sprint_id',
+          'Pass sprint_id, or slug (with project_id for a project sprint), not both.',
+        );
       }
       if (sprintId === undefined && slug === undefined) {
-        throw invalidArg('sprint_id', 'Pass sprint_id, or slug (with project_id for a project sprint).');
+        throw invalidArg(
+          'sprint_id',
+          'Pass sprint_id, or slug (with project_id for a project sprint).',
+        );
       }
       const detail = await store.getSprint(
         sprintId !== undefined
@@ -1025,11 +1039,7 @@ export function memoryWriteResultView(
 }
 
 /** Check one batch operation's shape and arguments; returns it as a store operation. */
-function batchOperation(
-  tool: string,
-  raw: unknown,
-  index: number,
-): MemoryBatchOperation {
+function batchOperation(tool: string, raw: unknown, index: number): MemoryBatchOperation {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new MemoryError('validation_failed', `operations[${index}] must be an object.`, {
       field: 'operations',
@@ -1045,7 +1055,12 @@ function batchOperation(
       { field: 'operations', index },
     );
   }
-  const unknown = checkArguments(`${tool} operations[${index}]`, action, args, MEMORY_WRITE_ACTION_ARGS);
+  const unknown = checkArguments(
+    `${tool} operations[${index}]`,
+    action,
+    args,
+    MEMORY_WRITE_ACTION_ARGS,
+  );
   if (unknown) {
     throw new MemoryError('validation_failed', unknown, { field: 'operations', index });
   }

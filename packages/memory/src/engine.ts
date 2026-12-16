@@ -505,10 +505,14 @@ export class MemoryEngine {
     if ('id' in ref) return ref.id;
     const found = this.backend.getRecordByNumber(workspaceId, ref.number);
     if (!found) {
-      throw new MemoryError('not_found', `No memory record numbered ${ref.number} in this workspace.`, {
-        field,
-        number: ref.number,
-      });
+      throw new MemoryError(
+        'not_found',
+        `No memory record numbered ${ref.number} in this workspace.`,
+        {
+          field,
+          number: ref.number,
+        },
+      );
     }
     return found.id;
   }
@@ -563,16 +567,18 @@ export class MemoryEngine {
   ): NormalizedAssignee | undefined {
     if (value === undefined) return undefined;
     if (type !== 'task') {
-      throw new MemoryError('validation_failed', `Only tasks have an assignee; this is a ${type}.`, {
-        field: 'assignee',
-      });
-    }
-    if (fields && fields.assignee !== undefined) {
       throw new MemoryError(
         'validation_failed',
-        'Pass assignee or fields.assignee, not both.',
-        { field: 'assignee' },
+        `Only tasks have an assignee; this is a ${type}.`,
+        {
+          field: 'assignee',
+        },
       );
+    }
+    if (fields && fields.assignee !== undefined) {
+      throw new MemoryError('validation_failed', 'Pass assignee or fields.assignee, not both.', {
+        field: 'assignee',
+      });
     }
     return normalizeAssigneeInput(value);
   }
@@ -614,7 +620,11 @@ export class MemoryEngine {
             { field: 'assignee.name' },
           );
         }
-        return { name: name.slice(0, MEMORY_LIMITS.assigneeMax), userId: null, agentId: assignee.id };
+        return {
+          name: name.slice(0, MEMORY_LIMITS.assigneeMax),
+          userId: null,
+          agentId: assignee.id,
+        };
       }
     }
   }
@@ -1308,7 +1318,8 @@ export class MemoryEngine {
     if (ranks && looksLikeMemoryRef(query)) {
       // A query that is exactly a ref puts that record first.
       const ref = parseMemoryRecordRef(query, 'query');
-      const exact = 'number' in ref ? this.backend.getRecordByNumber(workspaceId, ref.number) : null;
+      const exact =
+        'number' in ref ? this.backend.getRecordByNumber(workspaceId, ref.number) : null;
       if (exact) {
         const top = Math.max(0, ...ranks.values());
         ranks.set(exact.id, top + 1000);
@@ -2237,7 +2248,10 @@ export class MemoryEngine {
     }
     let query: { projectId?: string | null } = { projectId: null };
     if (projectId !== undefined && projectId !== null) {
-      const project = this.loadRecord(workspaceId, this.recordId(workspaceId, projectId, 'project_id'));
+      const project = this.loadRecord(
+        workspaceId,
+        this.recordId(workspaceId, projectId, 'project_id'),
+      );
       if (project.type !== 'project') {
         throw new MemoryError(
           'validation_failed',
@@ -2257,7 +2271,9 @@ export class MemoryEngine {
           counts: this.countsFor(workspaceId, sprint.id),
         }),
       )
-      .filter((sprint) => !filter || sprintMatchesStatusFilter(sprint.status, sprint.label!, filter));
+      .filter(
+        (sprint) => !filter || sprintMatchesStatusFilter(sprint.status, sprint.label!, filter),
+      );
   }
 
   /**
@@ -2437,11 +2453,9 @@ export class MemoryEngine {
       ...new Set(input.sourceSprintIds.map((id) => normalizeMemoryId(id, 'source_sprint_ids'))),
     ];
     if (sourceIds.includes(targetId)) {
-      throw new MemoryError(
-        'sprint_rule_violation',
-        'target_sprint_id cannot also be a source.',
-        { field: 'source_sprint_ids' },
-      );
+      throw new MemoryError('sprint_rule_violation', 'target_sprint_id cannot also be a source.', {
+        field: 'source_sprint_ids',
+      });
     }
     const reason = normalizeReason(input.reason, false);
     const result = this.write((now): MemorySprintMergeResult => {
@@ -2474,12 +2488,7 @@ export class MemoryEngine {
           movedTaskIds.push(task.id);
         }
         after.push(
-          this.saveSprint(
-            actor,
-            source,
-            { archivedAt: now, mergedIntoSprintId: target.id },
-            now,
-          ),
+          this.saveSprint(actor, source, { archivedAt: now, mergedIntoSprintId: target.id }, now),
         );
       }
       return { sprint: target, sources: after, movedTaskIds };
@@ -2616,7 +2625,12 @@ export class MemoryEngine {
       this.backend.transaction(() => {
         operations.forEach((operation, index) => {
           try {
-            results.push({ index, action: operation.action, ok: true, result: runOne(operation, index) });
+            results.push({
+              index,
+              action: operation.action,
+              ok: true,
+              result: runOne(operation, index),
+            });
           } catch (error) {
             if (!isMemoryError(error)) throw error;
             throw new MemoryError(
@@ -2630,7 +2644,12 @@ export class MemoryEngine {
     } else {
       operations.forEach((operation, index) => {
         try {
-          results.push({ index, action: operation.action, ok: true, result: runOne(operation, index) });
+          results.push({
+            index,
+            action: operation.action,
+            ok: true,
+            result: runOne(operation, index),
+          });
         } catch (error) {
           if (!isMemoryError(error)) throw error;
           results.push({ index, action: operation.action, ok: false, error });
@@ -2687,7 +2706,10 @@ export class MemoryEngine {
     if ('change' in operation) {
       return { ...operation, change: swapObject(operation.change as never) as never };
     }
-    return { ...operation, input: swapObject(operation.input as never) as never } as MemoryBatchOperation;
+    return {
+      ...operation,
+      input: swapObject(operation.input as never) as never,
+    } as MemoryBatchOperation;
   }
 
   /** One batch operation through the same code path as the single call. */
@@ -2725,7 +2747,12 @@ export class MemoryEngine {
           operation.input?.patch,
         );
       case 'sprint_start':
-        return this.startSprint(workspaceId, actor, operation.input?.sprintId, operation.input?.reason);
+        return this.startSprint(
+          workspaceId,
+          actor,
+          operation.input?.sprintId,
+          operation.input?.reason,
+        );
       case 'sprint_assign':
         return this.assignSprint(workspaceId, actor, operation.input);
       case 'sprint_complete':

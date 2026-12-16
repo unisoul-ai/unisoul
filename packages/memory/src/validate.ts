@@ -108,7 +108,8 @@ export function deriveProjectKey(title: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .split(/[^A-Z0-9]+/)
-    .filter(Boolean);
+    // Words that start with a digit (years, versions) make poor initials.
+    .filter((word) => /^[A-Z]/.test(word));
   let key = '';
   if (words.length >= 2) {
     key = words.map((word) => word[0]).join('');
@@ -186,7 +187,10 @@ export function normalizeAssigneeInput(value: MemoryAssigneeInput | unknown): No
   ];
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) {
-      fail(`assignee.${key}`, `assignee.${key} is not allowed. Use user_id, agent_connection_id or name.`);
+      fail(
+        `assignee.${key}`,
+        `assignee.${key} is not allowed. Use user_id, agent_connection_id or name.`,
+      );
     }
   }
   const name = assigneeName(value.name);

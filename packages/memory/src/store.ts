@@ -218,9 +218,7 @@ export class LocalMemoryStore implements MemoryStore {
   }
 
   search(options?: MemorySearchOptions, scope?: MemoryReadContext): Promise<MemorySearchResult> {
-    return this.run(() =>
-      this.engine.search(this.ws(scope), options, this.actor(scope?.actor)),
-    );
+    return this.run(() => this.engine.search(this.ws(scope), options, this.actor(scope?.actor)));
   }
 
   getHistory(

@@ -209,10 +209,7 @@ export interface MemoryCreateChange {
  * or null for nobody. `name` is needed for an Agent the store has not seen.
  */
 export type MemoryAssigneeInput =
-  | string
-  | null
-  | { userId: string; name?: string }
-  | { agentConnectionId: string; name?: string };
+  string | null | { userId: string; name?: string } | { agentConnectionId: string; name?: string };
 
 export const MEMORY_ASSIGNEE_KINDS = ['member', 'agent', 'text'] as const;
 export type MemoryAssigneeKind = (typeof MEMORY_ASSIGNEE_KINDS)[number];
@@ -530,8 +527,7 @@ export type MemorySprintLabel = (typeof MEMORY_SPRINT_LABELS)[number];
 /** Read filter aliases: current = active, next and future by label, done = completed. */
 export const MEMORY_SPRINT_STATUS_ALIASES = ['current', 'next', 'future', 'done'] as const;
 export type MemorySprintStatusFilter =
-  | MemorySprintStatus
-  | (typeof MEMORY_SPRINT_STATUS_ALIASES)[number];
+  MemorySprintStatus | (typeof MEMORY_SPRINT_STATUS_ALIASES)[number];
 
 /** Which sprints `listSprints` returns when no project is given. */
 export type MemorySprintListScope = 'workspace' | 'all';
@@ -730,7 +726,10 @@ export type MemoryBatchAction = (typeof MEMORY_BATCH_ACTIONS)[number];
  * operation, which the store swaps for that operation's id when it runs.
  */
 export type MemoryBatchOperation = { clientRef?: string } & (
-  | { action: 'create' | 'update' | 'archive' | 'unarchive' | 'link' | 'unlink'; change: MemoryChange }
+  | {
+      action: 'create' | 'update' | 'archive' | 'unarchive' | 'link' | 'unlink';
+      change: MemoryChange;
+    }
   | { action: 'sprint_create'; input: MemorySprintCreateInput }
   | {
       action: 'sprint_update';
