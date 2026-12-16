@@ -10,7 +10,7 @@ A Persona is a host-neutral blueprint for an Agent: a mission, a soul (behaviour
 npm install @unisoul-ai/persona-spec
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 ## Quickstart
 

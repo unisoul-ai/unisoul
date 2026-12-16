@@ -8,7 +8,7 @@ Pure, dependency-light primitives for working with Agent Skills (`SKILL.md` fold
 npm install @unisoul-ai/skills-core
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 ## Quickstart
 

@@ -4,7 +4,7 @@ Thanks for helping out. Bug reports, ideas and pull requests are all welcome.
 
 ## Development setup
 
-You need Node 22.14.0 (see [`.node-version`](.node-version); 22.14 or newer works) and pnpm 10.33 or newer. With [corepack](https://nodejs.org/api/corepack.html) enabled, `corepack enable` picks up the pinned pnpm version automatically.
+You need Node 22.16.0 (see [`.node-version`](.node-version); 22.16 or newer works) and pnpm 10.33 or newer. With [corepack](https://nodejs.org/api/corepack.html) enabled, `corepack enable` picks up the pinned pnpm version automatically.
 
 ```sh
 git clone https://github.com/unisoul-ai/unisoul.git

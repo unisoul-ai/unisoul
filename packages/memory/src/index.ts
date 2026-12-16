@@ -64,7 +64,9 @@ export {
 } from './store.js';
 export {
   defaultMemoryDbPath,
+  isDefaultMemoryDbPath,
   MEMORY_DB_FILE,
+  MEMORY_MIN_NODE_VERSION,
   MEMORY_SQLITE_SCHEMA_VERSION,
   SqliteBackend,
   SqliteMemoryStore,

@@ -8,7 +8,7 @@ Shared memory for Agents: projects, tasks, notes and decisions that every Agent 
 npm install @unisoul-ai/memory
 ```
 
-Node.js 22.14 or later (it uses the built-in `node:sqlite`). ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later (it uses the built-in `node:sqlite`). ESM only. Licensed under Apache-2.0.
 
 Most people use memory through the [local MCP server](../mcp-local) (`memory` and `memory_write` tools) or the [CLI](../cli) (`unisoul memory ...`). Both use the same database, `~/.unisoul/memory.db` by default.
 

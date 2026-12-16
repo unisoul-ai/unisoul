@@ -8,7 +8,7 @@ Persona knowledge service: create, search, refine, record evidence for, publish,
 npm install @unisoul-ai/knowledge
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 ## Quickstart
 

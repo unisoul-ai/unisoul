@@ -10,7 +10,7 @@ Everything is plain files under the library root. No database, no sign-in, no ho
 npm install @unisoul-ai/mcp-local
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 ## Start it
 

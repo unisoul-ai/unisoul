@@ -8,7 +8,7 @@ Small CLI on [`@unisoul-ai/engine`](../engine), [`@unisoul-ai/directory-client`]
 npm install -g @unisoul-ai/cli      # or run it without installing: npx -y @unisoul-ai/cli --help
 ```
 
-Node.js 22.14 or later. Licensed under Apache-2.0.
+Node.js 22.16 or later. Licensed under Apache-2.0.
 
 ## Quickstart: use it from Claude Code or Cursor
 

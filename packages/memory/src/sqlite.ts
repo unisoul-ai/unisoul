@@ -1,8 +1,9 @@
 /**
  * A memory store in one SQLite file, through Node's built-in `node:sqlite`
- * (Node 22.13 and newer, no flag). Search uses FTS5 with Porter stemming.
+ * (Node 22.16 and newer, no flag; earlier 22.x builds ship SQLite without FTS5).
+ * Search uses FTS5 with Porter stemming.
  */
-import { mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -425,9 +426,32 @@ function loadSqlite(): SqliteModule {
     return require('node:sqlite') as SqliteModule;
   } catch (error) {
     throw new Error(
-      `SqliteMemoryStore needs node:sqlite (Node 22.13 or newer). ${error instanceof Error ? error.message : ''}`.trim(),
+      `SqliteMemoryStore needs node:sqlite (Node 22.16 or newer). ${error instanceof Error ? error.message : ''}`.trim(),
       { cause: error },
     );
+  }
+}
+
+/** Node versions before 22.16 ship a SQLite built without FTS5, which memory search needs. */
+export const MEMORY_MIN_NODE_VERSION = '22.16';
+
+function fts5Available(db: DatabaseSync): boolean {
+  const rows = db.prepare('PRAGMA compile_options').all() as Record<string, SQLInputValue>[];
+  return rows.some((row) => Object.values(row)[0] === 'ENABLE_FTS5');
+}
+
+/** True when `path` is the default database, `~/.unisoul/memory.db`. */
+export function isDefaultMemoryDbPath(path: string, options: { homedir?: string } = {}): boolean {
+  if (path === ':memory:') return false;
+  const userHome = options.homedir ?? homedir();
+  return resolve(path) === resolve(join(userHome, '.unisoul'), MEMORY_DB_FILE);
+}
+
+function restrictToOwner(target: string, mode: number): void {
+  try {
+    chmodSync(target, mode);
+  } catch {
+    // Windows and some file systems do not support POSIX modes.
   }
 }
 
@@ -440,13 +464,42 @@ export class SqliteBackend implements MemoryBackend {
 
   constructor(path: string) {
     const { DatabaseSync } = loadSqlite();
+    // Only the default ~/.unisoul/memory.db is made private; a path the user chose is left alone.
+    const isPrivate = isDefaultMemoryDbPath(path);
     if (path !== ':memory:') {
-      mkdirSync(dirname(path), { recursive: true });
+      const dir = dirname(path);
+      if (isPrivate) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        restrictToOwner(dir, 0o700);
+        // Create the file owner-only before SQLite opens it, so it is never briefly readable.
+        if (!existsSync(path)) {
+          try {
+            closeSync(openSync(path, 'a', 0o600));
+          } catch {
+            // Fall through: SQLite reports the real open error.
+          }
+        }
+        restrictToOwner(path, 0o600);
+      } else {
+        mkdirSync(dir, { recursive: true });
+      }
     }
     this.db = new DatabaseSync(path);
+    if (!fts5Available(this.db)) {
+      this.db.close();
+      throw new Error(
+        `SqliteMemoryStore needs SQLite with FTS5, which Node.js ${MEMORY_MIN_NODE_VERSION} and newer include. This is Node.js ${process.version}. Upgrade Node.js to ${MEMORY_MIN_NODE_VERSION} or newer.`,
+      );
+    }
     this.db.exec('PRAGMA busy_timeout = 5000');
     if (path !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL');
+      if (isPrivate) {
+        // The WAL and shared-memory files hold the same data as the database.
+        for (const suffix of ['', '-wal', '-shm']) {
+          if (existsSync(path + suffix)) restrictToOwner(path + suffix, 0o600);
+        }
+      }
     }
     this.db.exec('PRAGMA foreign_keys = ON');
     this.migrate();

@@ -8,7 +8,7 @@ Read-only client for the Unisoul public directory API (`/public/v1`). No runtime
 npm install @unisoul-ai/directory-client
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 The hosted directory is at `DEFAULT_DIRECTORY_URL` (`https://api.unisoul.ai`). `baseUrl` is still required, so name it explicitly. Use the bundled contract fixtures to work offline.
 

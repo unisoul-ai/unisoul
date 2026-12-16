@@ -8,7 +8,7 @@ Local Persona engine. It creates, reads, updates and validates a persona stored 
 npm install @unisoul-ai/engine
 ```
 
-Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
+Node.js 22.16 or later. ESM only. Licensed under Apache-2.0.
 
 ## Persona folder
 

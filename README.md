@@ -46,7 +46,7 @@ See [`@unisoul-ai/memory`](packages/memory) for the store API and the tool refer
 
 ## Develop
 
-You need Node 22.14 or newer and pnpm 10.
+You need Node 22.16 or newer and pnpm 10.
 
 ```sh
 pnpm install

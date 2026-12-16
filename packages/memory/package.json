@@ -15,7 +15,7 @@
     "url": "https://github.com/unisoul-ai/unisoul/issues"
   },
   "engines": {
-    "node": ">=22.14.0"
+    "node": ">=22.16"
   },
   "publishConfig": {
     "access": "public"
