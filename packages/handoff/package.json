@@ -1,0 +1,51 @@
+{
+  "name": "@unisoul-ai/handoff",
+  "version": "0.2.0-beta.0",
+  "type": "module",
+  "description": "Agent Handoff: one Agent hands a task to another (for example a Claude Code routine) through targets, grants and a never-retry task lifecycle. SQLite and in-memory stores, providers, a local runner and transport-agnostic tools. No Unisoul account.",
+  "license": "Apache-2.0",
+  "author": "Unisoul",
+  "homepage": "https://github.com/unisoul-ai/unisoul/tree/main/packages/handoff#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/unisoul-ai/unisoul.git",
+    "directory": "packages/handoff"
+  },
+  "bugs": {
+    "url": "https://github.com/unisoul-ai/unisoul/issues"
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src tests",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@unisoul-ai/handoff-protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

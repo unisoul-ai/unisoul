@@ -1,0 +1,48 @@
+{
+  "name": "@unisoul-ai/handoff-protocol",
+  "version": "0.2.0-beta.0",
+  "type": "module",
+  "description": "The Unisoul handoff webhook protocol: event names, headers, payloads and HMAC-SHA256 sign and verify with a timestamp tolerance and replay guard. No dependencies; Web Crypto only.",
+  "license": "Apache-2.0",
+  "author": "Unisoul",
+  "homepage": "https://github.com/unisoul-ai/unisoul/tree/main/packages/handoff-protocol#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/unisoul-ai/unisoul.git",
+    "directory": "packages/handoff-protocol"
+  },
+  "bugs": {
+    "url": "https://github.com/unisoul-ai/unisoul/issues"
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src tests",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

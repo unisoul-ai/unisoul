@@ -31,6 +31,12 @@ import {
   type MemoryStore,
   type MemoryToolKind,
 } from '@unisoul-ai/memory';
+import {
+  callHandoffTool,
+  handoffToolDefinitions,
+  type HandoffService,
+  type HandoffToolName,
+} from '@unisoul-ai/handoff';
 import { Args } from './args.js';
 import type { LocalMcpConfig } from './config.js';
 import { ToolError } from './errors.js';
@@ -48,6 +54,10 @@ export interface ToolContext {
   memory: () => MemoryStore;
   /** Who memory writes are recorded as: the host from `initialize`, else "Agent". */
   memoryActor: () => MemoryActor;
+  /** The handoff service, opened on first use (with its local runner). */
+  handoff: () => HandoffService;
+  /** This server's Agent name for handoff grants and runner checks. */
+  handoffAgent: () => string;
 }
 
 export interface LocalTool {
@@ -878,6 +888,38 @@ for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
 // The memory package and this server agree on names, so messages that name a tool are right.
 if (memoryToolNames(TOOL_NAME_PREFIX).read !== TOOL_NAMES.memory) {
   throw new Error('Memory tool names are out of step with TOOL_NAMES.');
+}
+
+const HANDOFF_TOOL_KEYS: Record<HandoffToolName, ToolKey> = {
+  dispatch_task: 'dispatchTask',
+  get_dispatch_task: 'getDispatchTask',
+  read_task: 'readTask',
+  report_result: 'reportResult',
+};
+
+for (const definition of handoffToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
+  const key = HANDOFF_TOOL_KEYS[definition.base];
+  if (definition.name !== TOOL_NAMES[key]) {
+    throw new Error('Handoff tool names are out of step with TOOL_NAMES.');
+  }
+  tools.push({
+    key,
+    definition: {
+      name: definition.name,
+      description: definition.description,
+      inputSchema: definition.inputSchema,
+      annotations: definition.annotations,
+    },
+    async run(args, context) {
+      const result = await callHandoffTool(context.handoff(), definition.base, args.raw(), {
+        agent: context.handoffAgent(),
+      });
+      if (!result.ok) {
+        throw new ToolError(result.error.code, result.error.message, result.error.details);
+      }
+      return result.payload;
+    },
+  });
 }
 
 export const LOCAL_TOOLS: readonly LocalTool[] = tools;

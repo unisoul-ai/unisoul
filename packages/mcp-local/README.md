@@ -31,6 +31,8 @@ The server speaks MCP on stdin and stdout and writes diagnostics to stderr.
 | `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. Defaults to `https://api.unisoul.ai`.                      |
 | `UNISOUL_DIRECTORY_FIXTURES=1` | Answer directory tools from the bundled contract fixtures. Offline. Wins over the URL. |
 | `UNISOUL_MEMORY_DB`            | Memory database file. Defaults to `memory.db` in the library root.                     |
+| `UNISOUL_HANDOFF_DB`           | Handoff database file. Defaults to `handoff.db` in the library root.                   |
+| `UNISOUL_AGENT_ID`             | This server's Agent name for handoff grants. Defaults to the host's `clientInfo.name`. |
 
 With neither directory setting, the four directory tools use the hosted directory. They only call the network when an Agent uses them. Local persona and knowledge tools always work, offline. An embedder that passes `config.directory = { mode: 'none' }` to `createLocalMcpServer` gets `directory_not_configured` instead.
 
@@ -107,6 +109,10 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 | `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                  |
 | `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`.                                                            |
 | `memory_write`            | Write shared memory: create, update, archive and link records, and plan sprints. Every write is a revision.                     |
+| `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                     |
+| `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                |
+| `read_task`               | The runner reads the task it was woken to do.                                                                                   |
+| `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                            |
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 
@@ -185,9 +191,13 @@ Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Publi
 
 `memory` and `memory_write` come from [`@unisoul-ai/memory`](../memory). They keep projects, tasks, notes and decisions in one SQLite file that every Agent on the machine shares, so one Agent can pick up where another stopped. Writes are recorded as the host named in `initialize` (for example `Claude Code`). Updates need the revision the Agent last read, so a stale write fails with `revision_conflict` and the current record instead of overwriting another Agent's change. The `unisoul memory` CLI commands read and write the same file.
 
+### Agent Handoff
+
+`dispatch_task`, `get_dispatch_task`, `read_task` and `report_result` come from [`@unisoul-ai/handoff`](../handoff). Tasks live in `handoff.db` in the library root; routine tokens and webhook secrets live owner-only in `handoff-secrets/` and are never returned by a tool. The calling Agent is named by `UNISOUL_AGENT_ID`, else the host's `clientInfo.name` (for example `claude-code`): grants and the runner check use that name. Local names are self-asserted by the host, so treat grants as a guardrail between your own Agents, not a security boundary. Targets, grants and result webhooks are set up with `unisoul handoff` (Agents cannot add them). While a handoff tool has been used, the server also times out overdue tasks and sends result webhooks every 15 seconds.
+
 ### Errors
 
-A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`, and the memory codes such as `revision_conflict`, `not_found` and `secret_detected`.
+A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`, the memory codes such as `revision_conflict`, `not_found` and `secret_detected`, and the handoff codes `task_not_found`, `task_closed` and `invalid_params`.
 
 Knowledge writes that hold secrets, credentials or personal data are refused. Writes that look like client names or private figures are refused until rewritten in general terms. Agent-written entries are always private and are stored outside the persona folder, so they are never exported with it.
 

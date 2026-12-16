@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- New `unisoul handoff` commands: `targets add|list|remove|token`, `grants add|remove|list`, `webhook set|remove|test`, `dispatch`, `list`, `show`, `report` and `tick`, on the same database the MCP server's handoff tools use.
+- Depends on `@unisoul-ai/mcp-local` 0.3.0 and `@unisoul-ai/handoff` 0.2.0-beta.0.
+
 ## 0.2.0
 
 - New `unisoul memory` commands: `list`, `search`, `show`, `add`, `update` (alias `write`), `archive`, `unarchive` and `link`, on the same database the MCP server's memory tools use. `--db` or `UNISOUL_MEMORY_DB` picks another file.

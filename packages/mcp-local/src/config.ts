@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_DIRECTORY_URL } from '@unisoul-ai/directory-client';
+import { HANDOFF_DB_FILE, HANDOFF_SECRETS_DIR } from '@unisoul-ai/handoff';
 import { MEMORY_DB_FILE } from '@unisoul-ai/memory';
 
 export interface LocalMcpConfig {
@@ -9,6 +10,12 @@ export interface LocalMcpConfig {
   directory: DirectoryConfig;
   /** Memory database file. `UNISOUL_MEMORY_DB`, or `memory.db` inside `home`. */
   memoryDb?: string;
+  /** Handoff database file. `UNISOUL_HANDOFF_DB`, or `handoff.db` inside `home`. */
+  handoffDb?: string;
+  /** Routine tokens and webhook secrets. `handoff-secrets` inside `home`. */
+  handoffSecretsDir?: string;
+  /** This server's Agent name for handoff grants. `UNISOUL_AGENT_ID`, else the host's `clientInfo.name`. */
+  agentId?: string;
 }
 
 /** `none` is no longer produced by `resolveConfig`; kept for callers that build a config. */
@@ -38,6 +45,10 @@ function expandHome(value: string, home: string): string {
  *
  * - `UNISOUL_MEMORY_DB`: memory database file. Defaults to `memory.db` inside the library root.
  *
+ * - `UNISOUL_HANDOFF_DB`: handoff database file. Defaults to `handoff.db` inside the library root.
+ * - `UNISOUL_AGENT_ID`: the Agent name handoff grants and runner checks use. Defaults to the
+ *   host's `clientInfo.name` from `initialize`.
+ *
  * Directory tools only call the network when an Agent uses them. The memory database is
  * only opened when an Agent first uses a memory tool.
  */
@@ -52,5 +63,17 @@ export function resolveConfig(env: Env, options: { homedir?: string } = {}): Loc
   const memoryDb = rawMemoryDb
     ? resolve(expandHome(rawMemoryDb, userHome))
     : join(home, MEMORY_DB_FILE);
-  return { home, directory, memoryDb };
+  const rawHandoffDb = env.UNISOUL_HANDOFF_DB?.trim();
+  const handoffDb = rawHandoffDb
+    ? resolve(expandHome(rawHandoffDb, userHome))
+    : join(home, HANDOFF_DB_FILE);
+  const agentId = env.UNISOUL_AGENT_ID?.trim() || undefined;
+  return {
+    home,
+    directory,
+    memoryDb,
+    handoffDb,
+    handoffSecretsDir: join(home, HANDOFF_SECRETS_DIR),
+    ...(agentId ? { agentId } : {}),
+  };
 }

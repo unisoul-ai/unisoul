@@ -43,6 +43,8 @@ node packages/cli/dist/bin.js --help
 | `packages/directory-client` | Read-only client for the public Unisoul directory API (`https://api.unisoul.ai/public/v1`).                              |
 | `packages/engine`           | Create, read, update, validate and pin skills for local Personas.                                                        |
 | `packages/memory`           | Shared Agent memory: records, revisions, links, sprints, search, a SQLite store and the memory tools.                    |
+| `packages/handoff`          | Agent Handoff: targets, grants, the task lifecycle, providers, a SQLite store, the local runner and the handoff tools.   |
+| `packages/handoff-protocol` | The handoff webhook protocol: events, headers and HMAC-SHA256 sign and verify. No dependencies.                          |
 | `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                |
 | `packages/cli`              | The `unisoul` command line.                                                                                              |
 | `docs/api`                  | OpenAPI description of the public directory API.                                                                         |

@@ -72,6 +72,22 @@ unisoul memory archive <id> --reason "Done with it"
 
 Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. Add `--json` to any memory command for machine-readable output.
 
-Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill, memory errors such as `revision_conflict`), `2` usage error.
+### Agent Handoff
+
+```sh
+# A Claude Code routine (experimental). The token comes from the environment, never a flag.
+UNISOUL_ROUTINE_TOKEN=... unisoul handoff targets add --agent nightly-routine \
+  --provider claude-routine --fire-url https://api.anthropic.com/v1/claude_code/routines/trig_.../fire
+unisoul handoff grants add <target-id> claude-code       # the Agent allowed to hand it tasks
+unisoul handoff webhook set claude-code http://localhost:8787/results   # prints the signing secret once
+unisoul handoff dispatch <target-id> --as claude-code --title "Fix the flaky test" --instructions "..."
+unisoul handoff list
+unisoul handoff show <task-id>
+unisoul handoff report <task-id> --status succeeded --summary "Fixed" --pr-url https://github.com/...
+```
+
+Tasks live in `handoff.db` in the library root (`--db` or `UNISOUL_HANDOFF_DB` picks another file); tokens and signing secrets live owner-only in `handoff-secrets/`. `--provider webhook` wakes any runner with a signed `dispatch_task.wake` POST instead, and prints that target's signing secret once. `report` records a result on the runner's behalf. `dispatch`, `report` and `tick` also time out overdue tasks and send due result webhooks. See [`@unisoul-ai/handoff`](../handoff).
+
+Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill, memory errors such as `revision_conflict`, handoff errors such as `task_closed`), `2` usage error.
 
 From a checkout: `pnpm --filter @unisoul-ai/cli build && node packages/cli/dist/bin.js --help`.

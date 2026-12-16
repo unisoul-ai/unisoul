@@ -24,11 +24,13 @@ import {
   type PersonaFolderValidation,
 } from '@unisoul-ai/engine';
 import { runStdioServer } from '@unisoul-ai/mcp-local';
+import { HandoffError } from '@unisoul-ai/handoff';
 import { MemoryError } from '@unisoul-ai/memory';
+import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
 import { UsageError } from './usage.js';
 
-export const CLI_VERSION = '0.2.0';
+export const CLI_VERSION = '0.3.0';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -64,6 +66,17 @@ Usage:
   unisoul memory archive|unarchive <id> --reason <text>
   unisoul memory link <from-id> <to-id> [--link-type contains|depends_on|related_to]
                      [--reason <text>] [--replace-parent]
+  unisoul handoff targets add --agent <runner> --provider claude-routine|webhook --fire-url <url>
+                     [--name <text>] [--token-file <path> | --token-env <VAR>]
+  unisoul handoff targets list | remove <target-id> | token <target-id>
+  unisoul handoff grants add|remove <target-id> <agent>
+  unisoul handoff grants list <target-id>
+  unisoul handoff webhook set <agent> <url> | remove <agent> | test <agent>
+  unisoul handoff dispatch <target-id> --instructions <text> [--title <t>] [--as <agent>]
+  unisoul handoff list [--status <s>] [--target <id>] [--limit <n>]
+  unisoul handoff show <task-id>
+  unisoul handoff report <task-id> --status succeeded|failed --summary <text> [--pr-url <url>]
+  unisoul handoff tick
   unisoul mcp [--home <dir>]
 
 MCP server (unisoul mcp):
@@ -78,6 +91,19 @@ Memory (unisoul memory):
                       Defaults to memory.db in --home, $UNISOUL_HOME or ~/.unisoul.
   update (alias write) needs the revision you last read, so two writers cannot clobber
   each other. Nothing is deleted; archive hides a record and unarchive restores it.
+
+Agent Handoff (unisoul handoff):
+  One Agent hands a task to another: a Claude Code routine (experimental) or any runner
+  behind a signed webhook. A target is the runner; a grant lets an Agent hand it tasks.
+  Only the task id is sent; the runner reads the instructions with read_task and reports
+  once with report_result. A task whose fire may have reached the runner (fire_unknown)
+  is never fired again. Routine tokens are read from $UNISOUL_ROUTINE_TOKEN, --token-file
+  or --token-env (never a flag value) and kept owner-only in handoff-secrets/.
+  --db <path>         Handoff database, or set $UNISOUL_HANDOFF_DB.
+                      Defaults to handoff.db in --home, $UNISOUL_HOME or ~/.unisoul.
+  --as <agent>        Who a dispatch is sent as. Defaults to unisoul-cli.
+  report records the result on the runner's behalf. dispatch, report and tick also
+  time out overdue tasks and send due result webhooks.
 
 Directory options:
   --fixtures          Answer directory calls from the bundled contract fixtures (offline).
@@ -119,6 +145,16 @@ const OPTIONS = {
   'replace-parent': { type: 'boolean' },
   archived: { type: 'boolean' },
   history: { type: 'boolean' },
+  agent: { type: 'string' },
+  as: { type: 'string' },
+  provider: { type: 'string' },
+  'fire-url': { type: 'string' },
+  'token-file': { type: 'string' },
+  'token-env': { type: 'string' },
+  instructions: { type: 'string' },
+  summary: { type: 'string' },
+  'pr-url': { type: 'string' },
+  target: { type: 'string' },
   'base-url': { type: 'string' },
   fixtures: { type: 'boolean' },
   force: { type: 'boolean' },
@@ -460,7 +496,8 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
   if (
     error instanceof DirectoryError ||
     error instanceof EngineError ||
-    error instanceof MemoryError
+    error instanceof MemoryError ||
+    error instanceof HandoffError
   ) {
     io.stderr(`Error (${error.code}): ${error.message}\n`);
     return 1;
@@ -511,6 +548,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return await cmdMcp(rest, values, io);
       case 'memory':
         return await cmdMemory(rest, values, io);
+      case 'handoff':
+        return await cmdHandoff(rest, values, io);
       default:
         throw new UsageError(`Unknown command "${command}".`);
     }

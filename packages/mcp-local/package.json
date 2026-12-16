@@ -1,8 +1,8 @@
 {
   "name": "@unisoul-ai/mcp-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
-  "description": "Local MCP server over stdio for the Persona engine: Agents list, read, validate, create and update local personas, search and write their knowledge, pin skills from the public directory, and read and write shared memory. No Unisoul account.",
+  "description": "Local MCP server over stdio for the Persona engine: Agents list, read, validate, create and update local personas, search and write their knowledge, pin skills from the public directory, read and write shared memory, and hand tasks to other Agents. No Unisoul account.",
   "license": "Apache-2.0",
   "author": "Unisoul",
   "homepage": "https://github.com/unisoul-ai/unisoul/tree/main/packages/mcp-local#readme",
@@ -45,7 +45,8 @@
     "@unisoul-ai/persona-spec": "workspace:*",
     "@unisoul-ai/directory-client": "workspace:*",
     "@unisoul-ai/engine": "workspace:*",
-    "@unisoul-ai/memory": "workspace:*"
+    "@unisoul-ai/memory": "workspace:*",
+    "@unisoul-ai/handoff": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

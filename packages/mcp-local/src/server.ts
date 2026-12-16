@@ -20,6 +20,15 @@ import {
   type MemoryActor,
   type MemoryStore,
 } from '@unisoul-ai/memory';
+import {
+  FileSecretStore,
+  HANDOFF_DB_FILE,
+  HANDOFF_SECRETS_DIR,
+  HandoffService,
+  SqliteHandoffStore,
+  startHandoffRunner,
+  type HandoffRunner,
+} from '@unisoul-ai/handoff';
 import { join } from 'node:path';
 import { Args } from './args.js';
 import { resolveConfig, type Env, type LocalMcpConfig } from './config.js';
@@ -28,7 +37,7 @@ import { TOOL_NAMES } from './tool-names.js';
 import { allowedArguments, findTool, LOCAL_TOOLS, type ToolContext } from './tools.js';
 
 export const SERVER_NAME = 'unisoul-local';
-export const SERVER_VERSION = '0.2.0';
+export const SERVER_VERSION = '0.3.0';
 
 /**
  * Protocol revisions this server answers. It only uses the lifecycle and tools parts,
@@ -46,6 +55,7 @@ export const SERVER_INSTRUCTIONS = [
   `Knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
   `Shared memory holds projects, tasks, notes and decisions that every Agent on this machine can see. Read it with ${TOOL_NAMES.memory} at the start of a session and before planning or reporting; record progress, decisions and handoff notes with ${TOOL_NAMES.memoryWrite} without being asked. Never store secrets.`,
+  `Agent Handoff: ${TOOL_NAMES.dispatchTask} hands one task to another Agent you are granted (for example a Claude Code routine); check it with ${TOOL_NAMES.getDispatchTask}. A woken Agent reads its task with ${TOOL_NAMES.readTask} and reports once with ${TOOL_NAMES.reportResult}. Never dispatch the same work twice: a fire_unknown task may already be running.`,
 ].join('\n');
 
 export interface LocalMcpServerOptions {
@@ -58,6 +68,10 @@ export interface LocalMcpServerOptions {
   log?: (line: string) => void;
   /** Memory store override, for tests and embedders. Defaults to SQLite at `config.memoryDb`. */
   memory?: MemoryStore;
+  /** Handoff service override, for tests and embedders. Defaults to SQLite at `config.handoffDb`. */
+  handoff?: HandoffService;
+  /** Local handoff runner interval (expiry and result webhooks). Default 15 seconds. */
+  handoffRunnerIntervalMs?: number;
 }
 
 export type JsonRpcResponse = JsonRpcSuccess | JsonRpcFailure;
@@ -94,9 +108,13 @@ function toolResult(value: unknown, isError = false): McpToolCallResult {
 
 export function createLocalMcpServer(options: LocalMcpServerOptions = {}): LocalMcpServer {
   const config = options.config ?? resolveConfig(options.env ?? {});
+  const log = options.log ?? (() => {});
   let memory: MemoryStore | undefined = options.memory;
   let openedMemory = false;
   let actor: MemoryActor = { name: 'Agent', client: null };
+  let handoff: HandoffService | undefined = options.handoff;
+  let openedHandoff = false;
+  let runner: HandoffRunner | undefined;
   const context: ToolContext = {
     library: new PersonaLibrary({ root: config.home }),
     config,
@@ -111,8 +129,35 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
       return memory;
     },
     memoryActor: () => actor,
+    handoff: () => {
+      if (!handoff) {
+        handoff = new HandoffService({
+          store: new SqliteHandoffStore({
+            path: config.handoffDb ?? join(config.home, HANDOFF_DB_FILE),
+            // The default file inside the library root is owner-only; a chosen path is left alone.
+            privateFiles:
+              (config.handoffDb ?? join(config.home, HANDOFF_DB_FILE)) ===
+              join(config.home, HANDOFF_DB_FILE),
+          }),
+          secrets: new FileSecretStore({
+            dir: config.handoffSecretsDir ?? join(config.home, HANDOFF_SECRETS_DIR),
+          }),
+          log,
+        });
+        openedHandoff = true;
+      }
+      if (!runner) {
+        runner = startHandoffRunner(handoff, {
+          ...(options.handoffRunnerIntervalMs
+            ? { intervalMs: options.handoffRunnerIntervalMs }
+            : {}),
+          onError: () => log('handoff runner tick failed'),
+        });
+      }
+      return handoff;
+    },
+    handoffAgent: () => config.agentId ?? actor.client ?? 'agent',
   };
-  const log = options.log ?? (() => {});
 
   async function callTool(id: JsonRpcId, params: unknown): Promise<JsonRpcResponse> {
     const record = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
@@ -137,6 +182,13 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
   return {
     config,
     async close() {
+      runner?.stop();
+      runner = undefined;
+      if (handoff && openedHandoff) {
+        await handoff.store.close();
+        handoff = undefined;
+        openedHandoff = false;
+      }
       if (memory && openedMemory) {
         await memory.close();
         memory = undefined;

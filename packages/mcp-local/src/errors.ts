@@ -7,6 +7,7 @@ import {
   DirectorySourceFetchError,
 } from '@unisoul-ai/directory-client';
 import { EngineError } from '@unisoul-ai/engine';
+import { HandoffError } from '@unisoul-ai/handoff';
 import { MemoryError, memoryErrorBody } from '@unisoul-ai/memory';
 
 /** A tool call that failed in a way the Agent can read and act on. */
@@ -72,6 +73,9 @@ export function toToolErrorBody(error: unknown): ToolErrorBody {
   if (error instanceof MemoryError) {
     const memory = memoryErrorBody(error);
     return body(memory.code, memory.message, memory.details);
+  }
+  if (error instanceof HandoffError) {
+    return body(error.code, error.message, error.details);
   }
   if (error instanceof TypeError) {
     // `fetch` rejects with a TypeError when the host cannot be reached.
