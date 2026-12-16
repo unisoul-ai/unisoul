@@ -28,10 +28,10 @@ The server speaks MCP on stdin and stdout and writes diagnostics to stderr.
 | Variable                       | Meaning                                                                                |
 | ------------------------------ | -------------------------------------------------------------------------------------- |
 | `UNISOUL_HOME`                 | Library root. Defaults to `~/.unisoul`. A leading `~` is expanded.                     |
-| `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. The public directory API is not served yet.                |
+| `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. Defaults to `https://api.unisoul.ai`.                      |
 | `UNISOUL_DIRECTORY_FIXTURES=1` | Answer directory tools from the bundled contract fixtures. Offline. Wins over the URL. |
 
-With neither directory setting, the four directory tools return `directory_not_configured` and make no network call. Local persona and knowledge tools always work.
+With neither directory setting, the four directory tools use the hosted directory. They only call the network when an Agent uses them. Local persona and knowledge tools always work, offline. An embedder that passes `config.directory = { mode: 'none' }` to `createLocalMcpServer` gets `directory_not_configured` instead.
 
 `unisoul mcp` also takes `--home <dir>`, `--fixtures` and `--base-url <url>`.
 
@@ -86,7 +86,7 @@ Put this in `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every
 }
 ```
 
-Leave out `UNISOUL_DIRECTORY_FIXTURES` to keep directory tools off. With the published CLI, use `"command": "npx"` and `"args": ["-y", "@unisoul-ai/cli", "mcp"]` instead of the checkout path.
+Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the published CLI, use `"command": "npx"` and `"args": ["-y", "@unisoul-ai/cli", "mcp"]` instead of the checkout path.
 
 ## Tools
 

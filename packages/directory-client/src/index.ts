@@ -6,6 +6,7 @@ export {
   type RequestOptions,
   type VerifiedSkillBundle,
 } from './client.js';
+export { DEFAULT_DIRECTORY_URL } from './default-url.js';
 export {
   DirectoryError,
   DirectoryIntegrityError,

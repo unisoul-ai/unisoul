@@ -5,6 +5,7 @@ import {
   createDirectoryClient,
   createFixtureFetch,
   DirectoryError,
+  DEFAULT_DIRECTORY_URL,
   FIXTURE_BASE_URL,
   DirectoryRevokedError,
   DirectorySourceFetchError,
@@ -24,7 +25,7 @@ import {
 } from '@unisoul-ai/engine';
 import { runStdioServer } from '@unisoul-ai/mcp-local';
 
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = '0.1.1';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -54,12 +55,12 @@ Usage:
 MCP server (unisoul mcp):
   Starts the local MCP server on stdin and stdout so an Agent can use local personas.
   --home <dir>        Library root, or set $UNISOUL_HOME. Defaults to ~/.unisoul.
-  Directory tools are off unless --fixtures, --base-url or the matching variable is set.
+  Directory tools use the hosted directory unless --fixtures or --base-url is given.
 
 Directory options:
   --fixtures          Answer directory calls from the bundled contract fixtures (offline).
   --base-url <url>    Directory origin for live calls, or set $UNISOUL_DIRECTORY_URL.
-                      The public directory API is not served yet, so use --fixtures for now.
+                      Defaults to ${DEFAULT_DIRECTORY_URL}.
 
 Other options:
   --json              Print machine-readable JSON.
@@ -122,12 +123,7 @@ function directory(
   const fixtures = values.fixtures === true || io.env.UNISOUL_DIRECTORY_FIXTURES === '1';
   const baseUrl = fixtures
     ? FIXTURE_BASE_URL
-    : (values['base-url'] ?? io.env.UNISOUL_DIRECTORY_URL);
-  if (!baseUrl) {
-    throw new UsageError(
-      'Directory commands need --base-url <url> (or $UNISOUL_DIRECTORY_URL). The public directory API is not served yet; add --fixtures to use the bundled contract fixtures.',
-    );
-  }
+    : values['base-url']?.trim() || io.env.UNISOUL_DIRECTORY_URL?.trim() || DEFAULT_DIRECTORY_URL;
   return {
     client: createDirectoryClient({
       baseUrl,
@@ -432,7 +428,7 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
   if (live && error instanceof TypeError) {
     io.stderr(
       `Could not reach the directory: ${error.message}\n` +
-        'The public directory API is not live yet. Add --fixtures to use the bundled contract fixtures.\n',
+        'Check your network or --base-url, or add --fixtures to use the bundled contract fixtures offline.\n',
     );
     return 1;
   }

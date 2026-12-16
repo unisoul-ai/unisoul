@@ -51,7 +51,11 @@ unisoul mcp                             # local MCP server on stdin/stdout for a
 
 `unisoul mcp` reads `UNISOUL_HOME` (default `~/.unisoul`) and the directory settings below, and also takes `--home <dir>`. Host config snippets for Claude Code and Cursor are in the [`@unisoul-ai/mcp-local` README](../mcp-local/README.md).
 
-Directory commands need `--fixtures` (bundled contract fixtures, offline) or a live directory origin through `--base-url` / `UNISOUL_DIRECTORY_URL`. The public directory API is not served yet. `UNISOUL_DIRECTORY_FIXTURES=1` turns fixture mode on.
+Directory commands call the hosted Unisoul directory at `https://api.unisoul.ai` by default. Point them at another origin with `--base-url` or `UNISOUL_DIRECTORY_URL` (the flag wins). Add `--fixtures` (or set `UNISOUL_DIRECTORY_FIXTURES=1`) to answer from the bundled contract fixtures offline.
+
+```sh
+unisoul skills fetch unisoul-knowledge --persona launch-desk   # hosted directory
+```
 
 Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill), `2` usage error.
 

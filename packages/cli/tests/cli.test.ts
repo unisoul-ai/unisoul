@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { contractFixturesDir } from '@unisoul-ai/directory-client';
 import { readPersonaFolder, validatePersonaFolder } from '@unisoul-ai/engine';
-import { runCli, type CliIo } from '../src/index.js';
+import { HELP, runCli, type CliIo } from '../src/index.js';
 
 const ANDI = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -94,7 +94,7 @@ describe('unisoul init and validate', () => {
     expect((await run(['frobnicate'])).code).toBe(2);
     expect((await run(['--nope'])).code).toBe(2);
     expect((await run(['--help'])).code).toBe(0);
-    expect((await run(['--version'])).stdout).toBe('0.1.0\n');
+    expect((await run(['--version'])).stdout).toBe('0.1.1\n');
   });
 
   it('reports engine errors without a stack trace', async () => {
@@ -199,10 +199,28 @@ describe('unisoul directory commands in fixture mode', () => {
     expect(skill.stderr).toContain('Use revision 3 instead.');
   });
 
-  it('needs a directory URL or --fixtures', async () => {
-    const result = await run(['skills', 'list']);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--fixtures');
+  it('defaults to the hosted directory, then --base-url, then $UNISOUL_DIRECTORY_URL', async () => {
+    const urls: string[] = [];
+    const fetch: CliIo['fetch'] = async (url) => {
+      urls.push(String(url));
+      throw new TypeError('offline in tests');
+    };
+    await run(['skills', 'list'], { fetch });
+    await run(['skills', 'list'], {
+      fetch,
+      env: { UNISOUL_DIRECTORY_URL: 'https://env.example.test' },
+    });
+    await run(['skills', 'list', '--base-url', 'https://flag.example.test'], {
+      fetch,
+      env: { UNISOUL_DIRECTORY_URL: 'https://env.example.test' },
+    });
+    expect(urls.map((url) => new URL(url).origin)).toEqual([
+      'https://api.unisoul.ai',
+      'https://env.example.test',
+      'https://flag.example.test',
+    ]);
+    expect(HELP).toContain('Defaults to https://api.unisoul.ai');
+    expect(HELP).not.toContain('not served yet');
   });
 
   it('explains how to work offline when the live directory is unreachable', async () => {

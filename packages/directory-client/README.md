@@ -10,15 +10,17 @@ npm install @unisoul-ai/directory-client
 
 Node.js 22.14 or later. ESM only. Licensed under Apache-2.0.
 
-The server does not serve `/public/v1` yet. Use the bundled contract fixtures until it does.
+The hosted directory is at `DEFAULT_DIRECTORY_URL` (`https://api.unisoul.ai`). `baseUrl` is still required, so name it explicitly. Use the bundled contract fixtures to work offline.
 
 ```ts
 import {
   createDirectoryClient,
   createFixtureFetch,
+  DEFAULT_DIRECTORY_URL,
   FIXTURE_BASE_URL,
 } from '@unisoul-ai/directory-client';
 
+const live = createDirectoryClient({ baseUrl: DEFAULT_DIRECTORY_URL });
 const client = createDirectoryClient({ baseUrl: FIXTURE_BASE_URL, fetch: createFixtureFetch() });
 
 const personas = await client.listPersonas({ skill: 'release-notes-writer' });

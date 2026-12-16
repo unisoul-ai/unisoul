@@ -122,10 +122,14 @@ describe('protocol', () => {
 });
 
 describe('config', () => {
-  it('defaults the library to ~/.unisoul and leaves the directory off', () => {
+  it('defaults the library to ~/.unisoul and the directory to the hosted API', () => {
     const config = resolveConfig({}, { homedir: '/home/someone' });
     expect(config.home).toBe('/home/someone/.unisoul');
-    expect(config.directory).toEqual({ mode: 'none' });
+    expect(config.directory).toEqual({ mode: 'live', baseUrl: 'https://api.unisoul.ai' });
+    expect(resolveConfig({ UNISOUL_DIRECTORY_URL: '  ' }).directory).toEqual({
+      mode: 'live',
+      baseUrl: 'https://api.unisoul.ai',
+    });
   });
 
   it('reads UNISOUL_HOME (with ~), UNISOUL_DIRECTORY_URL and UNISOUL_DIRECTORY_FIXTURES', () => {
@@ -281,7 +285,7 @@ describe('local personas', () => {
         arguments: { persona: 'launch-desk', skill: 'launch-plan' },
       },
     });
-    expect(created.data.receipt.skills.items[0].next.purpose).toContain('UNISOUL_DIRECTORY_URL');
+    expect(created.data.receipt.skills.items[0].next.purpose).toContain('from the directory');
     expect(created.data.receipt.apps.items).toEqual([
       { slug: 'notion', relation: 'works_with', note: null },
     ]);
@@ -468,9 +472,24 @@ describe('directory tools', () => {
     [T.directoryPinSkill, { persona: ANDI, skill: 'release-notes-writer' }],
   ];
 
+  it('calls the hosted directory when nothing is configured', async () => {
+    const urls: string[] = [];
+    const session = await startSession({
+      fetch: async (url) => {
+        urls.push(String(url));
+        throw new TypeError('offline in tests');
+      },
+    });
+    const reply = await session.call(T.directoryListPersonas, {});
+    expect(reply.isError).toBe(true);
+    expect(urls[0]).toMatch(/^https:\/\/api\.unisoul\.ai\/public\/v1\/personas/);
+    await session.close();
+  });
+
   it('says the directory is not configured and makes no network call', async () => {
     let calls = 0;
     const session = await startSession({
+      directory: { mode: 'none' },
       fetch: async () => {
         calls += 1;
         throw new TypeError('should not be called');

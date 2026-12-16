@@ -5,7 +5,12 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { FetchLike } from '@unisoul-ai/directory-client';
 import { PersonaLibrary } from '@unisoul-ai/engine';
-import { createLocalMcpServer, serveStreams, type Env } from '../src/index.js';
+import {
+  createLocalMcpServer,
+  serveStreams,
+  type DirectoryConfig,
+  type Env,
+} from '../src/index.js';
 
 export const ANDI_FIXTURE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -44,13 +49,14 @@ export interface Session {
 
 /** Run the server in-process over a pair of streams, as an MCP host would over stdio. */
 export async function startSession(
-  options: { env?: Env; fetch?: FetchLike; home?: string } = {},
+  options: { env?: Env; fetch?: FetchLike; home?: string; directory?: DirectoryConfig } = {},
 ): Promise<Session> {
   const home = options.home ?? (await mkdtemp(join(tmpdir(), 'unisoul-mcp-')));
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const server = createLocalMcpServer({
     env: { UNISOUL_HOME: home, ...options.env },
+    ...(options.directory ? { config: { home, directory: options.directory } } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   const done = serveStreams(server, stdin, stdout);
