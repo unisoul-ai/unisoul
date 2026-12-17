@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+First release on npm. 0.2.0-beta.0 was never published; this release has everything below plus the 0.2.0-beta.0 notes. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
 
 - `verify`'s replay guard keys on the timestamp and signature only. Before, changing the unsigned `X-Unisoul-Delivery` header let a captured request pass again within the tolerance window.
 - `verify` throws a clear `TypeError` when the signing secret is empty or only spaces, before any header check, instead of a Web Crypto `DataError` (or `ok: false` for a whitespace secret). A receiver with a missing secret now fails loudly.

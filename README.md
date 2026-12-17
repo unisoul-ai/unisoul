@@ -9,8 +9,16 @@ Open-source building blocks for the Unisoul Persona engine. A Persona is a plain
 
 ## Try it
 
+You need Node.js 22.16 or newer (the memory and Handoff stores use the built-in `node:sqlite`).
+
 ```sh
 npx -y @unisoul-ai/cli --help
+```
+
+Or install the `unisoul` command once, so the `unisoul memory` and `unisoul handoff` examples below work as written:
+
+```sh
+npm install -g @unisoul-ai/cli
 ```
 
 Run the local MCP server so an Agent (Claude Code, Cursor and others) can use your Personas:
@@ -108,6 +116,8 @@ pnpm test
 ```
 
 Packages depend on each other through `workspace:*`; pnpm swaps in the exact version when it publishes.
+
+All packages are released together at one version (0.2.0 and later), so `@unisoul-ai/cli@0.2.0` depends on exactly `0.2.0` of the others. Maintainers: see [RELEASING.md](RELEASING.md).
 
 ## Contributing
 

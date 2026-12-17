@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Local Persona engine: create, read, update, validate and pin skills for personas stored as plain files (SOUL.md, pinned skills, declared apps, optional KNOWLEDGE.md and knowledge/). No database, no hosted Connect.",
   "license": "Apache-2.0",
@@ -29,6 +29,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],

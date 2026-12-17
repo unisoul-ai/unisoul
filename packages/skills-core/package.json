@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/skills-core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Pure skills engine primitives: frontmatter, scanning, path selection, planning, user bundles, licence gating, GitHub source client, diffing, search ranking, category taxonomy, reporting, community policy, and discovery feeds.",
   "license": "Apache-2.0",
@@ -117,6 +117,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],

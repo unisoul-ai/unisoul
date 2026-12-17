@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/persona-spec",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Portable Persona specification v0: types, JSON Schema, soul.md and Knowledge Spec v0 parsers, deterministic hashing, and host-neutral checklist rules.",
   "license": "Apache-2.0",
@@ -39,6 +39,7 @@
     "fixtures",
     "SPEC.md",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],

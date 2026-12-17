@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+First release on npm. 0.2.0-beta.0 was never published; this release has everything below plus the 0.2.0-beta.0 notes. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
 
 - A caller-supplied signing secret for a signed-webhook target must be at least 32 characters with no spaces, in `addTarget` and `setTargetToken`. A blank secret still gets a generated one, and a generated secret is now always returned.
 - `removeResultWebhook` and `revoke` trim the Agent name like `setResultWebhook` and `grant`, so the webhook's secret file and the grant are really removed.

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+First release on npm. 0.2.0-beta.0 was never published; this release has everything below plus the 0.2.0-beta.0 notes. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
 
 Project-management parity with the hosted Unisoul service. Every change is additive: existing arguments and response fields keep working.
 
