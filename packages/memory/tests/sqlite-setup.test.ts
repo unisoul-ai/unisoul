@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SqliteMemoryStore, isDefaultMemoryDbPath } from '../src/index.js';
+import { SqliteMemoryStore, isDefaultMemoryDbPath, isUnderUnisoulHome } from '../src/index.js';
 import { tempDir } from './helpers.js';
 
 const posix = process.platform !== 'win32';
@@ -66,6 +66,43 @@ describe.skipIf(!posix)('default database permissions', () => {
     await store.close();
   });
 
+  it('makes memory.db owner-only inside $UNISOUL_HOME', async () => {
+    fakeHome();
+    const home = join(tempDir(), 'unisoul-home');
+    vi.stubEnv('UNISOUL_HOME', home);
+    const store = new SqliteMemoryStore();
+    await store.commitChange({ change: { kind: 'create', type: 'note', title: 'Private' } });
+    expect(mode(home)).toBe(0o700);
+    for (const name of ['memory.db', 'memory.db-wal', 'memory.db-shm']) {
+      expect(existsSync(join(home, name))).toBe(true);
+      expect(mode(join(home, name))).toBe(0o600);
+    }
+    await store.close();
+  });
+
+  it('follows an explicit privateFiles choice', async () => {
+    fakeHome();
+    const custom = join(tempDir(), 'custom');
+    mkdirSync(custom, { mode: 0o755 });
+    chmodSync(custom, 0o755);
+    const store = new SqliteMemoryStore({ path: join(custom, 'memory.db'), privateFiles: true });
+    expect(mode(custom)).toBe(0o700);
+    expect(mode(join(custom, 'memory.db'))).toBe(0o600);
+    await store.close();
+
+    const home = join(tempDir(), 'unisoul-home');
+    vi.stubEnv('UNISOUL_HOME', home);
+    mkdirSync(home, { mode: 0o755 });
+    chmodSync(home, 0o755);
+    const path = join(home, 'memory.db');
+    writeFileSync(path, '');
+    chmodSync(path, 0o644);
+    const open = new SqliteMemoryStore({ path, privateFiles: false });
+    expect(mode(home)).toBe(0o755);
+    expect(mode(path)).toBe(0o644);
+    await open.close();
+  });
+
   it('leaves a custom path alone', async () => {
     fakeHome();
     const dir = join(tempDir(), 'custom');
@@ -108,5 +145,22 @@ describe('FTS5 requirement', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('isUnderUnisoulHome', () => {
+  it('matches files inside $UNISOUL_HOME, else ~/.unisoul', () => {
+    const opts = { homedir: '/home/someone' };
+    expect(isUnderUnisoulHome('/home/someone/.unisoul/memory.db', {}, opts)).toBe(true);
+    expect(isUnderUnisoulHome('/srv/u/memory.db', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(true);
+    expect(isUnderUnisoulHome('/home/someone/u/m.db', { UNISOUL_HOME: '~/u' }, opts)).toBe(true);
+    expect(
+      isUnderUnisoulHome('/home/someone/.unisoul/memory.db', { UNISOUL_HOME: '/srv/u' }, opts),
+    ).toBe(false);
+    expect(isUnderUnisoulHome('/srv/u', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(false);
+    expect(isUnderUnisoulHome('/srv/u/../other/memory.db', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(
+      false,
+    );
+    expect(isUnderUnisoulHome(':memory:', {}, opts)).toBe(false);
   });
 });

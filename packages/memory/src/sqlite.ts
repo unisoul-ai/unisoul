@@ -6,7 +6,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type * as NodeSqlite from 'node:sqlite';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
@@ -610,6 +610,30 @@ export function isDefaultMemoryDbPath(path: string, options: { homedir?: string 
   return resolve(path) === resolve(join(userHome, '.unisoul'), MEMORY_DB_FILE);
 }
 
+/**
+ * True when `path` is inside the Unisoul home folder: `$UNISOUL_HOME`, else
+ * `~/.unisoul`. A leading `~` is expanded. Files there are made owner-only.
+ * The same rule as `isUnderUnisoulHome` in `@unisoul-ai/handoff`.
+ */
+export function isUnderUnisoulHome(
+  path: string,
+  env: Record<string, string | undefined> = process.env,
+  options: { homedir?: string } = {},
+): boolean {
+  if (path === ':memory:') return false;
+  const userHome = options.homedir ?? homedir();
+  const raw = env.UNISOUL_HOME?.trim();
+  const expanded =
+    raw === '~'
+      ? userHome
+      : raw && (raw.startsWith('~/') || raw.startsWith('~\\'))
+        ? join(userHome, raw.slice(2))
+        : raw;
+  const home = resolve(expanded || join(userHome, '.unisoul'));
+  const rel = relative(home, resolve(path));
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
 function restrictToOwner(target: string, mode: number): void {
   try {
     chmodSync(target, mode);
@@ -625,10 +649,13 @@ export class SqliteBackend implements MemoryBackend {
   private depth = 0;
   private closed = false;
 
-  constructor(path: string) {
+  constructor(path: string, options: { privateFiles?: boolean } = {}) {
     const { DatabaseSync } = loadSqlite();
-    // Only the default ~/.unisoul/memory.db is made private; a path the user chose is left alone.
-    const isPrivate = isDefaultMemoryDbPath(path);
+    // Files inside the Unisoul home ($UNISOUL_HOME or ~/.unisoul) are owner-only;
+    // a path the user chose elsewhere is left alone unless privateFiles says otherwise.
+    const isPrivate =
+      path !== ':memory:' &&
+      (options.privateFiles ?? (isDefaultMemoryDbPath(path) || isUnderUnisoulHome(path)));
     if (path !== ':memory:') {
       const dir = dirname(path);
       if (isPrivate) {
@@ -945,6 +972,11 @@ export class SqliteBackend implements MemoryBackend {
 export interface SqliteMemoryStoreOptions extends LocalMemoryStoreOptions {
   /** Database file, or ':memory:'. Defaults to `defaultMemoryDbPath()`. */
   path?: string;
+  /**
+   * Make the folder 0700 and the database files 0600. Default: true when the
+   * file is inside `$UNISOUL_HOME` or `~/.unisoul`.
+   */
+  privateFiles?: boolean;
 }
 
 /** A MemoryStore in one SQLite file. Safe to open from several processes at once. */
@@ -953,7 +985,13 @@ export class SqliteMemoryStore extends LocalMemoryStore {
 
   constructor(options: SqliteMemoryStoreOptions = {}) {
     const path = options.path ?? defaultMemoryDbPath();
-    super(new SqliteBackend(path), options);
+    super(
+      new SqliteBackend(
+        path,
+        options.privateFiles === undefined ? {} : { privateFiles: options.privateFiles },
+      ),
+      options,
+    );
     this.path = path;
   }
 }

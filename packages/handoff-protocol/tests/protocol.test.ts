@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   WEBHOOK_EVENT_TASK_FINISHED,
+  WEBHOOK_HEADER_DELIVERY,
   WEBHOOK_HEADER_SIGNATURE,
   WEBHOOK_HEADER_STRIPE_SIGNATURE,
   WEBHOOK_HEADER_TIMESTAMP,
@@ -231,6 +232,45 @@ describe('verify', () => {
         })
       ).ok,
     ).toBe(true);
+  });
+
+  it('rejects a replay that only changes the unsigned delivery id', async () => {
+    const { rawBody, headers } = await signedRequest();
+    const variants: Record<string, Record<string, string>> = {
+      both: { ...headers },
+      plain: Object.fromEntries(
+        Object.entries(headers).filter(([key]) => key !== WEBHOOK_HEADER_STRIPE_SIGNATURE),
+      ),
+      stripe: Object.fromEntries(
+        Object.entries(headers).filter(
+          ([key]) => key !== WEBHOOK_HEADER_SIGNATURE && key !== WEBHOOK_HEADER_TIMESTAMP,
+        ),
+      ),
+    };
+    for (const [name, original] of Object.entries(variants)) {
+      const guard = createMemoryReplayGuard();
+      expect(
+        (await verify({ secret: SECRET, rawBody, headers: original, now: NOW, replayGuard: guard }))
+          .ok,
+        name,
+      ).toBe(true);
+      for (const deliveryId of ['d-2', 'd-attacker']) {
+        const replay = { ...original, [WEBHOOK_HEADER_DELIVERY]: deliveryId };
+        expect(
+          await verify({ secret: SECRET, rawBody, headers: replay, now: NOW, replayGuard: guard }),
+          `${name} ${deliveryId}`,
+        ).toEqual({ ok: false, reason: 'replayed' });
+      }
+    }
+  });
+
+  it('throws a clear error when the signing secret is empty', async () => {
+    const { rawBody, headers } = await signedRequest();
+    for (const secret of ['', '   ']) {
+      await expect(
+        verify({ secret, rawBody, headers, now: NOW, replayGuard: false }),
+      ).rejects.toThrow(TypeError);
+    }
   });
 
   it('uses a process-wide replay guard by default', async () => {

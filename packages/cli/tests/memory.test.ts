@@ -1,4 +1,5 @@
-import { mkdtemp } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -26,9 +27,36 @@ async function workspace() {
   return { cwd, env, run };
 }
 
+const mode = (path: string) => statSync(path).mode & 0o777;
+
 const idOf = (stdout: string) => /([0-9a-f-]{36})/.exec(stdout)![1]!;
 
 describe('unisoul memory', () => {
+  it.skipIf(process.platform === 'win32')(
+    'keeps memory.db owner-only in $UNISOUL_HOME and --home, and leaves a --db path alone',
+    async () => {
+      const { cwd, env, run } = await workspace();
+      expect((await run(['memory', 'add', 'note', 'Private'])).code).toBe(0);
+      expect(mode(env.UNISOUL_HOME)).toBe(0o700);
+      expect(mode(join(env.UNISOUL_HOME, 'memory.db'))).toBe(0o600);
+
+      const other = join(cwd, 'other-home');
+      expect((await run(['memory', 'add', 'note', 'Private', '--home', other])).code).toBe(0);
+      expect(mode(other)).toBe(0o700);
+      expect(mode(join(other, 'memory.db'))).toBe(0o600);
+
+      const custom = join(cwd, 'custom');
+      await mkdir(custom, { mode: 0o755 });
+      await chmod(custom, 0o755);
+      const db = join(custom, 'memory.db');
+      await writeFile(db, '');
+      await chmod(db, 0o644);
+      expect((await run(['memory', 'add', 'note', 'Shared', '--db', db])).code).toBe(0);
+      expect(mode(custom)).toBe(0o755);
+      expect(mode(db)).toBe(0o644);
+    },
+  );
+
   it('adds, lists, searches, shows, updates and links records', async () => {
     const { run, env } = await workspace();
     const project = await run(['memory', 'add', 'project', 'Website relaunch', '--tag', 'web']);

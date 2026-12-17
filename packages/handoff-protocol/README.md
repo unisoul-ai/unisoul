@@ -34,11 +34,15 @@ if (result.event === 'dispatch_task.finished') {
 1. The headers are present and well formed.
 2. The timestamp is within `toleranceSeconds` (default 300) of now, in either direction.
 3. The signature matches, compared in constant time.
-4. The same signed request was not accepted before (replay guard).
+4. The same signed request was not accepted before (replay guard). The guard keys on the timestamp and signature, so changing an unsigned header does not make a captured request look new.
 
 It returns `{ ok: true, event, deliveryId, timestamp, payload }` or `{ ok: false, reason }`, where `reason` is one of `missing_header`, `malformed_signature`, `timestamp_out_of_range`, `signature_mismatch`, `replayed` or `invalid_body`.
 
 The default replay guard is in memory and per process. A receiver with several instances should pass its own `ReplayGuard` over shared storage. Each retry is a new attempt with a new timestamp and signature, so retries are not replays; use `deliveryId` (the same across retries) to make your handling idempotent.
+
+The signature covers only the timestamp and the raw body. `X-Unisoul-Event` is checked against the signed body's `event`, but `X-Unisoul-Delivery` is not signed: use `deliveryId` only after `verify` returns `ok: true`, never as proof that a request is genuine.
+
+`verify` throws a `TypeError` if `secret` is empty, because that is a configuration error rather than a bad request.
 
 ## Signature format
 

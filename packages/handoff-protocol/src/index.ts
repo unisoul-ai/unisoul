@@ -37,6 +37,8 @@ export const WEBHOOK_HEADER_STRIPE_SIGNATURE = 'Unisoul-Signature';
 export const WEBHOOK_SIGNATURE_PREFIX = 'sha256=';
 /** Signing secrets start with this, so they are easy to spot and scan for. */
 export const WEBHOOK_SECRET_PREFIX = 'whsec_';
+/** The shortest signing secret a sender accepts. Generated secrets are 49 characters. */
+export const WEBHOOK_SECRET_MIN_LENGTH = 32;
 
 /** One request may take this long before it counts as a network error. */
 export const WEBHOOK_TIMEOUT_MS = 10_000;
@@ -230,8 +232,10 @@ export function timingSafeEqual(a: string, b: string): boolean {
 /**
  * Remembers the signatures it has accepted for as long as they could still
  * pass the timestamp check, so the same signed request cannot be accepted
- * twice. In-memory and per process: a receiver with several instances should
- * implement `ReplayGuard` over shared storage.
+ * twice. The key is the timestamp and digest only: the delivery id and event
+ * headers are not signed, so they must not be part of it. In-memory and per
+ * process: a receiver with several instances should implement `ReplayGuard`
+ * over shared storage.
  */
 export interface ReplayGuard {
   /** True if this key was not seen before (and records it); false for a replay. */
@@ -318,8 +322,18 @@ const defaultReplayGuard = createMemoryReplayGuard();
  * (within `toleranceSeconds` of now, either side) and that the same signed
  * request was not accepted before. Accepts either signature header; when
  * both are present they must agree. Returns the parsed payload on success.
+ *
+ * The signature covers only the timestamp and the raw body.
+ * `X-Unisoul-Event` is checked against the signed body's `event`.
+ * `X-Unisoul-Delivery` is not signed: use the returned `deliveryId` only to
+ * make handling idempotent after `verify` returns `ok: true`.
+ *
+ * Throws a `TypeError` when `secret` is empty, which is a configuration error.
  */
 export async function verify(input: VerifyInput): Promise<VerifyResult> {
+  if (typeof input.secret !== 'string' || !input.secret.trim()) {
+    throw new TypeError('verify needs the webhook signing secret (whsec_...), and it is empty.');
+  }
   const timestampText = header(input.headers, WEBHOOK_HEADER_TIMESTAMP);
   const plain = header(input.headers, WEBHOOK_HEADER_SIGNATURE);
   const stripe = header(input.headers, WEBHOOK_HEADER_STRIPE_SIGNATURE);
@@ -390,12 +404,10 @@ export async function verify(input: VerifyInput): Promise<VerifyResult> {
   const guard = input.replayGuard === undefined ? defaultReplayGuard : input.replayGuard;
   if (guard) {
     // Each attempt has its own timestamp and signature, so a genuine retry is not a replay.
+    // The delivery id is not signed, so it stays out of the key: changing it must not
+    // make a captured request look new.
     const expiresAtMs = (timestamp + tolerance) * 1000 + 1000;
-    const fresh = await guard.checkAndRemember(
-      `${deliveryId}:${timestamp}:${digest}`,
-      expiresAtMs,
-      nowMs,
-    );
+    const fresh = await guard.checkAndRemember(`${timestamp}:${digest}`, expiresAtMs, nowMs);
     if (!fresh) return { ok: false, reason: 'replayed' };
   }
   return { ok: true, event, deliveryId, timestamp, payload: payload as WebhookPayload };

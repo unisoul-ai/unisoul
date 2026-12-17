@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import {
   defaultMemoryDbPath,
+  isUnderUnisoulHome,
   MEMORY_LINK_TYPES,
   MEMORY_RECORD_TYPES,
   memoryRecordView,
@@ -62,6 +63,14 @@ export function memoryDbPath(values: MemoryCommandValues, io: MemoryCommandIo): 
     ...io.env,
     ...(values.home ? { UNISOUL_HOME: resolve(io.cwd, values.home) } : {}),
   });
+}
+
+/** The library root the CLI uses for memory: --home, then $UNISOUL_HOME, then ~/.unisoul. */
+function memoryHomeEnv(
+  values: MemoryCommandValues,
+  io: MemoryCommandIo,
+): Record<string, string | undefined> {
+  return values.home ? { UNISOUL_HOME: resolve(io.cwd, values.home) } : io.env;
 }
 
 function positiveInt(value: string | undefined, flag: string): number | undefined {
@@ -425,7 +434,12 @@ export async function cmdMemory(
   values: MemoryCommandValues,
   io: MemoryCommandIo,
   openStore: (path: string) => MemoryStore = (path) =>
-    new SqliteMemoryStore({ path, defaultActor: CLI_MEMORY_ACTOR }),
+    new SqliteMemoryStore({
+      path,
+      defaultActor: CLI_MEMORY_ACTOR,
+      // Owner-only inside the library root; a --db path elsewhere is left alone.
+      privateFiles: isUnderUnisoulHome(path, memoryHomeEnv(values, io)),
+    }),
 ): Promise<number> {
   const [action, ...rest] = positionals;
   const known = [

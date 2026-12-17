@@ -16,6 +16,10 @@ Project-management parity with the hosted Unisoul service. Every change is addit
 - **Hosted parity follow-up.** `sprint_merge` refuses active source sprints (complete them first). The `batch` tool result names the client_ref map `refs`. Project keys use the hosted rule (initials, or the first three characters of one word; PRJ when shorter than 2). A project also resolves by its key (`DEV`) in any id argument. `client_ref` may contain `:`.
 - **SQLite schema 2.** Existing databases upgrade in place on open: numbers by creation time, project keys from title initials, and free-text assignees linked to an Agent when exactly one Agent that wrote to the memory has that name.
 
+### Security
+
+- `memory.db` and its WAL files are owner-only (0700 folder, 0600 files) anywhere inside `$UNISOUL_HOME`, not only at `~/.unisoul/memory.db`. New `privateFiles` option on `SqliteMemoryStore` and `isUnderUnisoulHome` helper, matching `@unisoul-ai/handoff`.
+
 ## 0.2.0-beta.0
 
 - First release: projects, tasks, notes and decisions with revisions, archive and unarchive, links (`contains`, `depends_on`, `related_to`), sprints and full-text search.

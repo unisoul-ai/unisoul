@@ -298,6 +298,62 @@ describe.each(STORES)('handoff service on the $name store', ({ make }) => {
     });
     await store.close();
   });
+
+  it('refuses short or spaced signing secrets for signed webhooks', async () => {
+    const { service, store } = await setup({ store: make() });
+    const add = (secret?: string) =>
+      service.addTarget({
+        agentConnectionId: 'local-runner',
+        provider: 'signed_webhook',
+        fireUrl: 'https://runner.example.com/wake',
+        ...(secret === undefined ? {} : { secret }),
+      });
+    for (const weak of [
+      'short',
+      'whsec_' + 'a'.repeat(25),
+      'whsec_test only not a real secret x',
+    ]) {
+      await expect(add(weak)).rejects.toMatchObject({
+        code: 'invalid_params',
+        details: { field: 'secret' },
+      });
+    }
+    // Exactly the minimum is fine, and it is not echoed back.
+    const custom = await add('whsec_' + 'a'.repeat(26));
+    expect(custom.secret).toBeUndefined();
+    // No secret, or a blank one, gets a generated secret that is returned once.
+    for (const blank of [undefined, '', '   ']) {
+      expect((await add(blank)).secret).toMatch(/^whsec_[A-Za-z0-9_-]{43}$/);
+    }
+    // Replacing a signed webhook's secret follows the same rule; a routine token does not.
+    await expect(service.setTargetToken(custom.target.id, 'short')).rejects.toMatchObject({
+      code: 'invalid_params',
+      details: { field: 'secret' },
+    });
+    await expect(
+      service.setTargetToken(custom.target.id, 'whsec_' + 'b'.repeat(26)),
+    ).resolves.toMatchObject({ id: custom.target.id });
+    await store.close();
+  });
+
+  it('removes a result webhook and its secret when the name has spaces', async () => {
+    const { service, secrets, store } = await setup({ store: make() });
+    await service.setResultWebhook(' bot ', 'https://receiver.example.com/results');
+    expect(await secrets.getWebhookSecret('bot')).toMatch(/^whsec_/);
+    expect(await service.removeResultWebhook(' bot ')).toBe(true);
+    expect(await secrets.getWebhookSecret('bot')).toBeUndefined();
+    expect(await store.getResultWebhook('bot')).toBeUndefined();
+    await store.close();
+  });
+
+  it('revokes a grant when the name has spaces', async () => {
+    const { service, target, store } = await setup({ store: make() });
+    await service.grant(target.id, ' helper ');
+    expect(await store.isGranted(target.id, 'helper')).toBe(true);
+    await service.revoke(target.id, ' helper ');
+    expect(await store.isGranted(target.id, 'helper')).toBe(false);
+    await store.close();
+  });
 });
 
 describe('handoff tools', () => {

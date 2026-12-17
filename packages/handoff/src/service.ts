@@ -9,6 +9,7 @@
  */
 import {
   WEBHOOK_EVENT_TASK_FINISHED,
+  WEBHOOK_SECRET_MIN_LENGTH,
   WEBHOOK_TIMEOUT_MS,
   buildTaskFinishedPayload,
   buildTestPayload,
@@ -85,6 +86,18 @@ function invalid(message: string, field?: string): HandoffError {
   return new HandoffError('invalid_params', message, field ? { field } : {});
 }
 
+/** A caller-supplied signing secret: one line, no spaces, at least the minimum length. */
+function signingSecret(value: string | undefined): string {
+  const secret = value?.trim() ?? '';
+  if (secret.length < WEBHOOK_SECRET_MIN_LENGTH || /\s/.test(secret)) {
+    throw invalid(
+      `A signing secret must be at least ${WEBHOOK_SECRET_MIN_LENGTH} characters with no spaces. Leave it out to get a generated one.`,
+      'secret',
+    );
+  }
+  return secret;
+}
+
 function optionalText(value: unknown, max: number, field: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string' || value.length > max) {
@@ -153,12 +166,15 @@ export class HandoffService {
     const name = optionalText(input.name, HANDOFF_LIMITS.titleMax, 'name');
     let secret: string | undefined;
     let credential: string | undefined;
+    let generated = false;
     if (input.provider === 'claude_code_routine') {
       credential = input.token?.trim();
       if (!credential)
         throw invalid('A Claude Code routine target needs its routine token.', 'token');
     } else {
-      secret = input.secret?.trim() || generateSecret();
+      // A blank secret counts as none given, as before.
+      generated = !input.secret?.trim();
+      secret = generated ? generateSecret() : signingSecret(input.secret);
       credential = secret;
     }
     const target = await this.store.createTarget({
@@ -169,7 +185,7 @@ export class HandoffService {
       now: this.now(),
     });
     await this.secrets.setTargetToken(target.id, credential);
-    return input.provider === 'signed_webhook' && !input.secret ? { target, secret } : { target };
+    return generated ? { target, secret } : { target };
   }
 
   /** Replaces a target's token or secret and sets it active again. */
@@ -177,7 +193,8 @@ export class HandoffService {
     const target = await this.store.getTarget(targetId);
     if (!target) throw new HandoffError('target_not_found', 'No handoff target with that id.');
     if (!token.trim()) throw invalid('The token is empty.', 'token');
-    await this.secrets.setTargetToken(targetId, token.trim());
+    const credential = target.provider === 'signed_webhook' ? signingSecret(token) : token.trim();
+    await this.secrets.setTargetToken(targetId, credential);
     return (await this.store.setTargetCredentialStatus(targetId, 'active')) ?? target;
   }
 
@@ -193,7 +210,7 @@ export class HandoffService {
   }
 
   async revoke(targetId: string, grantee: string) {
-    return this.store.revoke({ targetId, granteeAgentConnectionId: grantee });
+    return this.store.revoke({ targetId, granteeAgentConnectionId: agentId(grantee, 'agent') });
   }
 
   // --------------------------------------------------------------- dispatch
@@ -495,8 +512,10 @@ export class HandoffService {
   }
 
   async removeResultWebhook(agent: string): Promise<boolean> {
-    const removed = await this.store.deleteResultWebhook(agent);
-    await this.secrets.deleteWebhookSecret(agent);
+    // Trimmed like setResultWebhook, so the secret saved under that name is the one removed.
+    const id = agentId(agent, 'agent');
+    const removed = await this.store.deleteResultWebhook(id);
+    await this.secrets.deleteWebhookSecret(id);
     return removed;
   }
 
