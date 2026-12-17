@@ -12,6 +12,7 @@
 - The server instructions describe the handoff tools.
 - The memory tools gain refs (`DEV-12`), workspace sprints, `board`, `assignees`, `sprint_merge`, `batch`, sprint labels, linked assignees, `priority=none` and `body_format=notion`, from `@unisoul-ai/memory`. The write tool documents which arguments each action needs.
 - `UNISOUL_MEMORY_WEB_URL` adds `url` links to memory responses.
+- For embedders: new export `memoryActorFromClientInfo`; `LocalMcpServerOptions` takes `memory`, `handoff` and `handoffRunnerIntervalMs`; `LocalMcpConfig` takes optional `memoryDb`, `memoryWebBaseUrl`, `handoffDb`, `handoffSecretsDir` and `agentId`. `LocalMcpServer` gains `close()`, which callers should await when done (a custom implementation of the interface must add it), and `runStdioServer` closes the server when its input ends.
 - Requires Node.js 22.16 or later (was 22.14) for the built-in SQLite store.
 - Depends on `@unisoul-ai/directory-client`, `@unisoul-ai/engine`, `@unisoul-ai/knowledge`, `@unisoul-ai/persona-spec`, `@unisoul-ai/memory` and `@unisoul-ai/handoff` 0.2.0.
 

@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { MCP_PROTOCOL_VERSION } from '../src/jsonrpc.js';
 import {
@@ -632,5 +633,14 @@ describe('directory tools', () => {
     expect(reply.data.error.code).toBe('directory_unreachable');
     expect((await session.request('ping')).result).toEqual({});
     await session.close();
+  });
+});
+
+describe('SERVER_VERSION', () => {
+  it('matches the version in package.json', async () => {
+    const pkg = JSON.parse(
+      await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'),
+    ) as { version: string };
+    expect(SERVER_VERSION).toBe(pkg.version);
   });
 });

@@ -117,7 +117,7 @@ pnpm test
 
 Packages depend on each other through `workspace:*`; pnpm swaps in the exact version when it publishes.
 
-All packages are released together at one version (0.2.0 and later), so `@unisoul-ai/cli@0.2.0` depends on exactly `0.2.0` of the others. Maintainers: see [RELEASING.md](RELEASING.md).
+All packages are released together at one version (0.2.0 and later), so `@unisoul-ai/cli@0.2.0` depends on exactly `0.2.0` of each `@unisoul-ai` package it uses. Maintainers: see [RELEASING.md](RELEASING.md).
 
 ## Contributing
 

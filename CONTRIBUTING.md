@@ -63,6 +63,7 @@ Small fixes that don't change the spec's behaviour (typos, clarifications, tests
 
 1. Fork the repo and create a branch from `main`.
 2. Keep the change focused, and add or update tests for it.
+   If it changes what a package does, add a line under `## Unreleased` in that package's `CHANGELOG.md`.
 3. Before opening the PR, check that these pass:
    - `pnpm build`
    - `pnpm typecheck`
