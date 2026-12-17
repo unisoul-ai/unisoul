@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import {
   defaultMemoryDbPath,
+  isDefaultMemoryDbPath,
   isUnderUnisoulHome,
   MEMORY_LINK_TYPES,
   MEMORY_RECORD_TYPES,
@@ -438,7 +439,8 @@ export async function cmdMemory(
       path,
       defaultActor: CLI_MEMORY_ACTOR,
       // Owner-only inside the library root; a --db path elsewhere is left alone.
-      privateFiles: isUnderUnisoulHome(path, memoryHomeEnv(values, io)),
+      privateFiles:
+        isUnderUnisoulHome(path, memoryHomeEnv(values, io)) || isDefaultMemoryDbPath(path),
     }),
 ): Promise<number> {
   const [action, ...rest] = positionals;

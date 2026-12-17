@@ -17,6 +17,7 @@ import {
   MEMORY_DB_FILE,
   MEMORY_LIMITS,
   SqliteMemoryStore,
+  isDefaultMemoryDbPath,
   isUnderUnisoulHome,
   type MemoryActor,
   type MemoryStore,
@@ -126,7 +127,9 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
         memory = new SqliteMemoryStore({
           path: memoryPath,
           // Owner-only inside the library root; a chosen path elsewhere is left alone.
-          privateFiles: isUnderUnisoulHome(memoryPath, { UNISOUL_HOME: config.home }),
+          privateFiles:
+            isUnderUnisoulHome(memoryPath, { UNISOUL_HOME: config.home }) ||
+            isDefaultMemoryDbPath(memoryPath),
           ...(config.memoryWebBaseUrl ? { webBaseUrl: config.memoryWebBaseUrl } : {}),
         });
         openedMemory = true;

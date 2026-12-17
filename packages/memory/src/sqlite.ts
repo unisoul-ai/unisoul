@@ -6,7 +6,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type * as NodeSqlite from 'node:sqlite';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
@@ -631,7 +631,8 @@ export function isUnderUnisoulHome(
         : raw;
   const home = resolve(expanded || join(userHome, '.unisoul'));
   const rel = relative(home, resolve(path));
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  // `..name` is a file inside the home; only `..` itself or `../...` is outside.
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 function restrictToOwner(target: string, mode: number): void {

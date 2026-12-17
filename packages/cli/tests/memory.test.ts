@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SqliteMemoryStore } from '@unisoul-ai/memory';
 import { HELP, memoryDbPath, runCli } from '../src/index.js';
 
@@ -54,6 +54,18 @@ describe('unisoul memory', () => {
       expect((await run(['memory', 'add', 'note', 'Shared', '--db', db])).code).toBe(0);
       expect(mode(custom)).toBe(0o755);
       expect(mode(db)).toBe(0o644);
+
+      // The default ~/.unisoul/memory.db stays owner-only even when $UNISOUL_HOME points elsewhere.
+      const fakeHome = join(cwd, 'user-home');
+      vi.stubEnv('HOME', fakeHome);
+      try {
+        const defaultDb = join(fakeHome, '.unisoul', 'memory.db');
+        expect((await run(['memory', 'add', 'note', 'Default', '--db', defaultDb])).code).toBe(0);
+        expect(mode(join(fakeHome, '.unisoul'))).toBe(0o700);
+        expect(mode(defaultDb)).toBe(0o600);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     },
   );
 

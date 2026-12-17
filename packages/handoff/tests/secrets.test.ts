@@ -6,6 +6,7 @@ import {
   SqliteHandoffStore,
   defaultHandoffDbPath,
   defaultSecretsDir,
+  isUnderUnisoulHome,
   openLocalHandoff,
   redactSecrets,
 } from '../src/index.js';
@@ -21,6 +22,14 @@ describe('paths', () => {
       '/home/a/u/handoff-secrets',
     );
     expect(defaultHandoffDbPath({ UNISOUL_HANDOFF_DB: '/tmp/x.db' })).toBe('/tmp/x.db');
+  });
+
+  it('treats a file named ..something as inside the home, and .. as outside', () => {
+    const env = { UNISOUL_HOME: '/srv/u' };
+    expect(isUnderUnisoulHome('/srv/u/..handoff.db', env)).toBe(true);
+    expect(isUnderUnisoulHome('/srv/u/handoff.db', env)).toBe(true);
+    expect(isUnderUnisoulHome('/srv/u/../handoff.db', env)).toBe(false);
+    expect(isUnderUnisoulHome('/srv/u', env)).toBe(false);
   });
 });
 

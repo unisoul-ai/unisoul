@@ -161,6 +161,8 @@ describe('isUnderUnisoulHome', () => {
     expect(isUnderUnisoulHome('/srv/u/../other/memory.db', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(
       false,
     );
+    expect(isUnderUnisoulHome('/srv/u/..memory.db', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(true);
+    expect(isUnderUnisoulHome('/srv/u/../memory.db', { UNISOUL_HOME: '/srv/u' }, opts)).toBe(false);
     expect(isUnderUnisoulHome(':memory:', {}, opts)).toBe(false);
   });
 });

@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { InMemoryMemoryStore, SqliteMemoryStore } from '@unisoul-ai/memory';
@@ -40,6 +42,31 @@ describe('memory tools', () => {
     expect(existsSync(db)).toBe(true);
     await session.close();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps memory.db owner-only in the library root and leaves a path elsewhere alone',
+    async () => {
+      const mode = (path: string) => statSync(path).mode & 0o777;
+      const home = join(await mkdtemp(join(tmpdir(), 'unisoul-mcp-perm-')), 'home');
+      const inside = await startSession({ home });
+      await inside.call(T.memory, { action: 'search' });
+      expect(mode(home)).toBe(0o700);
+      expect(mode(join(home, 'memory.db'))).toBe(0o600);
+      await inside.close();
+
+      const custom = join(await mkdtemp(join(tmpdir(), 'unisoul-mcp-custom-')), 'custom');
+      mkdirSync(custom, { mode: 0o755 });
+      chmodSync(custom, 0o755);
+      const db = join(custom, 'memory.db');
+      writeFileSync(db, '');
+      chmodSync(db, 0o644);
+      const outside = await startSession({ env: { UNISOUL_MEMORY_DB: db } });
+      await outside.call(T.memory, { action: 'search' });
+      expect(mode(custom)).toBe(0o755);
+      expect(mode(db)).toBe(0o644);
+      await outside.close();
+    },
+  );
 
   it('records the host from initialize and keeps memory across sessions', async () => {
     const first = await startSession();

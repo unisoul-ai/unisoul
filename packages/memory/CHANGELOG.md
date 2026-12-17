@@ -18,7 +18,7 @@ Project-management parity with the hosted Unisoul service. Every change is addit
 
 ### Security
 
-- `memory.db` and its WAL files are owner-only (0700 folder, 0600 files) anywhere inside `$UNISOUL_HOME`, not only at `~/.unisoul/memory.db`. New `privateFiles` option on `SqliteMemoryStore` and `isUnderUnisoulHome` helper, matching `@unisoul-ai/handoff`.
+- `memory.db` and its WAL files are owner-only (0700 folder, 0600 files) anywhere inside `$UNISOUL_HOME`, not only at `~/.unisoul/memory.db`. New `privateFiles` option on `SqliteMemoryStore` and `isUnderUnisoulHome` helper, matching `@unisoul-ai/handoff`. The default `~/.unisoul/memory.db` stays owner-only even when `$UNISOUL_HOME` points elsewhere.
 
 ## 0.2.0-beta.0
 

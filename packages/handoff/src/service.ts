@@ -87,11 +87,11 @@ function invalid(message: string, field?: string): HandoffError {
 }
 
 /** A caller-supplied signing secret: one line, no spaces, at least the minimum length. */
-function signingSecret(value: string | undefined): string {
+function signingSecret(value: string | undefined, hint = ''): string {
   const secret = value?.trim() ?? '';
   if (secret.length < WEBHOOK_SECRET_MIN_LENGTH || /\s/.test(secret)) {
     throw invalid(
-      `A signing secret must be at least ${WEBHOOK_SECRET_MIN_LENGTH} characters with no spaces. Leave it out to get a generated one.`,
+      `A signing secret must be at least ${WEBHOOK_SECRET_MIN_LENGTH} characters with no spaces.${hint}`,
       'secret',
     );
   }
@@ -174,7 +174,9 @@ export class HandoffService {
     } else {
       // A blank secret counts as none given, as before.
       generated = !input.secret?.trim();
-      secret = generated ? generateSecret() : signingSecret(input.secret);
+      secret = generated
+        ? generateSecret()
+        : signingSecret(input.secret, ' Leave it out to get a generated one.');
       credential = secret;
     }
     const target = await this.store.createTarget({

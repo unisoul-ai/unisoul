@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join, relative, resolve, isAbsolute } from 'node:path';
+import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 
 /** The database file name inside the Unisoul home folder. */
 export const HANDOFF_DB_FILE = 'handoff.db';
@@ -46,5 +46,6 @@ export function isUnderUnisoulHome(
   options: { homedir?: string } = {},
 ): boolean {
   const rel = relative(unisoulHome(env, options), resolve(path));
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  // `..name` is a file inside the home; only `..` itself or `../...` is outside.
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }

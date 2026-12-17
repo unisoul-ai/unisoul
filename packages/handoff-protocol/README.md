@@ -34,7 +34,7 @@ if (result.event === 'dispatch_task.finished') {
 1. The headers are present and well formed.
 2. The timestamp is within `toleranceSeconds` (default 300) of now, in either direction.
 3. The signature matches, compared in constant time.
-4. The same signed request was not accepted before (replay guard). The guard keys on the timestamp and signature, so changing an unsigned header does not make a captured request look new.
+4. The same signed request was not accepted before (replay guard). The guard keys on the timestamp and signature, so changing an unsigned header does not make a captured request look new. A custom `ReplayGuard` receives keys of the form `<timestamp>:<digest>`.
 
 It returns `{ ok: true, event, deliveryId, timestamp, payload }` or `{ ok: false, reason }`, where `reason` is one of `missing_header`, `malformed_signature`, `timestamp_out_of_range`, `signature_mismatch`, `replayed` or `invalid_body`.
 
