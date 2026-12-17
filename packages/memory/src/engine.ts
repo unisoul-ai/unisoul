@@ -497,12 +497,25 @@ export class MemoryEngine {
   // ------------------------------------------------------------ refs and views
 
   /**
-   * A record id from a uuid, `KEY-n`, `#n` or `n`. Numbers are unique per
-   * workspace, so a ref with an old project key still finds the record.
+   * A record id from a uuid, `KEY-n`, `#n`, `n` or a project key. Numbers are
+   * unique per workspace, so a ref with an old project key still finds the record.
    */
   recordId(workspaceId: string, value: unknown, field: string): string {
     const ref = parseMemoryRecordRef(value, field);
     if ('id' in ref) return ref.id;
+    if ('projectKey' in ref) {
+      const project = this.backend
+        .listRecords(workspaceId, { type: 'project', includeArchived: true })
+        .find((record) => record.key === ref.projectKey);
+      if (!project) {
+        throw new MemoryError(
+          'not_found',
+          `No project with the key ${ref.projectKey} in this workspace.`,
+          { field, key: ref.projectKey },
+        );
+      }
+      return project.id;
+    }
     const found = this.backend.getRecordByNumber(workspaceId, ref.number);
     if (!found) {
       throw new MemoryError(
@@ -2470,6 +2483,13 @@ export class MemoryEngine {
             { sprintId: source.id },
           );
         }
+        if (source.status === 'active') {
+          throw new MemoryError(
+            'sprint_rule_violation',
+            `The sprint "${source.name}" is active. Complete it before merging it.`,
+            { sprintId: source.id },
+          );
+        }
       }
       const movedTaskIds: string[] = [];
       const after: MemorySprint[] = [];
@@ -2584,12 +2604,12 @@ export class MemoryEngine {
         const ref = operation.clientRef;
         if (
           typeof ref !== 'string' ||
-          !/^[A-Za-z0-9_.-]+$/.test(ref) ||
+          !/^[A-Za-z0-9_.:-]+$/.test(ref) ||
           ref.length > MEMORY_LIMITS.clientRefMax
         ) {
           throw new MemoryError(
             'validation_failed',
-            `operations[${index}].client_ref must be letters, digits, _ . or - (at most ${MEMORY_LIMITS.clientRefMax}).`,
+            `operations[${index}].client_ref must be letters, digits, _ . : or - (at most ${MEMORY_LIMITS.clientRefMax}).`,
             { field: 'client_ref', index },
           );
         }

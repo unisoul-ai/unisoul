@@ -51,11 +51,17 @@ export function normalizeMemoryId(value: unknown, field: string): string {
   return value.toLowerCase();
 }
 
-/** A record reference: a uuid, or a number from `KEY-12`, `#12` or `12`. */
-export type MemoryRecordRef = { id: string } | { number: number; key: string | null };
+/**
+ * A record reference: a uuid, a number from `KEY-12`, `#12` or `12`, or a
+ * project key written in capitals (`DEV`).
+ */
+export type MemoryRecordRef =
+  { id: string } | { number: number; key: string | null } | { projectKey: string };
 
 const REF_PATTERN = /^([A-Za-z][A-Za-z0-9]{1,5})-(\d{1,9})$/;
 const NUMBER_PATTERN = /^#?(\d{1,9})$/;
+/** A project key alone must be in capitals, so a stray word is not read as a key. */
+const PROJECT_KEY_REF_PATTERN = /^[A-Z][A-Z0-9]{1,5}$/;
 
 /** True when `value` reads as a readable ref (KEY-12 or #12), not a uuid or a bare number. */
 export function looksLikeMemoryRef(value: string): boolean {
@@ -64,8 +70,8 @@ export function looksLikeMemoryRef(value: string): boolean {
 }
 
 /**
- * Parse an id argument that may be a uuid, `KEY-n`, `#n` or `n` (a string or a
- * whole number). The key in `KEY-n` is informational: numbers are unique per
+ * Parse an id argument that may be a uuid, `KEY-n`, `#n`, `n` (a string or a
+ * whole number) or a project key in capitals. The key in `KEY-n` is informational: numbers are unique per
  * workspace, so a task moved to another project still resolves by number.
  */
 export function parseMemoryRecordRef(value: unknown, field: string): MemoryRecordRef {
@@ -78,8 +84,12 @@ export function parseMemoryRecordRef(value: unknown, field: string): MemoryRecor
     if (ref && Number(ref[2]) >= 1) return { number: Number(ref[2]), key: ref[1]!.toUpperCase() };
     const plain = NUMBER_PATTERN.exec(text);
     if (plain && Number(plain[1]) >= 1) return { number: Number(plain[1]), key: null };
+    if (PROJECT_KEY_REF_PATTERN.test(text)) return { projectKey: text };
   }
-  return fail(field, `${field} must be a record id (uuid) or a ref like DEV-12, #12 or 12.`);
+  return fail(
+    field,
+    `${field} must be a record id (uuid), a ref like DEV-12, #12 or 12, or a project key.`,
+  );
 }
 
 /** A project key: upper-cased, then 1 upper-case letter and 1 to 5 letters or digits. */
@@ -99,28 +109,27 @@ export function normalizeProjectKey(value: unknown, field = 'key'): string {
 
 /**
  * A key from a project title: the initials of its words when there are two or
- * more (Website relaunch -> WR), else the first three letters (Development ->
- * DEV). Always matches MEMORY_PROJECT_KEY_PATTERN.
+ * more (Website relaunch -> WR, up to 6), else the first three characters of
+ * the one word (Development -> DEV). Leading digits are dropped; anything
+ * shorter than 2 characters falls back to PRJ. The same rule as the hosted
+ * service, so a project gets the same key in both.
  */
 export function deriveProjectKey(title: string): string {
   const words = title
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, ' ')
+    .trim()
     .toUpperCase()
-    .split(/[^A-Z0-9]+/)
-    // Words that start with a digit (years, versions) make poor initials.
-    .filter((word) => /^[A-Z]/.test(word));
-  let key = '';
-  if (words.length >= 2) {
-    key = words.map((word) => word[0]).join('');
-  }
-  if (key.length < 2) {
-    key = (words[0] ?? '').slice(0, 3);
-  }
+    .split(' ')
+    .filter(Boolean);
+  if (words.length === 0) return 'PRJ';
+  let key =
+    words.length === 1
+      ? words[0]!.slice(0, 3)
+      : words
+          .map((word) => word[0])
+          .join('')
+          .slice(0, 6);
   key = key.replace(/^[0-9]+/, '');
-  if (key.length === 0) key = 'P';
-  if (key.length < 2) key = `${key}X`.slice(0, 2);
-  key = key.slice(0, 6);
   return MEMORY_PROJECT_KEY_PATTERN.test(key) ? key : 'PRJ';
 }
 

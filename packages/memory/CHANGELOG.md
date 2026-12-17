@@ -13,6 +13,7 @@ Project-management parity with the hosted Unisoul service. Every change is addit
 - **Assignees.** Tasks take `assignee` as an Agent (`{agent_connection_id, name}`), a member (`{user_id}`, when the host passes `members`), text or null. Responses carry `assignee: {kind, id?, name}`; `fields.assignee` still holds the name. Search takes `assigneeId` and `assignedToMe`; new read `assignees`.
 - **No default priority.** New tasks without a priority have none (`priority: null` in responses), `fields.priority: null` clears it, `priority=none` finds them, and `sort: 'priority'` puts them after low. Existing data is unchanged.
 - **Notion markup.** `normalizeNotionMarkup(md)` and `body_format: 'notion'` on create, update and batch.
+- **Hosted parity follow-up.** `sprint_merge` refuses active source sprints (complete them first). The `batch` tool result names the client_ref map `refs`. Project keys use the hosted rule (initials, or the first three characters of one word; PRJ when shorter than 2). A project also resolves by its key (`DEV`) in any id argument. `client_ref` may contain `:`.
 - **SQLite schema 2.** Existing databases upgrade in place on open: numbers by creation time, project keys from title initials, and free-text assignees linked to an Agent when exactly one Agent that wrote to the memory has that name.
 
 ## 0.2.0-beta.0

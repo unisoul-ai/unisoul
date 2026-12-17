@@ -262,7 +262,7 @@ describe.each(STORES)('memory tools PM parity ($name)', ({ make }) => {
     });
     expect(result).toMatchObject({ action: 'batch', atomic: true, ok: true });
     expect(result.results).toHaveLength(6);
-    expect(result.client_refs.hero).toMatchObject({ ref: 'WEB-2' });
+    expect(result.refs.hero).toMatchObject({ ref: 'WEB-2' });
     expect(result.results[2].result.record.body).toBe('**Bold** plan');
     expect(result.results[5].result.moved).toHaveLength(2);
 

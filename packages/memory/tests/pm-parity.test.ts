@@ -34,10 +34,13 @@ describe('memory refs and keys (pure)', () => {
     expect(deriveProjectKey('Development')).toBe('DEV');
     expect(deriveProjectKey('Website relaunch')).toBe('WR');
     expect(deriveProjectKey('Unisoul memory PM parity')).toBe('UMPP');
-    expect(deriveProjectKey('A')).toBe('AX');
-    expect(deriveProjectKey('2027 plan')).toBe('PLA');
-    expect(deriveProjectKey('Phase 2 launch')).toBe('PL');
-    expect(deriveProjectKey('—')).toBe('PX');
+    // Same rule as the hosted service (projectKeyBase / memory_project_key_base).
+    expect(deriveProjectKey('A')).toBe('PRJ');
+    expect(deriveProjectKey('2027 plan')).toBe('PRJ');
+    expect(deriveProjectKey('Phase 2 launch')).toBe('P2L');
+    expect(deriveProjectKey('—')).toBe('PRJ');
+    expect(deriveProjectKey('Q1 roadmap')).toBe('QR');
+    expect(deriveProjectKey('One two three four five six seven')).toBe('OTTFFS');
     const taken = new Set(['DEV', 'DEV2']);
     expect(dedupeProjectKey('DEV', (key) => taken.has(key))).toBe('DEV3');
     expect(dedupeProjectKey('ABCDEF', (key) => key === 'ABCDEF')).toBe('ABCDE2');
@@ -110,6 +113,10 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
     const moved = (await store.getRecord('DEV-3', a)).record;
     expect(moved.ref).toBe('OPS-3');
     await expectMemoryError(store.getRecord('#99', a), 'not_found');
+    // A project resolves by its key in capitals; a lower-case word is not a key.
+    expect((await store.getRecord('DEV', a)).record.id).toBe(project.id);
+    await expectMemoryError(store.getRecord('NOPE', a), 'not_found');
+    await expectMemoryError(store.getRecord('dev', a), 'validation_failed');
 
     // Search: an exact ref comes first.
     await mk(a, 'task', 'Mentions OPS-3 in the title', { parentProjectId: other.id });
@@ -311,7 +318,7 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
     expect((await store.getBoard({ sprint: 'next' }, a)).sprint.id).toBe(ws2.id);
   });
 
-  it('G3: sprint_merge folds planned, active and completed sources', async () => {
+  it('G3: sprint_merge folds planned and completed sources and refuses active ones', async () => {
     const { store, make: mk } = harness(make());
     const p1 = await mk(a, 'project', 'Alpha');
     const p2 = await mk(a, 'project', 'Beta');
@@ -339,15 +346,24 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
       'sprint_rule_violation',
     );
 
+    // An active source is refused, and nothing moves.
+    await expectMemoryError(
+      store.mergeSprints({ sourceSprintIds: [s1.id, s2.id, s3.id], targetSprintId: target.id }, a),
+      'sprint_rule_violation',
+    );
+    expect((await store.getRecord(t1.id, a)).record.sprintId).toBe(s1.id);
+    await store.completeSprint({ sprintId: s2.id, unfinishedTo: 'backlog', reason: 'Fold' }, a);
+    await store.assignSprint({ taskIds: [t2.id], sprintId: target.id }, a);
+
     const merged = await store.mergeSprints(
       { sourceSprintIds: [s1.id, s2.id, s3.id], targetSprintId: target.id },
       a,
     );
-    expect(merged.movedTaskIds.sort()).toEqual([t1.id, t2.id].sort());
+    expect(merged.movedTaskIds).toEqual([t1.id]);
     const byId = new Map(merged.sources.map((s) => [s.id, s]));
     expect(byId.get(s1.id)).toMatchObject({ mergedIntoSprintId: target.id });
     expect(byId.get(s1.id)!.archivedAt).not.toBeNull();
-    expect(byId.get(s2.id)!.archivedAt).not.toBeNull();
+    expect(byId.get(s2.id)).toMatchObject({ mergedIntoSprintId: target.id, archivedAt: null });
     // Completed: marked merged, tasks stay.
     expect(byId.get(s3.id)).toMatchObject({ mergedIntoSprintId: target.id, archivedAt: null });
     expect((await store.getRecord(t3.id, a)).record.sprintId).toBe(s3.id);

@@ -176,7 +176,8 @@ export const MEMORY_REASON_REQUIRED_ACTIONS: readonly string[] = Object.entries(
 
 const ID_SCHEMA = {
   type: ['string', 'integer'],
-  description: 'Record id: a uuid, or a ref like DEV-12, #12 or 12.',
+  description:
+    'Record id: a uuid, or a ref like DEV-12, #12 or 12. A project also resolves by its key (DEV).',
 };
 const REASON_SCHEMA = {
   type: 'string',
@@ -202,7 +203,7 @@ function readDescription(names: MemoryToolNames): string {
     'action=get: a record with its links and current revision.',
     'action=history: revisions newest first, with which Agent made each change and when.',
     "Sprints group a project's tasks (planned, active, completed); tasks with no sprint are the backlog. Phases and sprints are sprints, not tags.",
-    'Records have a workspace number and a readable ref: <project key>-<number> inside a project (DEV-12), else #<number>. Any id argument takes a uuid, KEY-n, #n or n; a search query that is exactly a ref returns that record first.',
+    'Records have a workspace number and a readable ref: <project key>-<number> inside a project (DEV-12), else #<number>. Any id argument takes a uuid, KEY-n, #n or n, and a project also resolves by its key; a search query that is exactly a ref returns that record first.',
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
     `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to. Write with ${names.write}.`,
@@ -229,10 +230,10 @@ function writeDescription(names: MemoryToolNames): string {
     'Sprints (phases are sprints, not tags): sprint_create (planned) -> sprint_start (one active per project) -> sprint_complete. sprint_assign moves up to 50 tasks into a sprint of their project or to the backlog (backlog: true). Task create takes sprint_id with parent_project_id; task update takes sprint_id or backlog: true.',
     'sprint_complete: without unfinished_to while tasks are unfinished, or with dry_run, it only returns a preview; unfinished_to=backlog|next_sprint (next_sprint_id, else the next planned sprint, else next_sprint_name creates one); start_next starts that sprint. Task statuses never change. Completed sprints are read-only; only planned sprints can be archived.',
     'Projects get a key (DEV) for task refs (DEV-12): create and update take key (2 to 6 letters or digits, starting with a letter), derived from the title when omitted.',
-    'Workspace sprints: sprint_create without project_id; a task can join a sprint of its own project or any workspace sprint. sprint_merge folds source_sprint_ids into target_sprint_id: planned and active sources move their tasks and are archived, completed sources are marked merged.',
+    'Workspace sprints: sprint_create without project_id; a task can join a sprint of its own project or any workspace sprint. sprint_merge folds source_sprint_ids into target_sprint_id: planned sources move their tasks and are archived, completed sources are marked merged, and active sources are refused (complete them first).',
     'Task create and update take assignee: {user_id} (a member), {agent_connection_id, name} (an Agent), text, or null to clear; fields.assignee mirrors the name. A task with no priority has none (fields.priority null clears it).',
     'create and update take body_format=notion to turn Notion markup (<b>, <toggle>, <callout>, <mention-page>) into Markdown before saving.',
-    `batch runs up to ${MEMORY_LIMITS.batchMax} operations (each {action, client_ref?, ...its args}); atomic (default true) saves all or none and names the failing index; later operations use "@<client_ref>" in any id argument.`,
+    `batch runs up to ${MEMORY_LIMITS.batchMax} operations (each {action, client_ref?, ...its args}); atomic (default true) saves all or none and names the failing index; later operations use "@<client_ref>" in any id argument; the result maps each client_ref to its id and ref in refs.`,
     memoryWriteRequiredArgsText(),
     'Never store secrets or credentials; writes that contain one are refused.',
   ].join(' ');
@@ -1115,7 +1116,7 @@ async function runBatch(
           }
         : { index: item.index, ok: false, error: memoryErrorBody(item.error, names) },
     ),
-    client_refs: result.clientRefs,
+    refs: result.clientRefs,
   };
 }
 

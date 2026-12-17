@@ -183,7 +183,7 @@ describe('memory tools', () => {
       ],
     });
     expect(batch.isError).toBe(false);
-    expect(batch.data.client_refs.p).toMatchObject({ ref: '#1' });
+    expect(batch.data.refs.p).toMatchObject({ ref: '#1' });
     const board = await session.call(T.memory, { action: 'board', sprint: 'current' });
     expect(board.data.sprint).toMatchObject({ name: 'MVP', label: 'Current', scope: 'workspace' });
     const mine = await session.call(T.memory, { action: 'search', assigned_to_me: true });
