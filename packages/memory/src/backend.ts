@@ -63,11 +63,12 @@ export interface MemoryBackend {
    * Run `fn` atomically against `tx`, which the engine uses for every read and
    * write of the change. A throw (or rejection) rolls back every write it made.
    *
-   * Writes to one workspace must be serialized: while one transaction for a
-   * workspace runs, another for the same workspace waits (a single connection,
-   * a write lock, or a per-workspace advisory lock). The engine checks rules
-   * (expected revision, key taken, one active sprint, no depends_on cycle,
-   * record numbers) by reading then writing, which is only safe because of it.
+   * On a `concurrent` backend, writes to one workspace must be serialized:
+   * while one transaction for a workspace runs, another for the same workspace
+   * waits (a write lock or a per-workspace advisory lock). The engine checks
+   * rules (expected revision, key taken, one active sprint, no depends_on
+   * cycle, record numbers) by reading then writing, which is only safe because
+   * of it. On a `serial` backend the engine never overlaps transactions.
    */
   transaction<T>(workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>): Promise<T>;
 
@@ -82,6 +83,7 @@ export interface MemoryBackend {
   insertRecord(record: MemoryRecord): Awaitable<void>;
   /** Replace the stored record with the same id. */
   updateRecord(record: MemoryRecord): Awaitable<void>;
+  /** In any order: the engine sorts. */
   listRecords(workspaceId: string, query?: RecordQuery): Awaitable<MemoryRecord[]>;
   /**
    * Full-text search over title and body. Returns record id to relevance
@@ -99,12 +101,13 @@ export interface MemoryBackend {
 
   insertLink(link: MemoryLink): Awaitable<void>;
   updateLink(link: MemoryLink): Awaitable<void>;
+  /** Oldest first: creation time, then id. */
   listLinks(workspaceId: string, query?: LinkQuery): Awaitable<MemoryLink[]>;
 
   getSprint(workspaceId: string, id: string): Awaitable<MemorySprint | null>;
   insertSprint(sprint: MemorySprint): Awaitable<void>;
   updateSprint(sprint: MemorySprint): Awaitable<void>;
-  /** Sprints by position, then creation time, then id. */
+  /** Sprints by position, then creation time, then id. Archived ones only with includeArchived. */
   listSprints(workspaceId: string, query?: SprintQuery): Awaitable<MemorySprint[]>;
 
   /** Release resources. Optional. */
