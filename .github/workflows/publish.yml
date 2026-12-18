@@ -6,6 +6,8 @@ on:
     tags:
       - 'v*'
 
+# id-token: write lets npm trusted publishing exchange this run's GitHub OIDC
+# token for a short-lived publish credential. No npm token is used.
 permissions:
   contents: read
   id-token: write
@@ -17,16 +19,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+      # No registry-url here: it would write an .npmrc with a placeholder token,
+      # and trusted publishing needs no token. npm's default registry is npmjs.org.
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+      - name: Check the tag matches every package version
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::Run Publish on a v* tag, not the branch $GITHUB_REF_NAME."
+            exit 1
+          fi
+          expected="${GITHUB_REF_NAME#v}"
+          status=0
+          for manifest in packages/*/package.json; do
+            version=$(node -p "require('./$manifest').version")
+            if [ "$version" != "$expected" ]; then
+              echo "::error file=$manifest::version $version does not match tag $GITHUB_REF_NAME"
+              status=1
+            fi
+          done
+          exit $status
+      # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
+      # pnpm publish packs each package (turning workspace:* into exact versions)
+      # and hands the tarball to this npm, which does the OIDC exchange.
+      - name: Use npm 11
+        run: npm install -g npm@^11.5.1 && npm --version
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
       - name: Publish
         run: pnpm -r publish --access public --no-git-checks
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: 'true'

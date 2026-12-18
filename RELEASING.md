@@ -31,7 +31,7 @@ All `@unisoul-ai` packages share one version and are published together. Interna
 
 ## Publish
 
-Publish from GitHub Actions. The Publish workflow (`.github/workflows/publish.yml`) runs on a `v*` tag. It builds, tests and runs `pnpm -r publish --access public`, which publishes every package whose version is not on npm yet, in dependency order, with provenance.
+Publish from GitHub Actions. The Publish workflow (`.github/workflows/publish.yml`) runs on a `v*` tag. It checks that the tag matches every package version, builds, tests and runs `pnpm -r publish --access public`, which publishes every package whose version is not on npm yet, in dependency order, with provenance.
 
 ```sh
 git checkout main && git pull
@@ -39,11 +39,20 @@ git tag v<version>
 git push origin v<version>
 ```
 
-If npm asks a maintainer to approve the publish with two-factor authentication, approve it on npmjs.com.
+The workflow can also be started by hand from the Actions tab. Pick the `v<version>` tag as the ref: on a branch the tag check stops the run.
 
-The workflow can also be started by hand. Pick the `v<version>` tag as the ref, not a branch: a manual run publishes whatever that ref contains.
+### Trusted publishing
 
-**A package name that is new on npm** (for 0.2.0: `memory`, `handoff` and `handoff-protocol`) is created by its first publish. Before tagging, check that the `NPM_TOKEN` secret is still valid and can publish new packages in the `@unisoul-ai` scope, not only the existing ones. Otherwise the run stops at the first new name.
+The workflow publishes with [npm trusted publishing](https://docs.npmjs.com/trusted-publishers): npm swaps the run's GitHub OIDC token for a short-lived credential, so no npm token is stored in the repository. This needs:
+
+- each `@unisoul-ai` package on npmjs.com to list a trusted publisher of type GitHub Actions with organization `unisoul-ai`, repository `unisoul` and workflow `publish.yml`, and no environment;
+- `id-token: write` in the workflow, and npm 11.5.1 or newer (the workflow installs npm 11, because Node 22 ships npm 10). `pnpm publish` packs each package and hands the tarball to that npm.
+
+If the publish step fails with a 401, 403 or 404 from npm, check the trusted publisher settings of the package named in the log. Renaming `publish.yml` breaks trusted publishing until the settings on npm are updated to match.
+
+Once a release has gone out this way, the old `NPM_TOKEN` repository secret is no longer used: delete it in the repository settings and revoke the token on npmjs.com. Optionally, set each package's publishing access to require two-factor authentication and disallow tokens, so only this workflow can publish.
+
+**A package name that is new on npm** can't use trusted publishing for its first version, because the setting lives on the package. A maintainer publishes the first version from their machine (below), adds the trusted publisher on npmjs.com, and later releases go through the workflow.
 
 **Publishing from a maintainer's machine** is a fallback only: the packages get no provenance statement. npm asks for a one-time password.
 
