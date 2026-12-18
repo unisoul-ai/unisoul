@@ -24,6 +24,30 @@ describe('MemoryEngine used directly', () => {
     });
   }
 
+  it('pages a text search with more matches than one id list holds', async () => {
+    const engine = new MemoryEngine(new SqliteBackend(':memory:'));
+    for (let batch = 0; batch < 7; batch += 1) {
+      await engine.commitBatch(WS_A, actor, {
+        operations: Array.from({ length: 100 }, (_, index) => ({
+          action: 'create' as const,
+          change: {
+            kind: 'create' as const,
+            type: 'note' as const,
+            title: `Common note ${batch * 100 + index}`,
+          },
+        })),
+      });
+    }
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await engine.search(WS_A, { query: 'common', limit: 100, cursor });
+      for (const item of page.items) seen.add(item.record.id);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen.size).toBe(700);
+  });
+
   it('settles once every started operation has', async () => {
     const engine = new MemoryEngine(new InMemoryBackend());
     let done = false;

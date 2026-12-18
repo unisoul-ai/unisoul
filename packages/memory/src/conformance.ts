@@ -689,7 +689,7 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           title: 'Write docs',
           parentProjectId: app.id,
           fields: { priority: 'low' },
-          assignee: ' ana ',
+          assignee: 'Ana',
           status: 'done',
         }),
         await create({
@@ -713,6 +713,13 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           tags: ['red'],
         }),
       ];
+      const retired = await create({
+        type: 'task',
+        title: 'Retired task',
+        fields: { priority: 'low' },
+        assignee: 'Zed',
+      });
+      const oldProject = await create({ type: 'project', title: 'Archived project' });
       await create({ type: 'note', title: 'Search notes', tags: ['red'] });
       await create({ type: 'decision', title: 'Use Postgres', status: 'accepted' });
       await create({ type: 'note', title: 'Ops runbook', parentProjectId: ops.id });
@@ -728,6 +735,11 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       await own.commitChange(ws, actor, {
         change: { kind: 'archive', id: tasks[6]!.id, reason: 'Gone' },
       });
+      for (const record of [retired, oldProject]) {
+        await own.commitChange(ws, actor, {
+          change: { kind: 'archive', id: record.id, reason: 'Retired' },
+        });
+      }
       // A removed contains link no longer puts a task in its old project.
       await own.commitChange(ws, actor, {
         change: {
@@ -773,6 +785,8 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         [{ sprint: 'active' }, null],
         [{ sprint: 'future' }, null],
         [{ sprintId: sprint.id }, null],
+        [{ sprint: 'next' }, null],
+        [{ sprint: later.slug }, null],
         [{ projectId: app.id, sprint: 'backlog', type: 'task' }, null],
         [{ includeArchived: true }, null],
       ];
@@ -805,9 +819,7 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           `summary includeArchived=${includeArchived}`,
         );
       }
-      const names = (options: Awaited<ReturnType<MemoryEngine['listAssignees']>>) =>
-        options.map((option) => ({ ...option, name: option.name.trim().toLowerCase() }));
-      assert.deepEqual(names(await own.listAssignees(ws)), names(await fallback.listAssignees(ws)));
+      assert.deepEqual(await own.listAssignees(ws), await fallback.listAssignees(ws));
       await own.settled();
       await fallback.settled();
     });

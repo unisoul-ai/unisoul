@@ -307,6 +307,9 @@ function compareKeys(mode: CursorMode, left: SortKey, right: SortKey): number {
   return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
 }
 
+/** At most this many ids go to `listRecords({ ids })` in one call. */
+const LOCAL_ID_LIST_MAX = 500;
+
 /** A local workspace member a task can be assigned to. Hosts that have people pass them in. */
 export interface MemoryMember {
   userId: string;
@@ -1695,7 +1698,11 @@ export class MemoryEngine {
     const records = await this.db.listRecords(workspaceId, {
       ...(filter.type !== undefined ? { type: filter.type } : {}),
       includeArchived: filter.includeArchived === true,
-      ...(filter.ids !== undefined ? { ids: filter.ids } : {}),
+      // A long id list (a text search on a common word) would exceed the
+      // database's bind limit; load by type and filter the ids here instead.
+      ...(filter.ids !== undefined && filter.ids.length <= LOCAL_ID_LIST_MAX
+        ? { ids: filter.ids }
+        : {}),
       ...(filter.sprintIds?.length === 1 ? { sprintId: filter.sprintIds[0]! } : {}),
     });
     const children =

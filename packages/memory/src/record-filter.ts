@@ -12,7 +12,8 @@ import type { MemoryRecord, MemoryRecordType } from './types.js';
 
 /**
  * Every condition must hold. Conditions that name task fields (priority,
- * assignee, area, backlog) match tasks only.
+ * assignee, area, backlog) match tasks only. Text compares lowercase and trim
+ * the JavaScript way; a database's lower() can differ on non-ASCII letters.
  */
 export interface RecordFilter {
   type?: MemoryRecordType;
