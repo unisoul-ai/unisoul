@@ -16,6 +16,7 @@ import type {
   MemoryRevision,
   MemorySprint,
 } from './types.js';
+import type { RecordFind } from './record-filter.js';
 
 export interface RecordQuery {
   type?: MemoryRecordType;
@@ -40,6 +41,26 @@ export interface SprintQuery {
   /** A project's sprints; null for workspace sprints; undefined for every sprint. */
   projectId?: string | null;
   includeArchived?: boolean;
+}
+
+export interface MemoryRecordSummary {
+  counts: Array<{ type: MemoryRecordType; status: string; count: number }>;
+  /** Unsorted. */
+  projects: Array<{
+    id: string;
+    title: string;
+    status: string;
+    archived: boolean;
+    taskCount: number;
+  }>;
+}
+
+export interface MemoryAssigneeUsage {
+  kind: 'member' | 'agent' | 'text';
+  /** Member or Agent connection id; absent for text. */
+  id?: string;
+  name: string;
+  openTaskCount: number;
 }
 
 /** A value, or a promise of it. */
@@ -109,6 +130,33 @@ export interface MemoryBackend {
   updateSprint(sprint: MemorySprint): Awaitable<void>;
   /** Sprints by position, then creation time, then id. Archived ones only with includeArchived. */
   listSprints(workspaceId: string, query?: SprintQuery): Awaitable<MemorySprint[]>;
+
+  // Optional queries. A backend on a database implements them so reads that
+  // cover a workspace filter and count in the database; the engine falls back
+  // to the methods above when they are missing. The conformance suite checks
+  // that both give the same answers.
+
+  /**
+   * The records matching `find.filter`, in `find.sort` order, after
+   * `find.after`, at most `find.limit`. Exact: every condition applies.
+   */
+  findRecords?(workspaceId: string, find: RecordFind): Awaitable<MemoryRecord[]>;
+  /**
+   * Record counts by type and status, and each project with the number of
+   * tasks it contains (active `contains` links to tasks counted under the same
+   * archive rule). Archived records only with `includeArchived`.
+   */
+  summarizeRecords?(
+    workspaceId: string,
+    options: { includeArchived: boolean },
+  ): Awaitable<MemoryRecordSummary>;
+  /**
+   * Assignees in use on tasks that are not archived and have a text
+   * `fields.assignee`: one row per member id, per Agent id, and per lowercased
+   * name of the rest, with any one of the names in use and the number of those
+   * tasks whose status is not finished (`MEMORY_SPRINT_FINISHED_STATUSES`).
+   */
+  listAssigneeUsage?(workspaceId: string): Awaitable<MemoryAssigneeUsage[]>;
 
   /** Release resources. Optional. */
   close?(): Awaitable<void>;

@@ -19,14 +19,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Awaitable, MemoryBackend } from './backend.js';
-import { memorySnapshotSha256 } from './engine.js';
+import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { LocalMemoryStore } from './store.js';
+import type { NormalizedActor } from './validate.js';
 import type {
   MemoryActor,
   MemoryLink,
   MemoryRecord,
   MemoryRevision,
   MemorySnapshot,
+  MemorySearchOptions,
   MemorySprint,
 } from './types.js';
 
@@ -99,6 +101,25 @@ function normalizeSprint(sprint: MemorySprint | null): Record<string, unknown> |
   if (!sprint) return null;
   const { label: _label, url: _url, ...rest } = sprint;
   return { ...rest, mergedIntoSprintId: rest.mergedIntoSprintId ?? null };
+}
+
+const OPTIONAL_QUERIES = ['findRecords', 'summarizeRecords', 'listAssigneeUsage'] as const;
+
+/** The same backend without its optional queries, so the engine falls back to its own. */
+function withoutOptionalQueries(backend: MemoryBackend): MemoryBackend {
+  return new Proxy(backend, {
+    get(target, property) {
+      if ((OPTIONAL_QUERIES as readonly PropertyKey[]).includes(property)) return undefined;
+      if (property === 'transaction') {
+        return <T>(workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>) =>
+          target.transaction(workspaceId, (tx) => fn(withoutOptionalQueries(tx)));
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function'
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
+    },
+  });
 }
 
 interface Context {
@@ -607,6 +628,169 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       });
       await Promise.all([slow, fast]);
       assert.deepEqual(events, ['first start', 'first end', 'second start', 'second end']);
+    });
+
+    // ------------------------------------------------------ optional queries
+
+    test('answers the optional queries the way the engine does without them', async (c) => {
+      const implemented = OPTIONAL_QUERIES.filter(
+        (name) => typeof (c.backend as unknown as Record<string, unknown>)[name] === 'function',
+      );
+      if (implemented.length === 0) return;
+      // Three writes per minute, so some records share an updated time and the
+      // id breaks the tie.
+      let calls = 0;
+      const now = () => at(Math.floor(calls++ / 3));
+      const own = new MemoryEngine(c.backend, { now });
+      const fallback = new MemoryEngine(withoutOptionalQueries(c.backend), { now });
+      const actor: NormalizedActor = {
+        agentConnectionId: c.agentId,
+        name: 'Claude',
+        client: 'test',
+        userId: null,
+      };
+      const ws = c.workspaceId;
+      const create = async (change: Record<string, unknown>) =>
+        (
+          await own.commitChange(ws, actor, {
+            change: { kind: 'create', ...change } as never,
+          })
+        ).record;
+
+      const app = await create({ type: 'project', title: 'Search app' });
+      const ops = await create({ type: 'project', title: 'Operations' });
+      const agent = { agentConnectionId: c.agentId, name: 'Claude' };
+      const tasks = [
+        await create({
+          type: 'task',
+          title: 'Index records',
+          parentProjectId: app.id,
+          fields: { priority: 'high', order: 2, area: 'Backend' },
+          tags: ['red'],
+          assignee: agent,
+        }),
+        await create({
+          type: 'task',
+          title: 'Page results',
+          parentProjectId: app.id,
+          fields: { priority: 'urgent', order: 1 },
+          assignee: 'Ana',
+        }),
+        await create({
+          type: 'task',
+          title: 'Sort results',
+          parentProjectId: app.id,
+          fields: { order: 2, area: 'backend' },
+          tags: ['red', 'blue'],
+          status: 'in_progress',
+        }),
+        await create({
+          type: 'task',
+          title: 'Write docs',
+          parentProjectId: app.id,
+          fields: { priority: 'low' },
+          assignee: ' ana ',
+          status: 'done',
+        }),
+        await create({
+          type: 'task',
+          title: 'Rotate keys',
+          parentProjectId: ops.id,
+          fields: { priority: 'high' },
+          assignee: agent,
+        }),
+        await create({
+          type: 'task',
+          title: 'Loose task',
+          fields: { area: 'Frontend', order: 0.5 },
+          assignee: 'Bo',
+        }),
+        await create({
+          type: 'task',
+          title: 'Old task',
+          parentProjectId: ops.id,
+          fields: { priority: 'medium' },
+          tags: ['red'],
+        }),
+      ];
+      await create({ type: 'note', title: 'Search notes', tags: ['red'] });
+      await create({ type: 'decision', title: 'Use Postgres', status: 'accepted' });
+      await create({ type: 'note', title: 'Ops runbook', parentProjectId: ops.id });
+      const sprint = await own.createSprint(ws, actor, { projectId: app.id, name: 'Search one' });
+      await own.startSprint(ws, actor, sprint.id);
+      await own.assignSprint(ws, actor, {
+        taskIds: [tasks[0]!.id, tasks[2]!.id],
+        sprintId: sprint.id,
+      });
+      const later = await own.createSprint(ws, actor, { name: 'Workspace later' });
+      await own.assignSprint(ws, actor, { taskIds: [tasks[5]!.id], sprintId: later.id });
+      const midway = at(Math.floor(calls / 6)).toISOString();
+      await own.commitChange(ws, actor, {
+        change: { kind: 'archive', id: tasks[6]!.id, reason: 'Gone' },
+      });
+
+      const searches: Array<[MemorySearchOptions, NormalizedActor | null]> = [
+        [{}, null],
+        [{ type: 'task' }, null],
+        [{ sort: 'priority' }, null],
+        [{ type: 'task', sort: 'priority', includeArchived: true }, null],
+        [{ projectId: app.id }, null],
+        [{ projectId: ops.id, includeArchived: true }, null],
+        [{ projectId: app.id, sort: 'priority' }, null],
+        [{ status: 'in_progress' }, null],
+        [{ priority: 'high' }, null],
+        [{ priority: 'none' }, null],
+        [{ assigneeId: c.agentId }, null],
+        [{ assignedToMe: true }, actor],
+        [
+          { assignedToMe: true },
+          { agentConnectionId: null, name: 'ANA', client: 'test', userId: null },
+        ],
+        [{ assignee: 'ana' }, null],
+        [{ area: 'backend' }, null],
+        [{ tag: 'red', includeArchived: true }, null],
+        [{ updatedSince: midway }, null],
+        [{ sprint: 'backlog' }, null],
+        [{ sprint: 'active' }, null],
+        [{ sprint: 'future' }, null],
+        [{ sprintId: sprint.id }, null],
+        [{ projectId: app.id, sprint: 'backlog', type: 'task' }, null],
+        [{ includeArchived: true }, null],
+      ];
+      for (const [search, who] of searches) {
+        const pages = async (engine: MemoryEngine) => {
+          const seen: string[][] = [];
+          let cursor: string | null = null;
+          do {
+            const result = await engine.search(
+              ws,
+              { ...search, limit: 2, ...(cursor ? { cursor } : {}) },
+              who,
+            );
+            seen.push(result.items.map((item) => item.record.title));
+            cursor = result.nextCursor;
+          } while (cursor && seen.length < 20);
+          return seen;
+        };
+        assert.deepEqual(
+          await pages(own),
+          await pages(fallback),
+          `search ${JSON.stringify(search)}`,
+        );
+      }
+
+      for (const includeArchived of [false, true]) {
+        assert.deepEqual(
+          await own.getSummary(ws, { includeArchived }),
+          await fallback.getSummary(ws, { includeArchived }),
+          `summary includeArchived=${includeArchived}`,
+        );
+      }
+      const names = (options: Awaited<ReturnType<MemoryEngine['listAssignees']>>) =>
+        options.map((option) => ({ ...option, name: option.name.trim().toLowerCase() }));
+      assert.deepEqual(names(await own.listAssignees(ws)), names(await fallback.listAssignees(ws)));
+      await own.settled();
+      await fallback.settled();
     });
 
     // --------------------------------------------------- the engine end to end

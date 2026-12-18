@@ -6,7 +6,20 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { compareSprints, type MemoryBackend } from './backend.js';
+import {
+  compareSprints,
+  type MemoryAssigneeUsage,
+  type MemoryBackend,
+  type MemoryRecordSummary,
+} from './backend.js';
+import {
+  compareRecordSortKeys,
+  recordFilterPredicate,
+  recordPriorityRank,
+  recordSortKey,
+  recordSortOrder,
+  type RecordFilter,
+} from './record-filter.js';
 import {
   assertSprintDates,
   isFinishedTaskStatus,
@@ -31,7 +44,6 @@ import {
   MEMORY_RECORD_TYPES,
   MEMORY_BATCH_ACTIONS,
   MEMORY_NO_PRIORITY,
-  MEMORY_PRIORITY_SORT_ORDER,
   MEMORY_SPRINT_LIMITS,
   MEMORY_STATUSES_BY_TYPE,
   MEMORY_TASK_PRIORITIES,
@@ -293,22 +305,6 @@ function compareKeys(mode: CursorMode, left: SortKey, right: SortKey): number {
     return right.updated - left.updated;
   }
   return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
-}
-
-function sortOrderOf(record: MemoryRecord): number | null {
-  const value = record.fields.order;
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function lowerText(value: unknown): string | null {
-  return typeof value === 'string' ? value.toLowerCase() : null;
-}
-
-/** Priority rank for sorting: urgent 0 ... low 3, none 4. */
-function priorityRank(record: MemoryRecord): number {
-  const value = typeof record.fields.priority === 'string' ? record.fields.priority : null;
-  const index = MEMORY_PRIORITY_SORT_ORDER.indexOf(value as never);
-  return index === -1 ? MEMORY_PRIORITY_SORT_ORDER.length - 1 : index;
 }
 
 /** A local workspace member a task can be assigned to. Hosts that have people pass them in. */
@@ -838,9 +834,13 @@ export class MemoryEngine {
           (await this.db.listRevisionAgents(workspaceId)).find(
             (agent) => agent.agentConnectionId === assignee.id,
           )?.name ??
-          (await this.db.listRecords(workspaceId, { type: 'task', includeArchived: true })).find(
-            (task) => task.assigneeAgentConnectionId === assignee.id,
-          )?.fields.assignee;
+          (
+            await this.firstRecords(workspaceId, {
+              type: 'task',
+              includeArchived: true,
+              assigneeAgentConnectionId: assignee.id,
+            })
+          )[0]?.fields.assignee;
         const name = assignee.name ?? (typeof known === 'string' ? known : null);
         if (!name) {
           throw new MemoryError(
@@ -1463,7 +1463,6 @@ export class MemoryEngine {
         );
       }
 
-      const filters: Array<(record: MemoryRecord) => boolean> = [];
       if (options.type !== undefined && !isMemoryRecordType(options.type)) {
         throw new MemoryError(
           'validation_failed',
@@ -1471,6 +1470,10 @@ export class MemoryEngine {
           { field: 'type' },
         );
       }
+      const filter: RecordFilter = {
+        ...(options.type !== undefined ? { type: options.type } : {}),
+        includeArchived: options.includeArchived === true,
+      };
       if (options.status !== undefined) {
         if (typeof options.status !== 'string' || options.status.length === 0) {
           throw new MemoryError('validation_failed', 'status must be text.', { field: 'status' });
@@ -1478,12 +1481,11 @@ export class MemoryEngine {
         if (options.type && options.status !== MEMORY_ARCHIVED_STATUS) {
           normalizeStatus(options.type, options.status);
         }
-        const status = options.status;
-        filters.push((record) => record.status === status);
+        filter.status = options.status;
       }
       if (options.priority !== undefined) {
         if (options.priority === MEMORY_NO_PRIORITY) {
-          filters.push((record) => record.type === 'task' && record.fields.priority === undefined);
+          filter.priority = null;
         } else {
           if (!(MEMORY_TASK_PRIORITIES as readonly string[]).includes(options.priority)) {
             throw new MemoryError(
@@ -1492,8 +1494,7 @@ export class MemoryEngine {
               { field: 'priority' },
             );
           }
-          const priority = options.priority;
-          filters.push((record) => record.type === 'task' && record.fields.priority === priority);
+          filter.priority = options.priority;
         }
       }
       if (options.assigneeId !== undefined) {
@@ -1503,12 +1504,7 @@ export class MemoryEngine {
           });
         }
         const raw = options.assigneeId.trim();
-        const wanted = /^[0-9a-f-]{36}$/i.test(raw) ? raw.toLowerCase() : raw;
-        filters.push(
-          (record) =>
-            record.type === 'task' &&
-            (record.assigneeUserId === wanted || record.assigneeAgentConnectionId === wanted),
-        );
+        filter.assigneeId = /^[0-9a-f-]{36}$/i.test(raw) ? raw.toLowerCase() : raw;
       }
       if (options.assignedToMe !== undefined && options.assignedToMe !== false) {
         if (options.assignedToMe !== true) {
@@ -1516,53 +1512,40 @@ export class MemoryEngine {
             field: 'assigned_to_me',
           });
         }
-        filters.push(this.assignedToFilter(actor));
+        Object.assign(filter, this.assignedToFilter(actor));
       }
       if (options.tag !== undefined) {
         const [tag] = normalizeTags([options.tag]);
-        filters.push((record) => record.tags.includes(tag!));
+        filter.tag = tag!;
       }
       if (options.assignee !== undefined) {
-        const assignee = normalizeTaskTextFilter(
+        filter.assigneeName = normalizeTaskTextFilter(
           options.assignee,
           'assignee',
           MEMORY_LIMITS.assigneeMax,
         ).toLowerCase();
-        filters.push(
-          (record) => record.type === 'task' && lowerText(record.fields.assignee) === assignee,
-        );
       }
       if (options.area !== undefined) {
-        const area = normalizeTaskTextFilter(
+        filter.area = normalizeTaskTextFilter(
           options.area,
           'area',
           MEMORY_LIMITS.areaMax,
         ).toLowerCase();
-        filters.push((record) => record.type === 'task' && lowerText(record.fields.area) === area);
       }
       if (options.updatedSince !== undefined) {
-        const since = Date.parse(normalizeUpdatedSince(options.updatedSince, 'updated_since'));
-        filters.push((record) => record.updatedAt.getTime() >= since);
+        filter.updatedSince = new Date(
+          normalizeUpdatedSince(options.updatedSince, 'updated_since'),
+        );
       }
       let projectId: string | null = null;
       if (options.projectId !== undefined) {
         projectId = await this.recordId(workspaceId, options.projectId, 'projectId');
-        const children = new Set(
-          (await this.db.listLinks(workspaceId, { fromId: projectId, linkType: 'contains' })).map(
-            (link) => link.toId,
-          ),
-        );
-        filters.push((record) => children.has(record.id));
+        filter.parentId = projectId;
       }
-      const sprintFilter = await this.sprintFilter(
-        workspaceId,
-        projectId,
-        options.sprintId,
-        options.sprint,
+      Object.assign(
+        filter,
+        await this.sprintFilter(workspaceId, projectId, options.sprintId, options.sprint),
       );
-      if (sprintFilter) {
-        filters.push(sprintFilter);
-      }
 
       if (options.sort !== undefined && options.sort !== 'priority') {
         throw new MemoryError('validation_failed', 'sort must be priority.', { field: 'sort' });
@@ -1575,6 +1558,15 @@ export class MemoryEngine {
             ? 'order'
             : 'recent';
       const cursor = options.cursor ? decodeCursor(options.cursor, mode) : null;
+      const after: SortKey | null = cursor
+        ? {
+            rank: cursor.r ?? null,
+            order: cursor.o ?? null,
+            priority: cursor.p ?? 0,
+            updated: Date.parse(cursor.u),
+            id: cursor.i,
+          }
+        : null;
       const ranks = mode === 'rank' ? await this.db.textSearch(workspaceId, query) : null;
       if (ranks && looksLikeMemoryRef(query)) {
         // A query that is exactly a ref puts that record first.
@@ -1587,34 +1579,31 @@ export class MemoryEngine {
         }
       }
       if (ranks) {
-        filters.push((record) => ranks.has(record.id));
+        filter.ids = [...ranks.keys()];
       }
 
       const keyOf = (record: MemoryRecord): SortKey => ({
         rank: ranks ? (ranks.get(record.id) ?? null) : null,
-        order: sortOrderOf(record),
-        priority: priorityRank(record),
-        updated: record.updatedAt.getTime(),
-        id: record.id,
+        ...recordSortKey(record),
       });
-      let candidates = (
-        await this.db.listRecords(workspaceId, {
-          ...(options.type !== undefined ? { type: options.type } : {}),
-          includeArchived: options.includeArchived === true,
-        })
-      )
-        .filter((record) => filters.every((filter) => filter(record)))
-        .map((record) => ({ record, key: keyOf(record) }))
-        .sort((left, right) => compareKeys(mode, left.key, right.key));
-      if (cursor) {
-        const after: SortKey = {
-          rank: cursor.r ?? null,
-          order: cursor.o ?? null,
-          priority: cursor.p ?? 0,
-          updated: Date.parse(cursor.u),
-          id: cursor.i,
-        };
-        candidates = candidates.filter((item) => compareKeys(mode, item.key, after) > 0);
+      let candidates: Array<{ record: MemoryRecord; key: SortKey }>;
+      if (mode !== 'rank' && this.db.findRecords) {
+        // The backend filters, sorts and pages: no workspace-wide load.
+        candidates = (
+          await this.db.findRecords(workspaceId, {
+            filter,
+            sort: mode,
+            ...(after ? { after: { ...after, priority: after.priority ?? 0 } } : {}),
+            limit: limit + 1,
+          })
+        ).map((record) => ({ record, key: keyOf(record) }));
+      } else {
+        candidates = (await this.findRecordsLocally(workspaceId, filter))
+          .map((record) => ({ record, key: keyOf(record) }))
+          .sort((left, right) => compareKeys(mode, left.key, right.key));
+        if (after) {
+          candidates = candidates.filter((item) => compareKeys(mode, item.key, after) > 0);
+        }
       }
       const page = candidates.slice(0, limit);
       const last = page[page.length - 1];
@@ -1668,7 +1657,7 @@ export class MemoryEngine {
    * Tasks assigned to the caller: its Agent connection, else its user, else
    * an Agent or text assignee with the caller's name (local Agents have no id).
    */
-  private assignedToFilter(actor: Actor | null): (record: MemoryRecord) => boolean {
+  private assignedToFilter(actor: Actor | null): RecordFilter {
     if (!actor) {
       throw new MemoryError(
         'validation_failed',
@@ -1676,19 +1665,51 @@ export class MemoryEngine {
         { field: 'assigned_to_me' },
       );
     }
-    if (actor.agentConnectionId) {
-      const id = actor.agentConnectionId;
-      return (record) => record.type === 'task' && record.assigneeAgentConnectionId === id;
+    if (actor.agentConnectionId) return { assigneeAgentConnectionId: actor.agentConnectionId };
+    if (actor.userId) return { assigneeUserId: actor.userId };
+    return { unlinkedAssigneeName: actor.name.trim().toLowerCase() };
+  }
+
+  /** Records matching `filter`, newest first, at most `limit`: in the backend when it can. */
+  private async firstRecords(
+    workspaceId: string,
+    filter: RecordFilter,
+    limit = 1,
+  ): Promise<MemoryRecord[]> {
+    if (this.db.findRecords) {
+      return this.db.findRecords(workspaceId, { filter, sort: 'recent', limit });
     }
-    if (actor.userId) {
-      const id = actor.userId;
-      return (record) => record.type === 'task' && record.assigneeUserId === id;
-    }
-    const name = actor.name.trim().toLowerCase();
-    return (record) =>
-      record.type === 'task' &&
-      !record.assigneeUserId &&
-      lowerText(record.fields.assignee)?.trim() === name;
+    return (await this.findRecordsLocally(workspaceId, filter))
+      .sort((left, right) =>
+        compareRecordSortKeys('recent', recordSortKey(left), recordSortKey(right)),
+      )
+      .slice(0, limit);
+  }
+
+  /** `findRecords` without the backend's help: load the narrowest set, filter here. */
+  private async findRecordsLocally(
+    workspaceId: string,
+    filter: RecordFilter,
+  ): Promise<MemoryRecord[]> {
+    if (filter.ids?.length === 0 || filter.sprintIds?.length === 0) return [];
+    const records = await this.db.listRecords(workspaceId, {
+      ...(filter.type !== undefined ? { type: filter.type } : {}),
+      includeArchived: filter.includeArchived === true,
+      ...(filter.ids !== undefined ? { ids: filter.ids } : {}),
+      ...(filter.sprintIds?.length === 1 ? { sprintId: filter.sprintIds[0]! } : {}),
+    });
+    const children =
+      filter.parentId === undefined
+        ? null
+        : new Set(
+            (
+              await this.db.listLinks(workspaceId, {
+                fromId: filter.parentId,
+                linkType: 'contains',
+              })
+            ).map((link) => link.toId),
+          );
+    return records.filter(recordFilterPredicate(filter, children));
   }
 
   async getHistory(
@@ -1747,7 +1768,9 @@ export class MemoryEngine {
   ): Promise<MemorySummary> {
     return this.op(async () => {
       const includeArchived = options.includeArchived === true;
-      const records = await this.db.listRecords(workspaceId, { includeArchived });
+      const { counts, projects: projectRows } = this.db.summarizeRecords
+        ? await this.db.summarizeRecords(workspaceId, { includeArchived })
+        : await this.summarizeLocally(workspaceId, includeArchived);
       const byType = Object.fromEntries(MEMORY_RECORD_TYPES.map((type) => [type, 0])) as Record<
         MemoryRecordType,
         number
@@ -1756,35 +1779,52 @@ export class MemoryEngine {
         MemoryRecordType,
         Record<string, number>
       >;
-      for (const record of records) {
-        byType[record.type] += 1;
-        byStatus[record.type][record.status] = (byStatus[record.type][record.status] ?? 0) + 1;
+      let total = 0;
+      for (const row of counts) {
+        total += row.count;
+        byType[row.type] += row.count;
+        byStatus[row.type][row.status] = (byStatus[row.type][row.status] ?? 0) + row.count;
       }
-      const tasks = new Set(
-        records.filter((record) => record.type === 'task').map((record) => record.id),
-      );
-      const projectRows: MemorySummary['projects'] = [];
-      for (const project of records.filter((record) => record.type === 'project')) {
-        const children = await this.db.listLinks(workspaceId, {
-          fromId: project.id,
-          linkType: 'contains',
-        });
-        projectRows.push({
-          id: project.id,
-          title: project.title,
-          status: project.status,
-          archived: project.archivedAt !== null,
-          taskCount: children.filter((link) => tasks.has(link.toId)).length,
-        });
-      }
-      const projects = projectRows.sort((left, right) => {
+      const projects = [...projectRows].sort((left, right) => {
         const a = left.title.toLowerCase();
         const b = right.title.toLowerCase();
         if (a !== b) return a < b ? -1 : 1;
         return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
       });
-      return { total: records.length, byType, byStatus, projects };
+      return { total, byType, byStatus, projects };
     });
+  }
+
+  private async summarizeLocally(
+    workspaceId: string,
+    includeArchived: boolean,
+  ): Promise<MemoryRecordSummary> {
+    const records = await this.db.listRecords(workspaceId, { includeArchived });
+    const counts = new Map<string, MemoryRecordSummary['counts'][number]>();
+    for (const record of records) {
+      const key = `${record.type}\u0000${record.status}`;
+      const row = counts.get(key);
+      if (row) row.count += 1;
+      else counts.set(key, { type: record.type, status: record.status, count: 1 });
+    }
+    const tasks = new Set(
+      records.filter((record) => record.type === 'task').map((record) => record.id),
+    );
+    const projects: MemoryRecordSummary['projects'] = [];
+    for (const project of records.filter((record) => record.type === 'project')) {
+      const children = await this.db.listLinks(workspaceId, {
+        fromId: project.id,
+        linkType: 'contains',
+      });
+      projects.push({
+        id: project.id,
+        title: project.title,
+        status: project.status,
+        archived: project.archivedAt !== null,
+        taskCount: children.filter((link) => tasks.has(link.toId)).length,
+      });
+    }
+    return { counts: [...counts.values()], projects };
   }
 
   // ------------------------------------------------------------------- sprints
@@ -2251,7 +2291,7 @@ export class MemoryEngine {
         record,
         key: {
           rank: null,
-          order: sortOrderOf(record),
+          order: recordSortOrder(record),
           updated: record.updatedAt.getTime(),
           id: record.id,
         },
@@ -2767,14 +2807,14 @@ export class MemoryEngine {
       }
       // Inside a status: manual order, then priority, then most recent.
       tasks = [...tasks].sort((left, right) => {
-        const leftOrder = sortOrderOf(left);
-        const rightOrder = sortOrderOf(right);
+        const leftOrder = recordSortOrder(left);
+        const rightOrder = recordSortOrder(right);
         if (leftOrder !== rightOrder) {
           if (leftOrder === null) return 1;
           if (rightOrder === null) return -1;
           return leftOrder - rightOrder;
         }
-        const byPriority = priorityRank(left) - priorityRank(right);
+        const byPriority = recordPriorityRank(left) - recordPriorityRank(right);
         if (byPriority !== 0) return byPriority;
         const toKey = (record: MemoryRecord): SortKey => ({
           rank: null,
@@ -2938,14 +2978,16 @@ export class MemoryEngine {
       for (const agent of agents) {
         add({ kind: 'agent', id: agent.agentConnectionId, name: agent.name }, 0);
       }
-      for (const task of await this.db.listRecords(workspaceId, { type: 'task' })) {
-        const name = typeof task.fields.assignee === 'string' ? task.fields.assignee : null;
-        if (!name) continue;
-        const open = isFinishedTaskStatus(task.status) ? 0 : 1;
-        if (task.assigneeUserId) add({ kind: 'member', id: task.assigneeUserId, name }, open);
-        else if (task.assigneeAgentConnectionId) {
-          add({ kind: 'agent', id: task.assigneeAgentConnectionId, name }, open);
-        } else add({ kind: 'text', name }, open);
+      const usage = this.db.listAssigneeUsage
+        ? await this.db.listAssigneeUsage(workspaceId)
+        : await this.assigneeUsageLocally(workspaceId);
+      for (const row of usage) {
+        add(
+          row.id === undefined
+            ? { kind: row.kind, name: row.name }
+            : { kind: row.kind, id: row.id, name: row.name },
+          row.openTaskCount,
+        );
       }
       return [...options.values()].sort((left, right) => {
         const a = left.name.toLowerCase();
@@ -2954,6 +2996,24 @@ export class MemoryEngine {
         return left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0;
       });
     });
+  }
+
+  private async assigneeUsageLocally(workspaceId: string): Promise<MemoryAssigneeUsage[]> {
+    const rows = new Map<string, MemoryAssigneeUsage>();
+    for (const task of await this.db.listRecords(workspaceId, { type: 'task' })) {
+      const name = typeof task.fields.assignee === 'string' ? task.fields.assignee : null;
+      if (!name) continue;
+      const open = isFinishedTaskStatus(task.status) ? 0 : 1;
+      const row: MemoryAssigneeUsage = task.assigneeUserId
+        ? { kind: 'member', id: task.assigneeUserId, name, openTaskCount: 0 }
+        : task.assigneeAgentConnectionId
+          ? { kind: 'agent', id: task.assigneeAgentConnectionId, name, openTaskCount: 0 }
+          : { kind: 'text', name, openTaskCount: 0 };
+      const key = row.id ? `${row.kind}:${row.id}` : `text:${name.toLowerCase()}`;
+      const seen = rows.get(key) ?? rows.set(key, row).get(key)!;
+      seen.openTaskCount += open;
+    }
+    return [...rows.values()];
   }
 
   // --------------------------------------------------------------------- batch
@@ -3204,7 +3264,7 @@ export class MemoryEngine {
     projectId: string | null,
     sprintId: string | undefined,
     sprint: string | undefined,
-  ): Promise<((record: MemoryRecord) => boolean) | null> {
+  ): Promise<RecordFilter | null> {
     if (sprintId !== undefined && sprint !== undefined) {
       throw new MemoryError('validation_failed', 'Pass sprint_id or sprint, not both.', {
         field: 'sprint',
@@ -3213,7 +3273,7 @@ export class MemoryEngine {
     if (sprintId !== undefined) {
       const id = normalizeMemoryId(sprintId, 'sprint_id');
       await this.loadSprint(workspaceId, id);
-      return (record) => record.sprintId === id;
+      return { sprintIds: [id] };
     }
     if (sprint === undefined) return null;
     if (typeof sprint !== 'string' || sprint.trim().length === 0) {
@@ -3225,7 +3285,7 @@ export class MemoryEngine {
     }
     const value = sprint.trim().toLowerCase();
     if (value === 'backlog') {
-      return (record) => record.type === 'task' && !record.sprintId;
+      return { backlog: true };
     }
     const alias = parseSprintStatusFilter(value);
     if (alias && alias !== 'planned' && alias !== 'completed' && alias !== 'done') {
@@ -3237,12 +3297,11 @@ export class MemoryEngine {
             ...(await this.db.listSprints(workspaceId, { projectId: null })),
           ]
         : await this.db.listSprints(workspaceId, {});
-      const ids = new Set(
-        (await this.presentSprints(workspaceId, scoped))
+      return {
+        sprintIds: (await this.presentSprints(workspaceId, scoped))
           .filter((item) => sprintMatchesStatusFilter(item.status, item.label!, alias))
           .map((item) => item.id),
-      );
-      return (record) => Boolean(record.sprintId) && ids.has(record.sprintId!);
+      };
     }
     let found: MemorySprint;
     try {
@@ -3254,7 +3313,7 @@ export class MemoryEngine {
       }
       throw error;
     }
-    return (record) => record.sprintId === found.id;
+    return { sprintIds: [found.id] };
   }
 }
 
