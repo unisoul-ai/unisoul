@@ -346,7 +346,7 @@ export interface MemoryEngineOptions {
   members?: MemoryDirectory<MemoryMember>;
   /**
    * The Agents tasks can be assigned to, per workspace. When given, an Agent
-   * assignee must be on it (else `not_found`), its name comes from it, and the
+   * assignee must be on it (else `validation_failed`), its name comes from it, and the
    * assignees list shows these Agents. Without it any Agent id is accepted and
    * named from the call or from earlier writes (local memory).
    */
@@ -804,8 +804,8 @@ export class MemoryEngine {
           const agent = agents.find((item) => item.agentConnectionId === assignee.id);
           if (!agent) {
             throw new MemoryError(
-              'not_found',
-              'assignee.agent_connection_id is not an Agent in this workspace.',
+              'validation_failed',
+              'assignee.agent_connection_id is not an Agent in this workspace. Assign a member, another Agent or a name instead.',
               { field: 'assignee.agent_connection_id' },
             );
           }

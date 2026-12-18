@@ -59,7 +59,7 @@ describe('host hooks', () => {
           assignee: { agentConnectionId: 'not-in-this-workspace', name: 'Ghost' },
         },
       }),
-      'not_found',
+      'validation_failed',
     );
     const options = await store.listAssignees();
     expect(options.filter((option) => option.kind === 'agent')).toEqual([
