@@ -59,8 +59,13 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
 
   it('finishes queued calls before close and refuses calls after it', async () => {
     const { commit, store } = setup();
+    let settled = false;
     const pending = commit(a, { kind: 'create', type: 'note', title: 'Before close' });
+    void pending.then(() => {
+      settled = true;
+    });
     await store.close();
+    expect(settled).toBe(true);
     await expect(pending).resolves.toMatchObject({ revision: 1 });
     await expect(store.search({}, a)).rejects.toThrow('closed');
   });
@@ -798,12 +803,22 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
 
   it('create with parentProjectId rolls back the record when the link insert fails', async () => {
     const backend = kind.make();
-    const original = backend.insertLink.bind(backend);
+    // Fail the link insert on whichever handle the transaction hands the engine.
+    const transaction = backend.transaction.bind(backend);
     let fail = false;
-    backend.insertLink = (link) => {
-      if (fail) throw new Error('simulated link insert failure');
-      original(link);
-    };
+    backend.transaction = (workspaceId, fn) =>
+      transaction(workspaceId, async (tx) => {
+        const original = tx.insertLink;
+        tx.insertLink = (link) => {
+          if (fail) throw new Error('simulated link insert failure');
+          return original.call(tx, link);
+        };
+        try {
+          return await fn(tx);
+        } finally {
+          tx.insertLink = original;
+        }
+      });
     const { commit, make, counts, store } = harness(backend);
     const project = await make(a, 'project', 'Rollback project');
     const before = await counts(a.workspaceId);

@@ -166,17 +166,16 @@ export const DEFAULT_MEMORY_ACTOR: MemoryActor = { name: 'Agent' };
 
 /**
  * A MemoryStore on the shared engine and any MemoryBackend. On a `serial`
- * backend (SQLite, in-memory) operations run one at a time in call order, so
- * two calls in one process never interleave. On a `concurrent` backend they
- * overlap and the backend isolates each write.
+ * backend (SQLite, in-memory) the engine runs operations one at a time in call
+ * order, so two calls in one process never interleave. On a `concurrent`
+ * backend they overlap and the backend isolates each write. `close()` waits for
+ * every operation already started.
  */
 export class LocalMemoryStore implements MemoryStore {
   protected readonly engine: MemoryEngine;
   private readonly defaultWorkspace: string;
   private readonly defaultActor: MemoryActor;
   private closed = false;
-  /** Settles when the last queued operation has (serial backends only). */
-  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(backend: MemoryBackend, options: LocalMemoryStoreOptions = {}) {
     this.engine = new MemoryEngine(backend, options);
@@ -202,16 +201,8 @@ export class LocalMemoryStore implements MemoryStore {
     if (this.closed) {
       return Promise.reject(new Error('This memory store is closed.'));
     }
-    const start = async (): Promise<T> => fn();
-    if (this.engine.backend.concurrency === 'concurrent') {
-      return start();
-    }
-    const result = this.queue.then(start, start);
-    this.queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    // The engine queues the operation on a serial backend.
+    return (async () => fn())();
   }
 
   commitChange(input: CommitChangeInput): Promise<CommitResult> {
@@ -364,7 +355,7 @@ export class LocalMemoryStore implements MemoryStore {
   async close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
-      await this.queue;
+      await this.engine.settled();
       await this.engine.backend.close?.();
     }
   }
