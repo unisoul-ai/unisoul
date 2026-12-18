@@ -1,21 +1,33 @@
-name: Publish
+# Releases happen on merge. When main holds a package version that is not on
+# npm yet, this workflow publishes every package at that version and then tags
+# the commit vX.Y.Z with a GitHub release. When the version is already out, it
+# does nothing. See RELEASING.md.
+#
+# Keep this file named publish.yml: npm trusted publishing is set up for this
+# filename on every @unisoul-ai package.
+name: Release
 
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+  workflow_dispatch:
 
-# id-token: write lets npm trusted publishing exchange this run's GitHub OIDC
-# token for a short-lived publish credential. No npm token is used.
 permissions:
   contents: read
-  id-token: write
+
+# One release at a time; a second merge waits for the first run to finish.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Build, test and publish to npm
+  release:
+    name: Publish to npm and tag
+    if: github.repository == 'unisoul-ai/unisoul' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the vX.Y.Z tag and GitHub release
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -25,31 +37,61 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - name: Check the tag matches every package version
+
+      - name: Find the release version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
-            echo "::error::Run Publish on a v* tag, not the branch $GITHUB_REF_NAME."
+          versions=$(for m in packages/*/package.json; do node -p "require('./$m').version"; done | sort -u)
+          if [ "$(printf '%s\n' "$versions" | wc -l)" -ne 1 ]; then
+            echo "::error::Packages are not all at one version:"
+            for m in packages/*/package.json; do node -p "'  ' + require('./$m').name + ' ' + require('./$m').version"; done
             exit 1
           fi
-          expected="${GITHUB_REF_NAME#v}"
-          status=0
-          for manifest in packages/*/package.json; do
-            version=$(node -p "require('./$manifest').version")
-            if [ "$version" != "$expected" ]; then
-              echo "::error file=$manifest::version $version does not match tag $GITHUB_REF_NAME"
-              status=1
+          version="$versions"
+          missing=""
+          for m in packages/*/package.json; do
+            name=$(node -p "require('./$m').name")
+            if [ "$(npm view "$name@$version" version 2>/dev/null)" != "$version" ]; then
+              missing="$missing $name"
             fi
           done
-          exit $status
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+            tagged=true
+          else
+            tagged=false
+          fi
+          echo "Version $version. Not on npm yet:${missing:- none}. Tag v$version exists: $tagged."
+          {
+            echo "version=$version"
+            echo "publish=$([ -n "$missing" ] && echo true || echo false)"
+            echo "tag=$([ "$tagged" = false ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
       # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
       # pnpm publish packs each package (turning workspace:* into exact versions)
       # and hands the tarball to this npm, which does the OIDC exchange.
       - name: Use npm 11
+        if: steps.plan.outputs.publish == 'true'
         run: npm install -g npm@^11.5.1 && npm --version
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm test
+      - if: steps.plan.outputs.publish == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.plan.outputs.publish == 'true'
+        run: pnpm build && pnpm typecheck && pnpm lint && pnpm test
       - name: Publish
+        if: steps.plan.outputs.publish == 'true'
+        # Publishes only the packages whose version is not on npm yet.
         run: pnpm -r publish --access public --no-git-checks
         env:
           NPM_CONFIG_PROVENANCE: 'true'
+
+      # Tags only a commit this run published from. If this step fails after a
+      # good publish, tag that commit by hand (see RELEASING.md).
+      - name: Tag and create the GitHub release
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
