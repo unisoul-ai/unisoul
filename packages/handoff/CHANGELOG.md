@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.2.1
 
 Optional extension points for a service that runs Handoff for many people. None changes local behaviour:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.2.1
 
 - No changes. Released with the other `@unisoul-ai` packages, which now share one version.

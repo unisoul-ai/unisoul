@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+The engine runs on async storage, so the same rules run on SQLite locally and on Postgres in the hosted service. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly; `MemoryStore` and the tools are unchanged.
 
 - **Searches can run in the database.** Optional backend methods `findRecords`, `summarizeRecords` and `listAssigneeUsage` let a backend on a shared database filter, sort, page and count, so `search`, `summary` and `assignees` no longer load a whole workspace there. Without them the engine works as before. A text search now loads only the records that match. New exports `RecordFilter`, `RecordFind`, `RecordSort`, `RecordSortKey`, `recordFilterPredicate`, `compareRecordSortKeys`, `recordSortKey`, `recordSortOrder`, `recordPriorityRank`, `MemoryRecordSummary` and `MemoryAssigneeUsage`. The conformance suite checks the optional methods against the engine's own answers.
 - **Notion markup matches the hosted service.** `body_format: 'notion'` never changes fenced code blocks or inline code; `<br>` becomes a space (it was a newline, which split list items and table rows); `{color="..."}` block attributes are removed; `<mention-date>` becomes its dates; `<database url>` becomes a link; children indented under a toggle or callout lose one level of indent.
