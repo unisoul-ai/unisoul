@@ -5,6 +5,13 @@
 #
 # Keep this file named publish.yml: npm trusted publishing is set up for this
 # filename on every @unisoul-ai package.
+#
+# Jobs are split so that dependency code (install, build, test) never runs
+# where an npm publish credential or a repository write token is available:
+#   plan    (read)          what to publish
+#   build   (read)          install, check, test, pack tarballs
+#   publish (id-token)      npm publish the tarballs, no checkout, no install
+#   tag     (contents:write) tag and GitHub release
 name: Release
 
 on:
@@ -15,83 +22,173 @@ on:
 permissions:
   contents: read
 
-# One release at a time; a second merge waits for the first run to finish.
+# One release at a time; a later merge waits for the running one to finish.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Publish to npm and tag
+  plan:
+    name: Plan
     if: github.repository == 'unisoul-ai/unisoul' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the vX.Y.Z tag and GitHub release
-      id-token: write # npm trusted publishing (OIDC) and provenance
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      missing: ${{ steps.plan.outputs.missing }}
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      node: ${{ steps.plan.outputs.node }}
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      # No registry-url here: it would write an .npmrc with a placeholder token,
-      # and trusted publishing needs no token. npm's default registry is npmjs.org.
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          cache: pnpm
-
       - name: Find the release version
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          versions=$(for m in packages/*/package.json; do node -p "require('./$m').version"; done | sort -u)
-          if [ "$(printf '%s\n' "$versions" | wc -l)" -ne 1 ]; then
-            echo "::error::Packages are not all at one version:"
-            for m in packages/*/package.json; do node -p "'  ' + require('./$m').name + ' ' + require('./$m').version"; done
+          set -o pipefail
+          err="$RUNNER_TEMP/err"
+          names=""
+          versions=""
+          for m in packages/*/package.json; do
+            if [ "$(node -p "Boolean(require('./$m').private)")" = true ]; then continue; fi
+            names="$names $(node -p "require('./$m').name")"
+            versions="$versions$(node -p "require('./$m').version")"$'\n'
+          done
+          distinct=$(printf '%s' "$versions" | sort -u)
+          if [ "$(printf '%s\n' "$distinct" | wc -l)" -ne 1 ]; then
+            echo "::error::Packages are not all at one version: $(printf '%s' "$distinct" | tr '\n' ' ')"
             exit 1
           fi
-          version="$versions"
+          version="$distinct"
+
           missing=""
-          for m in packages/*/package.json; do
-            name=$(node -p "require('./$m').name")
-            if [ "$(npm view "$name@$version" version 2>/dev/null)" != "$version" ]; then
+          total=0
+          for name in $names; do
+            total=$((total + 1))
+            if out=$(npm view "$name@$version" version 2>"$err"); then
+              if [ "$out" != "$version" ]; then missing="$missing $name"; fi
+            elif grep -q E404 "$err"; then
               missing="$missing $name"
+            else
+              cat "$err"
+              echo "::error::Could not check $name@$version on npm."
+              exit 1
             fi
           done
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>"$err"; then
             tagged=true
-          else
+          elif grep -q 'HTTP 404' "$err"; then
             tagged=false
+          else
+            cat "$err"
+            echo "::error::Could not check whether tag v$version exists."
+            exit 1
           fi
+
+          count=$(echo $missing | wc -w)
+          if [ "$count" -gt 0 ] && [ "$count" -lt "$total" ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            echo "::error::$version is only partly on npm (missing:$missing). Re-run the release run that failed, or start Release by hand; see RELEASING.md."
+            exit 1
+          fi
+
           echo "Version $version. Not on npm yet:${missing:- none}. Tag v$version exists: $tagged."
           {
             echo "version=$version"
-            echo "publish=$([ -n "$missing" ] && echo true || echo false)"
+            echo "missing=${missing# }"
+            echo "publish=$([ "$count" -gt 0 ] && echo true || echo false)"
             echo "tag=$([ "$tagged" = false ] && echo true || echo false)"
+            echo "node=$(cat .node-version)"
           } >> "$GITHUB_OUTPUT"
 
-      # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
-      # pnpm publish packs each package (turning workspace:* into exact versions)
-      # and hands the tarball to this npm, which does the OIDC exchange.
-      - name: Use npm 11
-        if: steps.plan.outputs.publish == 'true'
-        run: npm install -g npm@^11.5.1 && npm --version
-      - if: steps.plan.outputs.publish == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.plan.outputs.publish == 'true'
-        run: pnpm build && pnpm typecheck && pnpm lint && pnpm test
-      - name: Publish
-        if: steps.plan.outputs.publish == 'true'
-        # Publishes only the packages whose version is not on npm yet.
-        run: pnpm -r publish --access public --no-git-checks
-        env:
-          NPM_CONFIG_PROVENANCE: 'true'
+  build:
+    name: Check and pack
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      # pnpm pack turns workspace:* into exact versions. order.txt lists the
+      # packages in dependency order.
+      - name: Pack
+        run: |
+          dest="$RUNNER_TEMP/release"
+          mkdir -p "$dest"
+          pnpm -r --filter './packages/*' --workspace-concurrency=1 exec -- \
+            sh -c 'pnpm pack --pack-destination "$0" > /dev/null && echo "$PNPM_PACKAGE_NAME" >> "$0/order.txt"' "$dest"
+          cat "$dest/order.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
 
-      # Tags only a commit this run published from. If this step fails after a
-      # good publish, tag that commit by hand (see RELEASING.md).
+  publish:
+    name: Publish to npm
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.plan.outputs.node }}
+      # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
+      - name: Use npm 11
+        run: npm install -g npm@11.21.3 && npm --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-tarballs
+          path: release
+      - name: Publish
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          MISSING: ${{ needs.plan.outputs.missing }}
+        run: |
+          while read -r name; do
+            case " $MISSING " in
+              *" $name "*) ;;
+              *) echo "$name@$VERSION is already on npm"; continue ;;
+            esac
+            # A re-run of this job keeps the first attempt's plan, so check again.
+            if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already on npm"
+              continue
+            fi
+            file="./release/$(echo "${name#@}" | tr / -)-$VERSION.tgz"
+            npm publish "$file" --access public --provenance
+          done < release/order.txt
+
+  tag:
+    name: Tag and release
+    needs: [plan, publish]
+    if: needs.plan.outputs.tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the vX.Y.Z tag and GitHub release
+    steps:
       - name: Tag and create the GitHub release
-        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
