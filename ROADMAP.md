@@ -1,6 +1,6 @@
 # Roadmap
 
-Where Unisoul's open-source packages are heading, and where help is most welcome. This is a direction, not a promise of dates. Each item links to a labelled issue once it is ready to pick up.
+Where Unisoul's open-source packages are heading, and where help is most welcome. This is a direction, not a promise of dates or exact scope. Items will link to labelled issues as they become ready to pick up.
 
 ## North star
 
@@ -11,7 +11,7 @@ Think of a note vault with pages and links, but built for many writers at once:
 - **Pages and links.** Records are Markdown pages. Links are typed edges, and a `[[link]]` in a page becomes a real link with a backlink.
 - **Safe for many Agents.** Every change is a revision with who made it and why, nothing is deleted, and two writers can't overwrite each other.
 - **Reachable by any Agent.** The same graph is available through MCP tools, the CLI and the library, on your own machine or behind a hosted store.
-- **One engine.** The rules live in `@unisoul-ai/memory` behind storage-agnostic interfaces, so a database backend runs exactly the same engine as the local SQLite store. A change merged here is a change for everyone who runs Unisoul.
+- **One engine.** The rules live in `@unisoul-ai/memory` behind storage-agnostic interfaces, so a database backend can run the same engine as the local SQLite store. The aim is that a change merged here reaches everyone who runs Unisoul.
 
 Projects, tasks, sprints and boards stay. They become one way of using the graph rather than its purpose.
 
@@ -21,11 +21,11 @@ The first release of shared memory and Agent Handoff on npm, alongside the Perso
 
 - `@unisoul-ai/memory`: projects, tasks, notes and decisions, revisions, typed links (`contains`, `depends_on`, `related_to`), sprints, full-text search, SQLite and in-memory stores.
 - `@unisoul-ai/handoff` and `@unisoul-ai/handoff-protocol`: Agent Handoff and its signed webhook protocol.
-- The `unisoul` CLI and local MCP server expose all of it.
+- The local MCP server exposes all of it, and the `unisoul` CLI covers everyday reads and writes.
 
 ## Next: 0.3, graph primitives
 
-0.3 turns memory into a graph. It starts with one breaking change, then a set of small, self-contained pieces that are good to contribute.
+0.3 aims to turn memory into a graph. The plan is one breaking change first, then a set of small, self-contained pieces that are good to contribute.
 
 **Engine (first, maintainer-led):**
 
