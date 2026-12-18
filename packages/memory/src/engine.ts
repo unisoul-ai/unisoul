@@ -6,7 +6,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import type { MemoryBackend } from './backend.js';
+import { compareSprints, type MemoryBackend } from './backend.js';
 import {
   assertSprintDates,
   isFinishedTaskStatus,
@@ -21,7 +21,6 @@ import {
   sprintCompletedReason,
   sprintCounts,
   sprintMatchesStatusFilter,
-  sprintMergedReason,
   sprintSlugFromName,
 } from './sprints.js';
 import { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
@@ -542,22 +541,42 @@ export class MemoryEngine {
         );
       }
       case 'update': {
-        const id = await this.recordId(workspaceId, change.id, 'id');
-        const expected = normalizeExpectedRevision(change.expectedRevision, true)!;
-        const reason = normalizeReason(change.reason, true)!;
-        const moveSprint = change.sprintId !== undefined;
+        let update: MemoryUpdateChange = change;
+        if (change.assignee !== undefined) {
+          // The assignee may come on the change itself (the hosted API shape) or in the patch.
+          if (
+            change.patch &&
+            typeof change.patch === 'object' &&
+            (change.patch as MemoryUpdatePatch).assignee !== undefined
+          ) {
+            throw new MemoryError(
+              'validation_failed',
+              'Pass assignee on the change or in patch, not both.',
+              { field: 'assignee' },
+            );
+          }
+          update = {
+            ...change,
+            patch: { ...(change.patch ?? {}), assignee: change.assignee },
+            assignee: undefined,
+          };
+        }
+        const id = await this.recordId(workspaceId, update.id, 'id');
+        const expected = normalizeExpectedRevision(update.expectedRevision, true)!;
+        const reason = normalizeReason(update.reason, true)!;
+        const moveSprint = update.sprintId !== undefined;
         const targetSprintId =
-          change.sprintId === undefined || change.sprintId === null
+          update.sprintId === undefined || update.sprintId === null
             ? null
-            : normalizeMemoryId(change.sprintId, 'sprint_id');
+            : normalizeMemoryId(update.sprintId, 'sprint_id');
         const patchEmpty =
-          change.patch === undefined ||
-          (typeof change.patch === 'object' &&
-            change.patch !== null &&
-            !Array.isArray(change.patch) &&
-            Object.values(change.patch).every((value) => value === undefined));
+          update.patch === undefined ||
+          (typeof update.patch === 'object' &&
+            update.patch !== null &&
+            !Array.isArray(update.patch) &&
+            Object.values(update.patch).every((value) => value === undefined));
         if (!(moveSprint && patchEmpty)) {
-          assertUpdatePatchShape(change.patch);
+          assertUpdatePatchShape(update.patch);
         }
         return await this.write(workspaceId, async (now) =>
           moveSprint
@@ -567,11 +586,11 @@ export class MemoryEngine {
                 id,
                 expected,
                 reason,
-                patchEmpty ? null : change.patch!,
+                patchEmpty ? null : update.patch!,
                 targetSprintId,
                 now,
               )
-            : await this.update(workspaceId, actor, id, expected, reason, change, now),
+            : await this.update(workspaceId, actor, id, expected, reason, update, now),
         );
       }
       case 'archive':
@@ -1622,6 +1641,7 @@ export class MemoryEngine {
               ? {
                   id,
                   name: sprint.name,
+                  slug: sprint.slug,
                   status: sprint.status,
                   label: sprint.label!,
                   projectId: sprint.projectId ?? null,
@@ -2589,10 +2609,19 @@ export class MemoryEngine {
       } else if (options.scope === 'all') {
         query = {};
       }
-      const sprints = await this.db.listSprints(workspaceId, {
+      let sprints = await this.db.listSprints(workspaceId, {
         ...query,
         includeArchived: options.includeArchived === true,
       });
+      if (query.projectId === undefined) {
+        // Every sprint: workspace sprints first, then each project's, each by position.
+        sprints = [...sprints].sort((left, right) => {
+          const a = left.projectId ?? '';
+          const b = right.projectId ?? '';
+          if (a !== b) return a < b ? -1 : 1;
+          return compareSprints(left, right);
+        });
+      }
       const withCounts: MemorySprintWithCounts[] = [];
       for (const sprint of sprints) {
         withCounts.push(
@@ -2736,6 +2765,25 @@ export class MemoryEngine {
           if ((await projectOf(task))?.id === projectId) tasks.push(task);
         }
       }
+      // Inside a status: manual order, then priority, then most recent.
+      tasks = [...tasks].sort((left, right) => {
+        const leftOrder = sortOrderOf(left);
+        const rightOrder = sortOrderOf(right);
+        if (leftOrder !== rightOrder) {
+          if (leftOrder === null) return 1;
+          if (rightOrder === null) return -1;
+          return leftOrder - rightOrder;
+        }
+        const byPriority = priorityRank(left) - priorityRank(right);
+        if (byPriority !== 0) return byPriority;
+        const toKey = (record: MemoryRecord): SortKey => ({
+          rank: null,
+          order: null,
+          updated: record.updatedAt.getTime(),
+          id: record.id,
+        });
+        return compareKeys('recent', toKey(left), toKey(right));
+      });
       const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
       const columns = MEMORY_STATUSES_BY_TYPE.task.map((status) => ({
         status,
@@ -2759,7 +2807,8 @@ export class MemoryEngine {
         else columns.push({ status: task.status, tasks: [entry] });
       }
       return {
-        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+        // Counts cover the whole sprint, also when the board shows one project.
+        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, all)),
         columns,
         tasksTruncated: tasks.length > max,
       };
@@ -2767,9 +2816,9 @@ export class MemoryEngine {
   }
 
   /**
-   * Fold sprints into one. Planned and active sources have all their tasks moved
-   * to the target and are archived; completed sources keep their tasks (history
-   * stays true) and are marked merged. Every source gets mergedIntoSprintId.
+   * Fold sprints into one (ADR 0132). Every source's tasks move to the target.
+   * Planned sources are archived; completed sources stay completed. Every source
+   * gets mergedIntoSprintId. Active and archived sources are refused.
    */
   async mergeSprints(
     workspaceId: string,
@@ -2805,7 +2854,8 @@ export class MemoryEngine {
           },
         );
       }
-      const reason = normalizeReason(input.reason, false);
+      // Task revisions record the caller's reason, else the action name (ADR 0132).
+      const reason = normalizeReason(input.reason, false) ?? MEMORY_DEFAULT_REASONS.sprint_merge;
       const result = await this.write(
         workspaceId,
         async (now): Promise<MemorySprintMergeResult> => {
@@ -2814,10 +2864,10 @@ export class MemoryEngine {
           const sources: MemorySprint[] = [];
           for (const id of sourceIds) sources.push(await this.loadSprint(workspaceId, id));
           for (const source of sources) {
-            if (source.archivedAt || source.mergedIntoSprintId) {
+            if (source.archivedAt) {
               throw new MemoryError(
                 'sprint_rule_violation',
-                `The sprint "${source.name}" is already archived or merged.`,
+                `The sprint "${source.name}" is archived.`,
                 { sprintId: source.id },
               );
             }
@@ -2831,27 +2881,25 @@ export class MemoryEngine {
           }
           const movedTaskIds: string[] = [];
           const after: MemorySprint[] = [];
+          // Every source task moves to the target, completed sources included.
+          // Completed sources are marked merged and stay completed; planned
+          // sources are archived as merged (ADR 0132).
           for (const source of sources) {
-            if (source.status === 'completed') {
-              after.push(
-                await this.saveSprint(actor, source, { mergedIntoSprintId: target.id }, now),
-              );
-              continue;
-            }
-            const why = sprintMergedReason(source.name, target.name, reason);
             for (const task of await this.db.listRecords(workspaceId, {
               sprintId: source.id,
               includeArchived: true,
             })) {
               this.assertSprintTakesTasks(target, await this.projectIdOf(workspaceId, task.id));
-              await this.moveTask(workspaceId, actor, task, target.id, why, now);
+              await this.moveTask(workspaceId, actor, task, target.id, reason, now);
               movedTaskIds.push(task.id);
             }
             after.push(
               await this.saveSprint(
                 actor,
                 source,
-                { archivedAt: now, mergedIntoSprintId: target.id },
+                source.status === 'completed'
+                  ? { mergedIntoSprintId: target.id }
+                  : { archivedAt: now, mergedIntoSprintId: target.id },
                 now,
               ),
             );
