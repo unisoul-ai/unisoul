@@ -17,6 +17,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { defaultSecretsDir } from './paths.js';
+import type { HandoffDelivery } from './types.js';
 
 export interface SecretStore {
   getTargetToken(targetId: string): Promise<string | undefined>;
@@ -25,6 +26,12 @@ export interface SecretStore {
   getWebhookSecret(agentConnectionId: string): Promise<string | undefined>;
   setWebhookSecret(agentConnectionId: string, secret: string): Promise<void>;
   deleteWebhookSecret(agentConnectionId: string): Promise<void>;
+  /**
+   * Optional. The signing secret for one delivery, for a store that routes
+   * results per Agent profile (each profile with its own secret). Without it
+   * the delivery is signed with its Agent's webhook secret.
+   */
+  getDeliverySecret?(delivery: HandoffDelivery): Promise<string | undefined>;
 }
 
 /** Secrets in memory, for tests. */
