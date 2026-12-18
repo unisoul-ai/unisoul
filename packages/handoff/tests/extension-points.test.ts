@@ -101,7 +101,7 @@ describe('URL policy', () => {
     });
   });
 
-  it('checks the fire URL again before every fire and sends nothing when it is refused', async () => {
+  it('checks the fire URL again before every fire and refuses before the claim', async () => {
     const routine = await server((_req, res) => routineAccepted(res));
     let allow = true;
     const { service, store, target } = await setup({
@@ -114,9 +114,24 @@ describe('URL policy', () => {
       targetId: target.id,
       instructions: 'Do it',
     });
-    expect(sent).toMatchObject({ status: 'failed', fired: false, outcome: 'fire_url_not_allowed' });
+    expect(sent).toMatchObject({
+      status: 'approved',
+      fired: false,
+      reason: 'fire_url_not_allowed',
+    });
     expect(routine.received).toHaveLength(0);
+    expect(await store.listFireAttempts(sent.taskId!)).toEqual([]);
     expect((await store.getTask(sent.taskId!))?.failureReason).toBe('fire_url_not_allowed');
+
+    // Once the policy allows it again, the same task fires.
+    allow = true;
+    const retry = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      taskId: sent.taskId,
+    });
+    expect(retry).toMatchObject({ taskId: sent.taskId, status: 'fired', fired: true });
+    expect(routine.received).toHaveLength(1);
   });
 
   it('checks the webhook URL again before every delivery', async () => {
@@ -141,9 +156,12 @@ describe('fire caps from the store', () => {
     const routine = await server((_req, res) => routineAccepted(res));
     const events: HandoffEvent[] = [];
     const inner = new InMemoryHandoffStore();
+    let capped = true;
     const store = overrideStore(inner, {
-      claimTask: () =>
-        Promise.resolve({ ok: false, reason: 'rate_limited_target', retryAfterMs: 42_000 }),
+      claimTask: (input) =>
+        capped
+          ? Promise.resolve({ ok: false, reason: 'rate_limited_target', retryAfterMs: 41_999.2 })
+          : inner.claimTask(input),
     });
     const { service, target } = await setup({
       store,
@@ -188,6 +206,31 @@ describe('fire caps from the store', () => {
       ok: true,
       payload: { reason: 'rate_limited_target', retry_after_ms: 42_000 },
     });
+
+    // After the wait, the same task fires once.
+    capped = false;
+    const retry = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      taskId: sent.taskId,
+    });
+    expect(retry).toMatchObject({ taskId: sent.taskId, status: 'fired', fired: true });
+    expect(routine.received).toHaveLength(1);
+  });
+
+  it('turns a delay that is not a number into zero', async () => {
+    const inner = new InMemoryHandoffStore();
+    const store = overrideStore(inner, {
+      claimTask: () =>
+        Promise.resolve({ ok: false, reason: 'rate_limited_workspace', retryAfterMs: Number.NaN }),
+    });
+    const { service, target } = await setup({ store });
+    const sent = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      instructions: 'Do it',
+    });
+    expect(sent).toMatchObject({ reason: 'rate_limited_workspace', retryAfterMs: 0 });
   });
 });
 
@@ -520,21 +563,47 @@ describe.each(STORES)('provider events on the $name store', ({ make }) => {
     expect((await store.getTask(sent.taskId!))?.failureReason).toBe('provider_usage_exhausted');
   });
 
-  it('leaves a task that has not fired alone', async () => {
-    const { service, store, target } = await setup({ store: make() });
-    const draft = (await store.createTask({
-      dispatchTargetId: target.id,
-      createdByAgentConnectionId: 'orchestrator',
-      instructions: 'Later',
-    }))!;
+  it('fails a running task, but not one that already reported', async () => {
+    const routine = await server((_req, res) => routineAccepted(res));
+    const { service, store, target } = await setup({
+      store: make(),
+      fetchImpl: routine.routineFetch,
+    });
+    const first = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      instructions: 'One',
+    });
+    await service.readTask(first.taskId!, 'routine-runner'); // fired -> running
+    await service.reportResult({
+      taskId: first.taskId!,
+      runnerAgentConnectionId: 'routine-runner',
+      status: 'succeeded',
+      summary: 'Done.',
+    });
+    // Same session id as the finished task: the finished one is not live.
     expect(
       await service.failFromProviderEvent({
-        providerSessionId: 'cse_01',
+        providerSessionId: 'session_01',
         failureReason: 'provider_error',
         summary: 'x',
       }),
     ).toBeUndefined();
-    expect((await store.getTask(draft.id))?.status).toBe('draft');
+    expect((await store.getTask(first.taskId!))?.status).toBe('succeeded');
+
+    const second = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      instructions: 'Two',
+    });
+    await service.readTask(second.taskId!, 'routine-runner');
+    const failed = await service.failFromProviderEvent({
+      providerSessionId: 'session_01',
+      failureReason: 'provider_error',
+      summary: 'Stopped.',
+    });
+    expect(failed).toMatchObject({ id: second.taskId, status: 'failed' });
+    expect((await store.getTask(first.taskId!))?.status).toBe('succeeded');
   });
 });
 

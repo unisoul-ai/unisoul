@@ -177,7 +177,9 @@ export interface HandoffStore {
   /**
    * Optional, for a store that keeps the signing secret with the webhook row
    * (encrypted). When present, `HandoffService` saves the URL and the secret
-   * in this one call and does not write the secret to its `SecretStore`.
+   * in this one call and does not write the secret to its `SecretStore`. The
+   * service's `SecretStore` must then read that secret back for deliveries,
+   * through `getWebhookSecret` or `getDeliverySecret`.
    */
   saveResultWebhook?(input: {
     agentConnectionId: string;

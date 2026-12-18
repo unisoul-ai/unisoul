@@ -4,7 +4,7 @@
 
 Optional extension points for a service that runs Handoff for many people. None changes local behaviour.
 
-- `urlPolicy` (`fireUrl`, `webhookUrl`): extra URL rules, checked when a target or webhook is saved and again before every fire and delivery. A policy can only refuse; one that throws refuses.
+- `urlPolicy` (`fireUrl`, `webhookUrl`): extra URL rules, checked when a target or webhook is saved and again before every fire and delivery. A policy can only refuse; one that throws refuses. At fire time it refuses before the claim (new refusal reason `fire_url_not_allowed`), so the task stays `approved`.
 - Fire caps: `ClaimTaskResult` may be `rate_limited_target` or `rate_limited_workspace` with `retryAfterMs`. The dispatch result and the `dispatch_task` tool pass `retryAfterMs` (`retry_after_ms`) through; the task stays `approved`.
 - `onEvent`: one `dispatch_refused` or `dispatch_attempted` event per dispatch, for an audit trail.
 - Optional `createdByUserId`, `grantedByUserId`, `approvedByUserId` and `agentProfileId` on targets, grants and tasks, passed to the store by `addTarget`, `grant`, the new `approve` and `dispatch`. The local stores do not keep them.

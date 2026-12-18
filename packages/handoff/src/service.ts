@@ -52,6 +52,8 @@ export type DispatchRefusalReason =
   | 'provider_unsupported'
   | 'not_approved'
   | 'already_claimed'
+  /** A URL policy refused the target's fire URL. Nothing was sent; the task stays approved. */
+  | 'fire_url_not_allowed'
   /** Only from a store that enforces fire caps. The task stays approved; try after `retryAfterMs`. */
   | 'rate_limited_target'
   | 'rate_limited_workspace';
@@ -81,9 +83,17 @@ export type HandoffUrlVerdict =
  * Extra URL rules on top of the built-in ones. A policy can only refuse a URL
  * the built-in rules allow, never allow one they refuse. A hosted service
  * passes its public-address check here. A policy that throws refuses.
+ *
+ * A policy checks the URL, not the connection: `fetch` resolves the host
+ * again. To guard against DNS rebinding, also pass a `fetchImpl` that checks
+ * the address it connects to.
  */
 export interface HandoffUrlPolicy {
-  /** Checked when a target is added and again before every fire. */
+  /**
+   * Checked when a target is added and again before every fire. At fire time
+   * a refusal comes before the claim: the task stays approved and nothing is
+   * sent.
+   */
   fireUrl?: (input: {
     provider: HandoffProvider;
     url: string;
@@ -144,12 +154,15 @@ export interface HandoffServiceOptions {
   urlPolicy?: HandoffUrlPolicy;
   /**
    * Called once per dispatch outcome, for an audit trail. Awaited; an error
-   * it throws is logged and ignored, so it never changes the outcome.
+   * it throws is logged and ignored, so it never changes the outcome. A
+   * dispatch with the `taskId` of a task past `approved` only reports its
+   * status and emits nothing.
    */
   onEvent?: (event: HandoffEvent) => void | Promise<void>;
 }
 
 const RECORDED_REFUSALS: ReadonlySet<DispatchRefusalReason> = new Set([
+  'fire_url_not_allowed',
   'rate_limited_target',
   'rate_limited_workspace',
   'reauth_required',
@@ -157,6 +170,11 @@ const RECORDED_REFUSALS: ReadonlySet<DispatchRefusalReason> = new Set([
   'no_token',
   'provider_unsupported',
 ]);
+
+/** A delay from a store, as a whole number of milliseconds, never negative. */
+function safeDelay(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.ceil(value)) : 0;
+}
 
 function invalid(message: string, field?: string): HandoffError {
   return new HandoffError('invalid_params', message, field ? { field } : {});
@@ -507,6 +525,12 @@ export class HandoffService {
       token = undefined;
     }
     if (!token) return this.refuse(ctx, 'no_token');
+    // The URL policy refuses before the claim, so a passing failure (a DNS
+    // lookup, say) leaves the task approved instead of failing it.
+    if (!(await this.fireUrlPolicy(target.provider, target.fireUrl)).ok) {
+      token = undefined;
+      return this.refuse(ctx, 'fire_url_not_allowed');
+    }
 
     const now = this.now();
     const claim = await this.store.claimTask({
@@ -521,38 +545,33 @@ export class HandoffService {
       return this.refuse(
         ctx,
         claim.reason,
-        'retryAfterMs' in claim ? claim.retryAfterMs : undefined,
+        'retryAfterMs' in claim ? safeDelay(claim.retryAfterMs) : undefined,
       );
     }
 
     let result: FireResult;
-    const policy = await this.fireUrlPolicy(target.provider, target.fireUrl);
-    if (!policy.ok) {
-      result = { outcome: 'fire_url_not_allowed', httpStatus: null };
-    } else {
-      try {
-        result =
-          target.provider === 'claude_code_routine'
-            ? await fireClaudeRoutine({
-                fireUrl: target.fireUrl,
-                token,
-                taskId: task.id,
-                fetchImpl: this.options.fetchImpl,
-                timeoutMs: this.options.fireTimeoutMs,
-              })
-            : await fireSignedWebhook({
-                fireUrl: target.fireUrl,
-                secret: token,
-                taskId: task.id,
-                targetId: target.id,
-                fetchImpl: this.options.fetchImpl,
-                timeoutMs: this.options.fireTimeoutMs,
-                now,
-              });
-      } catch {
-        // Something failed after the claim: the request may have gone out.
-        result = { outcome: 'fire_unknown', reason: 'network_error', httpStatus: null };
-      }
+    try {
+      result =
+        target.provider === 'claude_code_routine'
+          ? await fireClaudeRoutine({
+              fireUrl: target.fireUrl,
+              token,
+              taskId: task.id,
+              fetchImpl: this.options.fetchImpl,
+              timeoutMs: this.options.fireTimeoutMs,
+            })
+          : await fireSignedWebhook({
+              fireUrl: target.fireUrl,
+              secret: token,
+              taskId: task.id,
+              targetId: target.id,
+              fetchImpl: this.options.fetchImpl,
+              timeoutMs: this.options.fireTimeoutMs,
+              now,
+            });
+    } catch {
+      // Something failed after the claim: the request may have gone out.
+      result = { outcome: 'fire_unknown', reason: 'network_error', httpStatus: null };
     }
     token = undefined;
 
@@ -637,6 +656,10 @@ export class HandoffService {
    * failed stop): the live task of that session fails now instead of at the
    * run deadline, and its result webhook is queued. Undefined when the store
    * does not support it, the session is unknown, or the task already ended.
+   *
+   * This trusts whoever knows the session id. A host that takes these events
+   * from the network should treat the id as the only proof, accept only
+   * fixed failure reasons and summaries, and rate-limit the endpoint.
    */
   async failFromProviderEvent(input: {
     providerSessionId: string;
@@ -651,7 +674,7 @@ export class HandoffService {
       result: { summary: input.summary.slice(0, HANDOFF_LIMITS.summaryMax) },
       now: this.now(),
     });
-    if (task) this.log(`handoff.provider_event task=${task.id} reason=${failureReason}`);
+    if (task) this.log(`handoff.provider_event task=${task.id} status=failed`);
     return task;
   }
 
