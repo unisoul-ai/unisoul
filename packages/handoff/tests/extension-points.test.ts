@@ -24,6 +24,7 @@ import {
   mockServer,
   overrideStore,
   routineAccepted,
+  ROUTINE_TOKEN,
   ROUTINE_URL,
   setup,
   STORES,
@@ -174,11 +175,85 @@ describe('URL policy', () => {
     });
     await expect(
       service.setResultWebhook('orchestrator', 'https://hooks.example.com/x'),
-    ).rejects.toBeTruthy();
+    ).rejects.toMatchObject({
+      code: 'webhook_url_not_allowed',
+      details: { problem: 'unresolved' },
+    });
+  });
+
+  it('refuses a target and a fire on a retryable verdict', async () => {
+    const routine = await server((_req, res) => routineAccepted(res));
+    let retryable = false;
+    const { service, target } = await setup({
+      fetchImpl: routine.routineFetch,
+      extra: {
+        urlPolicy: {
+          fireUrl: () => (retryable ? { ok: false, problem: 'unresolved', retryable: true } : true),
+        },
+      },
+    });
+    retryable = true;
+    await expect(
+      service.addTarget({
+        agentConnectionId: 'other-runner',
+        provider: 'claude_code_routine',
+        fireUrl: ROUTINE_URL,
+        token: ROUTINE_TOKEN,
+      }),
+    ).rejects.toMatchObject({ code: 'fire_url_not_allowed', details: { problem: 'unresolved' } });
+    const sent = await service.dispatch({
+      callerAgentConnectionId: 'orchestrator',
+      targetId: target.id,
+      instructions: 'Do it',
+    });
+    expect(sent).toMatchObject({
+      status: 'approved',
+      fired: false,
+      reason: 'fire_url_not_allowed',
+    });
+    expect(routine.received).toHaveLength(0);
+  });
+
+  it('keeps a routed URL that fails the built-in rules permanent, whatever the policy says', async () => {
+    const inner = new InMemoryHandoffStore();
+    const store = overrideStore(inner, {
+      resolveDelivery: () =>
+        Promise.resolve({ url: 'http://example.com/plain-http', profile: null }),
+    });
+    const { service } = await setup({
+      store,
+      extra: { urlPolicy: { webhookUrl: () => ({ ok: false, retryable: true }) } },
+    });
+    await inner.putResultWebhook({
+      agentConnectionId: 'orchestrator',
+      url: 'https://hooks.example.com/x',
+    });
+    await inner.enqueueTestDelivery('orchestrator');
+    expect(await service.deliverResults()).toEqual({ delivered: 0, failed: 1, retrying: 0 });
+    expect((await inner.listDeliveries())[0]).toMatchObject({ lastError: 'url_not_allowed' });
   });
 });
 
 describe('delivery events', () => {
+  it('moves on from a slow hook after a second', async () => {
+    const receiver = await server((_req, res) => json(res, 200, {}));
+    const lines: string[] = [];
+    const { service } = await setup({
+      extra: {
+        onDeliveryAttempt: () => new Promise<void>(() => undefined),
+        log: (line: string) => void lines.push(line),
+      },
+    });
+    await service.setResultWebhook('orchestrator', `${receiver.origin}/results`);
+    await service.store.enqueueTestDelivery('orchestrator');
+    const started = Date.now();
+    expect(await service.deliverResults()).toEqual({ delivered: 1, failed: 0, retrying: 0 });
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(
+      lines.some((line) => line.startsWith('handoff.event_slow type=delivery_attempted')),
+    ).toBe(true);
+  });
+
   it('reports each delivery attempt with ids and outcome classes only', async () => {
     let status = 503;
     const receiver = await server((_req, res) => json(res, status, {}));

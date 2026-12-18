@@ -79,7 +79,8 @@ export interface DispatchCallResult {
  * `retryable: true` says the URL could not be checked just now (for example
  * its host did not resolve), not that it is bad. It changes only result
  * deliveries: the attempt is retried with backoff (`network_error`) instead
- * of failing for good. Everywhere else it is still a refusal.
+ * of failing for good, until its retries run out (then it fails as
+ * `network_error`). Everywhere else it is still a refusal.
  */
 export type HandoffUrlVerdict =
   boolean | { ok: true } | { ok: false; problem?: string; message?: string; retryable?: boolean };
@@ -189,10 +190,14 @@ export interface HandoffServiceOptions {
   onEvent?: (event: HandoffEvent) => void | Promise<void>;
   /**
    * Called once per result webhook delivery attempt in `deliverResults`, for
-   * structured logs. Awaited; an error it throws is logged and ignored.
+   * structured logs. Awaited for up to a second, then left to finish on its
+   * own, so it should return quickly; an error it throws is logged and ignored.
    */
   onDeliveryAttempt?: (event: HandoffDeliveryEvent) => void | Promise<void>;
 }
+
+/** How long `deliverResults` waits for `onDeliveryAttempt` before moving on. */
+const DELIVERY_EVENT_WAIT_MS = 1_000;
 
 const RECORDED_REFUSALS: ReadonlySet<DispatchRefusalReason> = new Set([
   'fire_url_not_allowed',
@@ -272,12 +277,32 @@ export class HandoffService {
     }
   }
 
+  /**
+   * Runs the delivery hook, waiting at most {@link DELIVERY_EVENT_WAIT_MS}.
+   * The rows of one claim share a lease, so a slow hook must not hold up the
+   * rows after it; a hook still running after the wait carries on unwatched.
+   */
   private async emitDelivery(event: HandoffDeliveryEvent): Promise<void> {
-    if (!this.options.onDeliveryAttempt) return;
-    try {
-      await this.options.onDeliveryAttempt(event);
-    } catch {
+    const hook = this.options.onDeliveryAttempt;
+    if (!hook) return;
+    const failed = () =>
       this.log(`handoff.event_failed type=${event.type} delivery=${event.deliveryId}`);
+    let running: Promise<void>;
+    try {
+      running = Promise.resolve(hook(event)).catch(failed);
+    } catch {
+      failed();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<'slow'>((resolve) => {
+      timer = setTimeout(() => resolve('slow'), DELIVERY_EVENT_WAIT_MS);
+      timer.unref?.();
+    });
+    const result = await Promise.race([running.then(() => 'done' as const), waited]);
+    clearTimeout(timer);
+    if (result === 'slow') {
+      this.log(`handoff.event_slow type=${event.type} delivery=${event.deliveryId}`);
     }
   }
 
