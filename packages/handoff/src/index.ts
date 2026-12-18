@@ -56,6 +56,7 @@ export {
   type DispatchCallResult,
   type DispatchOutcome,
   type DispatchRefusalReason,
+  type HandoffDeliveryEvent,
   type HandoffEvent,
   type HandoffServiceOptions,
   type HandoffUrlPolicy,
