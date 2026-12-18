@@ -728,6 +728,25 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       await own.commitChange(ws, actor, {
         change: { kind: 'archive', id: tasks[6]!.id, reason: 'Gone' },
       });
+      // A removed contains link no longer puts a task in its old project.
+      await own.commitChange(ws, actor, {
+        change: {
+          kind: 'unlink',
+          fromId: app.id,
+          toId: tasks[1]!.id,
+          linkType: 'contains',
+          reason: 'Moved',
+        },
+      });
+      await own.commitChange(ws, actor, {
+        change: {
+          kind: 'link',
+          fromId: ops.id,
+          toId: tasks[1]!.id,
+          linkType: 'contains',
+          reason: 'Moved',
+        },
+      });
 
       const searches: Array<[MemorySearchOptions, NormalizedActor | null]> = [
         [{}, null],
