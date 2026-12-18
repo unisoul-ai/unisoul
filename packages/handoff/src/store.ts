@@ -25,12 +25,18 @@ export interface CreateTargetInput {
   provider: HandoffProvider;
   fireUrl: string;
   name?: string | null;
+  /** Kept by stores that record people. Local stores ignore it. */
+  createdByUserId?: string | null;
   now?: Date;
 }
 
 export interface CreateTaskInput {
   dispatchTargetId: string;
   createdByAgentConnectionId: string | null;
+  /** The sender's Agent profile. Kept by stores that support profiles; local stores ignore it. */
+  agentProfileId?: string | null;
+  /** Kept by stores that record people. Local stores ignore it. */
+  createdByUserId?: string | null;
   title?: string | null;
   instructions: string;
   /** `approved` for a standing grant (the grant is the approval). Default `draft`. */
@@ -43,7 +49,25 @@ export type ClaimTaskResult =
   | {
       ok: false;
       reason: 'not_found' | 'not_approved' | 'target_missing' | 'not_granted' | 'already_claimed';
+    }
+  /**
+   * A store that enforces fire caps (the local stores do not) refuses the
+   * claim when a target or workspace has fired too often, in the same
+   * transaction as the claim. The task stays `approved`.
+   */
+  | {
+      ok: false;
+      reason: 'rate_limited_target' | 'rate_limited_workspace';
+      /** How long until one more fire fits under the cap. */
+      retryAfterMs: number;
     };
+
+/** Where a delivery goes and which Agent profile the payload names. */
+export interface ResolvedDelivery {
+  /** Null when there is nowhere to send it (the webhook was removed). */
+  url: string | null;
+  profile: { slug: string; name: string } | null;
+}
 
 /** How a claimed task leaves `claimed`. */
 export type FinishClaimInput =
@@ -76,8 +100,12 @@ export interface HandoffStore {
   ): Promise<HandoffTarget | undefined>;
 
   // Grants (deny by default)
-  /** Idempotent: a second grant keeps the first. */
-  grant(input: { targetId: string; granteeAgentConnectionId: string }): Promise<HandoffGrant>;
+  /** Idempotent: a second grant keeps the first. `grantedByUserId` is kept by stores that record people. */
+  grant(input: {
+    targetId: string;
+    granteeAgentConnectionId: string;
+    grantedByUserId?: string | null;
+  }): Promise<HandoffGrant>;
   revoke(input: { targetId: string; granteeAgentConnectionId: string }): Promise<boolean>;
   listGrants(targetId: string): Promise<HandoffGrant[]>;
   isGranted(targetId: string, granteeAgentConnectionId: string): Promise<boolean>;
@@ -88,8 +116,12 @@ export interface HandoffStore {
   getTask(id: string): Promise<HandoffTask | undefined>;
   /** Newest first. */
   listTasks(options?: ListTasksOptions): Promise<HandoffTask[]>;
-  /** `draft` -> `approved`. */
-  approveTask(id: string, now?: Date): Promise<HandoffTask | undefined>;
+  /** `draft` -> `approved`. `approvedByUserId` is kept by stores that record people. */
+  approveTask(
+    id: string,
+    now?: Date,
+    approvedByUserId?: string | null,
+  ): Promise<HandoffTask | undefined>;
   /**
    * `approved` -> `claimed`, exactly once, with the grant checked in the same
    * transaction. Records one `reserved` fire attempt and a claim deadline.
@@ -117,6 +149,19 @@ export interface HandoffStore {
     failureReason: string | null;
     now?: Date;
   }): Promise<HandoffTask | undefined>;
+  /**
+   * Optional. Fails the live (`fired` or `running`) task of a provider
+   * session from a provider event, such as a Claude Code hook saying the run
+   * stopped, and queues its result webhook. The session id matches in any of
+   * its stored forms (see `providerSessionIdVariants`). Undefined when
+   * nothing changed: an unknown session, a task already finished, or a replay.
+   */
+  failTaskFromProviderEvent?(input: {
+    providerSessionId: string;
+    failureReason: string;
+    result: Record<string, unknown>;
+    now?: Date;
+  }): Promise<HandoffTask | undefined>;
   /** Times out open tasks past their deadline and queues their webhooks. Idempotent. */
   sweepTimedOut(input?: { now?: Date; limit?: number }): Promise<string[]>;
   /** Records why an `approved` task was refused before it was claimed. */
@@ -127,6 +172,22 @@ export interface HandoffStore {
   putResultWebhook(input: {
     agentConnectionId: string;
     url: string;
+    now?: Date;
+  }): Promise<HandoffResultWebhook>;
+  /**
+   * Optional, for a store that keeps the signing secret with the webhook row
+   * (encrypted). When present, `HandoffService` saves the URL and the secret
+   * in this one call and does not write the secret to its `SecretStore`. The
+   * service's `SecretStore` must then read that secret back for deliveries,
+   * through `getWebhookSecret` or `getDeliverySecret`.
+   */
+  saveResultWebhook?(input: {
+    agentConnectionId: string;
+    url: string;
+    secret: string;
+    /** Who made the change: the signed-in person or an Agent. */
+    changedBy?: 'user' | 'agent';
+    createdByUserId?: string | null;
     now?: Date;
   }): Promise<HandoffResultWebhook>;
   getResultWebhook(agentConnectionId: string): Promise<HandoffResultWebhook | undefined>;
@@ -151,6 +212,12 @@ export interface HandoffStore {
     now?: Date;
   }): Promise<'delivered' | 'failed' | 'pending'>;
   listDeliveries(options?: { dispatchTaskId?: string }): Promise<HandoffDelivery[]>;
+  /**
+   * Optional. Where a delivery goes and which Agent profile its payload
+   * names, for a store that routes results per profile. Without it a
+   * delivery goes to its Agent's result webhook and names no profile.
+   */
+  resolveDelivery?(delivery: HandoffDelivery): Promise<ResolvedDelivery>;
 
   /** Release the store. Further calls fail. */
   close(): Promise<void>;
