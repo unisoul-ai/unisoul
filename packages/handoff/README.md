@@ -104,7 +104,11 @@ interface HandoffStore {
     status: HandoffCredentialStatus,
   ): Promise<HandoffTarget | undefined>;
 
-  grant(input: { targetId: string; granteeAgentConnectionId: string }): Promise<HandoffGrant>;
+  grant(input: {
+    targetId: string;
+    granteeAgentConnectionId: string;
+    grantedByUserId?: string | null;
+  }): Promise<HandoffGrant>;
   revoke(input: { targetId: string; granteeAgentConnectionId: string }): Promise<boolean>;
   listGrants(targetId: string): Promise<HandoffGrant[]>;
   isGranted(targetId: string, granteeAgentConnectionId: string): Promise<boolean>;
@@ -112,7 +116,11 @@ interface HandoffStore {
   createTask(input: CreateTaskInput): Promise<HandoffTask | undefined>;
   getTask(id: string): Promise<HandoffTask | undefined>;
   listTasks(options?: ListTasksOptions): Promise<HandoffTask[]>;
-  approveTask(id: string, now?: Date): Promise<HandoffTask | undefined>;
+  approveTask(
+    id: string,
+    now?: Date,
+    approvedByUserId?: string | null,
+  ): Promise<HandoffTask | undefined>;
   claimTask(input: {
     taskId: string;
     callerAgentConnectionId: string;
@@ -129,6 +137,12 @@ interface HandoffStore {
     failureReason: string | null;
     now?: Date;
   }): Promise<HandoffTask | undefined>;
+  failTaskFromProviderEvent?(input: {
+    providerSessionId: string;
+    failureReason: string;
+    result: Record<string, unknown>;
+    now?: Date;
+  }): Promise<HandoffTask | undefined>;
   sweepTimedOut(input?: { now?: Date; limit?: number }): Promise<string[]>;
   noteRefusal(id: string, reason: string, now?: Date): Promise<boolean>;
   listFireAttempts(taskId: string): Promise<HandoffFireAttempt[]>;
@@ -136,6 +150,14 @@ interface HandoffStore {
   putResultWebhook(input: {
     agentConnectionId: string;
     url: string;
+    now?: Date;
+  }): Promise<HandoffResultWebhook>;
+  saveResultWebhook?(input: {
+    agentConnectionId: string;
+    url: string;
+    secret: string;
+    changedBy?: 'user' | 'agent';
+    createdByUserId?: string | null;
     now?: Date;
   }): Promise<HandoffResultWebhook>;
   getResultWebhook(agentConnectionId: string): Promise<HandoffResultWebhook | undefined>;
@@ -153,12 +175,25 @@ interface HandoffStore {
     now?: Date;
   }): Promise<'delivered' | 'failed' | 'pending'>;
   listDeliveries(options?: { dispatchTaskId?: string }): Promise<HandoffDelivery[]>;
+  resolveDelivery?(delivery: HandoffDelivery): Promise<ResolvedDelivery>;
 
   close(): Promise<void>;
 }
 ```
 
-Tokens and secrets sit behind a separate `SecretStore` (`getTargetToken`, `setTargetToken`, `deleteTargetToken`, `getWebhookSecret`, `setWebhookSecret`, `deleteWebhookSecret`).
+Tokens and secrets sit behind a separate `SecretStore` (`getTargetToken`, `setTargetToken`, `deleteTargetToken`, `getWebhookSecret`, `setWebhookSecret`, `deleteWebhookSecret`, and optionally `getDeliverySecret`).
+
+### Extension points
+
+A service that runs Handoff for many people (such as the hosted Unisoul service) needs a few things a local install does not. Each is optional and off by default, so local behaviour does not change.
+
+- **URL policy.** `new HandoffService({ urlPolicy: { fireUrl, webhookUrl } })` adds rules on top of the built-in ones, for example "public addresses only". A policy can only refuse a URL the built-in rules allow. It runs when a target or webhook is saved and again before every fire and delivery; at fire time a refusal comes before the claim, so the task stays `approved` (`reason: 'fire_url_not_allowed'`). A policy that throws refuses. A policy checks the URL, not the connection, so a hosted service that guards against DNS rebinding also passes a `fetchImpl` that checks the address it connects to.
+- **Fire caps.** A store may refuse a claim with `rate_limited_target` or `rate_limited_workspace` and a `retryAfterMs`. The task stays `approved`, nothing is sent, and the dispatch result carries `retryAfterMs` (`retry_after_ms` in the tool).
+- **Dispatch events.** `onEvent` gets one `dispatch_refused` or `dispatch_attempted` event per dispatch, with ids and outcome classes only, for an audit trail. An error it throws is logged and ignored.
+- **People and Agent profiles.** `addTarget`, `grant`, `approve` and `dispatch` take optional `createdByUserId`, `grantedByUserId`, `approvedByUserId` and `agentProfileId`, and pass them to the store. The local stores do not keep them.
+- **Delivery routing.** A store can route a delivery itself (`resolveDelivery`: where it goes and which profile the payload names) and a `SecretStore` can sign it with its own secret (`getDeliverySecret`).
+- **Webhook and secret in one write.** A store that keeps the signing secret on the webhook row implements `saveResultWebhook`; the service then never writes the secret to its `SecretStore`, so that `SecretStore` must read it back from the row (`getWebhookSecret` or `getDeliverySecret`). `setResultWebhook` also takes a caller's own secret (at least 32 characters).
+- **Provider events.** `failFromProviderEvent({ providerSessionId, failureReason, summary })` fails the live task of a provider session at once, for example when a Claude Code hook reports that the run stopped. Knowing the session id is the only proof, so a host that takes these events from the network should accept only fixed reasons and summaries and rate-limit the endpoint. The local stores support it; `providerSessionIdVariants` matches the `cse_` and `session_` forms of one session.
 
 ## Local identities
 
