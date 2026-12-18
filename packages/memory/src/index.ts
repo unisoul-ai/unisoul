@@ -71,6 +71,8 @@ export {
   CREATED_IN_PROJECT_REASON,
   MEMORY_DEFAULT_REASONS,
   MemoryEngine,
+  type MemoryAgent,
+  type MemoryDirectory,
   type MemoryMember,
   memorySnapshotSha256,
   type MemoryEngineOptions,
