@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Notion markup matches the hosted service.** `body_format: 'notion'` never changes fenced code blocks or inline code; `<br>` becomes a space (it was a newline, which split list items and table rows); `{color="..."}` block attributes are removed; `<mention-date>` becomes its dates; `<database url>` becomes a link; children indented under a toggle or callout lose one level of indent.
 - **Same behaviour as the hosted service.** These change what you see:
   - `sprint_merge` moves the tasks of completed source sprints too (ADR 0132). Completed sources stay completed and are marked merged; planned sources are archived as merged. A merged completed sprint can be merged again; an archived one cannot. Task revisions record `sprint_merge` unless you pass a reason. Up to 50 source sprints (was 20).
   - `board` counts the whole sprint, also when it shows one project, and orders tasks in a status by manual order, then priority, then most recent.

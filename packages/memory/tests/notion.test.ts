@@ -36,12 +36,31 @@ const FIXTURES: Array<{ name: string; input: string; output: string }> = [
     name: 'line breaks and colour spans',
     input:
       'Line one<br>Line two<br/><span color="red">Red text</span> and <span style="color:blue">blue</span>',
-    output: 'Line one\nLine two\nRed text and blue',
+    output: 'Line one Line two Red text and blue',
   },
   {
     name: 'unknown tags are kept as text',
     input: 'Keep <unknown-block id="1">this</unknown-block> and a < b > c.',
     output: 'Keep <unknown-block id="1">this</unknown-block> and a < b > c.',
+  },
+  {
+    name: 'fenced code and inline code are never changed',
+    input:
+      'Run <b>this</b>:\n```html\n<b>not bold</b><br>\n<toggle>x</toggle>\n```\nand `<i>literal</i>` stays, <i>this</i> does not.',
+    output:
+      'Run **this**:\n```html\n<b>not bold</b><br>\n<toggle>x</toggle>\n```\nand `<i>literal</i>` stays, *this* does not.',
+  },
+  {
+    name: 'colour attributes, date mentions and database links',
+    input:
+      '## Plan {color="blue"}\nDue <mention-date start="2026-01-16"/>, sprint <mention-date start="2026-01-05" end="2026-01-16"/>, see <database url="https://www.notion.so/Tasks-abc">Tasks</database>.',
+    output:
+      '## Plan\nDue 2026-01-16, sprint 2026-01-05 – 2026-01-16, see [Tasks](https://www.notion.so/Tasks-abc).',
+  },
+  {
+    name: 'indented toggle children lose one level',
+    input: '<toggle title="Steps">\n\t- One\n\t- Two\n</toggle>',
+    output: '### Steps\n\n- One\n- Two\n',
   },
   {
     name: 'nested emphasis',
@@ -67,6 +86,8 @@ describe('normalizeNotionMarkup', () => {
       const out = normalizeNotionMarkup(input);
       const words = input
         .replace(/<[^>]*>/g, ' ')
+        // Colour attributes are styling, not words.
+        .replace(/\{\s*color\s*=\s*"[^"]*"\s*\}/g, ' ')
         .split(/[^A-Za-z0-9]+/)
         .filter((word) => word.length > 2);
       for (const word of words) expect(out).toContain(word);

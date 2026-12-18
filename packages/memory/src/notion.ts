@@ -8,9 +8,14 @@
  * - `<toggle>`/`<details>` become a heading (from `<summary>` or the toggle's
  *   title attribute) followed by the content.
  * - `<callout>` becomes a blockquote.
- * - `<mention-page url="...">Title</mention-page>` (any `mention-*`) and
- *   `<page url="...">Title</page>` become Markdown links.
- * - `<br>` becomes a line break; colour `<span>`s and `<u>` keep only their text.
+ * - `<mention-page url="...">Title</mention-page>` (any `mention-*`),
+ *   `<page url="...">Title</page>` and `<database url="...">` become Markdown
+ *   links; `<mention-date start="..." end="...">` becomes its dates.
+ * - Children indented under a toggle or callout lose one level of indent.
+ * - `<br>` becomes a space (it is a soft break inside a block, and a newline
+ *   would split a list item or table row); colour `<span>`s and `<u>` keep only
+ *   their text; `{color="..."}` block attributes are removed.
+ * - Fenced code blocks and inline code are never changed.
  */
 
 const KNOWN_PAIRED = [
@@ -51,6 +56,54 @@ function wrap(marker: string, inner: string): string {
   return `${leading}${marker}${core}${marker}${trailing}`;
 }
 
+/** Remove one level of tab or 2-to-4-space indent from each line (Notion indents children). */
+function dedent(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^(\t| {2,4})/, ''))
+    .join('\n');
+}
+
+/**
+ * Swap fenced code blocks and inline code spans for placeholders, so nothing
+ * inside them is rewritten. Returns the protected text and a restore function.
+ */
+function protectCode(input: string): { text: string; restore: (text: string) => string } {
+  const saved: string[] = [];
+  const hold = (code: string): string => {
+    saved.push(code);
+    return `\uE001${saved.length - 1}\uE001`;
+  };
+  const lines = input.split('\n');
+  const out: string[] = [];
+  let fence: string | null = null;
+  let block: string[] = [];
+  for (const line of lines) {
+    const opener = /^\s*(```+|~~~+)/.exec(line);
+    if (fence === null && opener) {
+      fence = opener[1]!;
+      block = [line];
+      continue;
+    }
+    if (fence !== null) {
+      block.push(line);
+      if (line.trim().startsWith(fence)) {
+        out.push(hold(block.join('\n')));
+        fence = null;
+      }
+      continue;
+    }
+    out.push(line.replace(/(`+)(?:(?!\1)[^\n])+?\1(?!`)/g, (code) => hold(code)));
+  }
+  // An unclosed fence runs to the end, as in Markdown.
+  if (fence !== null) out.push(hold(block.join('\n')));
+  return {
+    text: out.join('\n'),
+    restore: (text) =>
+      text.replace(/\uE001(\d+)\uE001/g, (_m, index: string) => saved[Number(index)]!),
+  };
+}
+
 function quote(block: string): string {
   return block
     .trim()
@@ -85,17 +138,29 @@ function replacePairs(
 }
 
 export function normalizeNotionMarkup(markdown: string): string {
-  if (typeof markdown !== 'string' || !markdown.includes('<')) {
+  if (typeof markdown !== 'string' || !/[<{&]/.test(markdown)) {
     return markdown;
   }
-  let out = markdown.replace(/\r\n/g, '\n');
+  const code = protectCode(markdown.replace(/\r\n/g, '\n'));
+  let out = code.text;
 
-  // Line breaks.
-  out = out.replace(/<br\s*\/?>/gi, '\n');
+  // Soft line breaks inside a block.
+  out = out.replace(/<br\s*\/?>/gi, ' ');
+  // Block colour attributes: `Heading {color="blue"}`.
+  out = out.replace(/[ \t]*\{\s*color\s*=\s*"[^"]*"\s*\}/gi, '');
+  // Date mentions become their dates.
+  out = out.replace(
+    /<mention-date\b([^>]*?)\/?>(?:<\/mention-date\s*>)?/gi,
+    (all, attrs: string) => {
+      const start = attr(attrs, 'start');
+      const end = attr(attrs, 'end');
+      return start ? (end ? `${start} – ${end}` : start) : all;
+    },
+  );
 
   // Mentions and page links: <mention-page url="...">Title</mention-page>, self-closing too.
   out = out.replace(
-    /<(mention-[a-z-]+|page)(\s[^>]*)?\/>/gi,
+    /<(mention-[a-z-]+|page|database)(\s[^>]*)?\/>/gi,
     (all, _tag: string, attrs: string | undefined) => {
       const url = attr(attrs ?? '', 'url') ?? attr(attrs ?? '', 'href');
       const title = attr(attrs ?? '', 'title') ?? attr(attrs ?? '', 'name');
@@ -103,7 +168,7 @@ export function normalizeNotionMarkup(markdown: string): string {
       return `[${title ?? url}](${url})`;
     },
   );
-  out = replacePairs(out, ['mention-[a-z-]+'], (_tag, attrs, inner) => {
+  out = replacePairs(out, ['mention-[a-z-]+', 'database'], (_tag, attrs, inner) => {
     const url = attr(attrs, 'url') ?? attr(attrs, 'href');
     const text = inner.trim() || attr(attrs, 'title') || url || '';
     return url ? `[${text}](${url})` : inner;
@@ -128,7 +193,8 @@ export function normalizeNotionMarkup(markdown: string): string {
         return inner;
       case 'callout': {
         const icon = attr(attrs, 'icon');
-        return `\n${quote(`${icon ? `${icon} ` : ''}${inner.trim()}`)}\n`;
+        const body = dedent(inner.replace(/^\n+|\s+$/g, '')).trim();
+        return `\n${quote(`${icon ? `${icon} ` : ''}${body}`)}\n`;
       }
       case 'summary':
         return `\uE000summary\uE000${inner.trim()}\uE000`;
@@ -145,7 +211,7 @@ export function normalizeNotionMarkup(markdown: string): string {
           title = title || summary[1]!.trim();
           body = body.replace(summary[0], '');
         }
-        const content = body.replace(/^\n+|\n+$/g, '');
+        const content = dedent(body.replace(/^\n+|\n+$/g, ''));
         if (!title) {
           const lines = content.split('\n');
           title = lines.shift()?.trim() ?? '';
@@ -161,6 +227,7 @@ export function normalizeNotionMarkup(markdown: string): string {
   // Unpaired colour spans and stray closing tags of known wrappers: keep the text.
   out = out.replace(/<span(\s[^>]*)?>/gi, '').replace(/<\/span\s*>/gi, '');
   out = decodeEntities(out);
+  out = code.restore(out);
   // Tidy the blank lines the block conversions add, but keep content.
   out = out.replace(/\n{3,}/g, '\n\n');
   if (!markdown.startsWith('\n')) out = out.replace(/^\n+/, '');
