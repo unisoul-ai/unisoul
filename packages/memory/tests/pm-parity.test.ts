@@ -318,7 +318,7 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
     expect((await store.getBoard({ sprint: 'next' }, a)).sprint.id).toBe(ws2.id);
   });
 
-  it('G3: sprint_merge folds planned and completed sources and refuses active ones', async () => {
+  it('G3: sprint_merge folds planned and completed sources (ADR 0132) and refuses active ones', async () => {
     const { store, make: mk } = harness(make());
     const p1 = await mk(a, 'project', 'Alpha');
     const p2 = await mk(a, 'project', 'Beta');
@@ -359,21 +359,40 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
       { sourceSprintIds: [s1.id, s2.id, s3.id], targetSprintId: target.id },
       a,
     );
-    expect(merged.movedTaskIds).toEqual([t1.id]);
+    // Every source task moves, completed sources included.
+    expect(merged.movedTaskIds).toEqual([t1.id, t3.id]);
     const byId = new Map(merged.sources.map((s) => [s.id, s]));
     expect(byId.get(s1.id)).toMatchObject({ mergedIntoSprintId: target.id });
     expect(byId.get(s1.id)!.archivedAt).not.toBeNull();
     expect(byId.get(s2.id)).toMatchObject({ mergedIntoSprintId: target.id, archivedAt: null });
-    // Completed: marked merged, tasks stay.
-    expect(byId.get(s3.id)).toMatchObject({ mergedIntoSprintId: target.id, archivedAt: null });
-    expect((await store.getRecord(t3.id, a)).record.sprintId).toBe(s3.id);
-    expect((await store.getSprint({ sprintId: target.id }, a)).tasks).toHaveLength(2);
-    expect((await store.getHistory(t1.id, {}, a))[0]!.reason).toBe('Sprint MVP merged into MVP');
-    // Merging again is refused.
+    // Completed: marked merged, stays completed and not archived.
+    expect(byId.get(s3.id)).toMatchObject({
+      mergedIntoSprintId: target.id,
+      archivedAt: null,
+      status: 'completed',
+    });
+    expect((await store.getRecord(t3.id, a)).record.sprintId).toBe(target.id);
+    expect((await store.getSprint({ sprintId: target.id }, a)).tasks).toHaveLength(3);
+    // Task revisions record the action name when no reason is given.
+    expect((await store.getHistory(t1.id, {}, a))[0]!.reason).toBe('sprint_merge');
+    // An archived (merged planned) source is refused; a merged completed one may merge again.
     await expectMemoryError(
       store.mergeSprints({ sourceSprintIds: [s1.id], targetSprintId: target.id }, a),
       'sprint_rule_violation',
     );
+    const other = await store.createSprint({ name: 'Later' }, a);
+    const again = await store.mergeSprints(
+      { sourceSprintIds: [s3.id], targetSprintId: other.id, reason: 'Regroup' },
+      a,
+    );
+    expect(again.movedTaskIds).toEqual([]);
+    expect(again.sources[0]).toMatchObject({ mergedIntoSprintId: other.id });
+    const withReason = await store.mergeSprints(
+      { sourceSprintIds: [target.id], targetSprintId: other.id, reason: 'Regroup' },
+      a,
+    );
+    expect(withReason.movedTaskIds).toHaveLength(3);
+    expect((await store.getHistory(t1.id, {}, a))[0]!.reason).toBe('Regroup');
   });
 
   it('G4: batch imports a project, tasks, links and a sprint in one atomic call', async () => {
@@ -609,6 +628,74 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
       a,
     );
     expect([...page1.items, ...page2.items].map((hit) => hit.record.id)).toEqual(sorted);
+  });
+
+  it('hosted parity: assignee on the update change, board counts and order, scope all order', async () => {
+    const { store, make: mk, commit } = harness(make());
+    const project = await mk(a, 'project', 'Alpha');
+    const other = await mk(a, 'project', 'Beta');
+    const task = await mk(a, 'task', 'Pick me', { parentProjectId: project.id });
+
+    // An assignee-only update, given on the change itself.
+    const assigned = await commit(a, {
+      kind: 'update',
+      id: task.id,
+      expectedRevision: 1,
+      reason: 'Assign',
+      assignee: 'Riley',
+    });
+    expect(assigned.record.fields.assignee).toBe('Riley');
+    const both = await commit(a, {
+      kind: 'update',
+      id: task.id,
+      expectedRevision: 2,
+      reason: 'Assign and rename',
+      patch: { title: 'Picked' },
+      assignee: 'Sam',
+    });
+    expect(both.record).toMatchObject({ title: 'Picked', fields: { assignee: 'Sam' } });
+    await expectMemoryError(
+      commit(a, {
+        kind: 'update',
+        id: task.id,
+        expectedRevision: 3,
+        reason: 'Twice',
+        patch: { assignee: 'A' },
+        assignee: 'B',
+      }),
+      'validation_failed',
+    );
+
+    // The board shows one project but counts the whole sprint; priority orders a status.
+    const sprint = await store.createSprint({ name: 'Shared' }, a);
+    const low = await mk(a, 'task', 'Low', {
+      parentProjectId: project.id,
+      fields: { priority: 'low' },
+    });
+    const urgent = await mk(a, 'task', 'Urgent', {
+      parentProjectId: project.id,
+      fields: { priority: 'urgent' },
+    });
+    const elsewhere = await mk(a, 'task', 'Elsewhere', { parentProjectId: other.id });
+    await store.assignSprint(
+      { taskIds: [low.id, urgent.id, elsewhere.id], sprintId: sprint.id },
+      a,
+    );
+    const board = await store.getBoard({ sprintId: sprint.id, projectId: project.id }, a);
+    expect(board.sprint.counts.total).toBe(3);
+    const notStarted = board.columns.find((column) => column.status === 'not_started')!;
+    expect(notStarted.tasks.map((item) => item.task.id)).toEqual([urgent.id, low.id]);
+
+    // Every sprint: workspace sprints first, then grouped by project.
+    const projectSprint = await store.createSprint({ projectId: project.id, name: 'P1' }, a);
+    const otherSprint = await store.createSprint({ projectId: other.id, name: 'P2' }, a);
+    const later = await store.createSprint({ name: 'Later' }, a);
+    const all = await store.listSprints(undefined, { scope: 'all' }, a);
+    expect(all.slice(0, 2).map((item) => item.id)).toEqual([sprint.id, later.id]);
+    const grouped = [projectSprint, otherSprint].sort((x, y) =>
+      x.projectId! < y.projectId! ? -1 : 1,
+    );
+    expect(all.slice(2).map((item) => item.id)).toEqual(grouped.map((item) => item.id));
   });
 });
 
