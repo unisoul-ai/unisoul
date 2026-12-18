@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.0
 
 The engine runs on async storage, so the same rules run on SQLite locally and on Postgres in the hosted service. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly; `MemoryStore` and the tools are unchanged.

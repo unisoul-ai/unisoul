@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 Two more optional hooks for a hosted service. Local behaviour does not change:
 
-- A URL policy can answer `{ ok: false, retryable: true }` when it could not check a URL just now, for example when its host did not resolve. A result delivery is then retried with backoff (`network_error`) instead of failing for good (once its retries run out it fails as `network_error`). Saving a URL and firing still treat it as a refusal.
+- A URL policy can answer `{ ok: false, retryable: true }` when it could not check a URL just now, for example when its host did not resolve. A result delivery is then retried with backoff instead of failing for good, and fails as `network_error` only once its retries run out. Saving a URL and firing still treat it as a refusal.
 - `onDeliveryAttempt`: one `delivery_attempted` event per result webhook attempt in `deliverResults`, with ids, the HTTP status, the outcome class and the delivery's new status, for structured logs. It is waited on for at most a second; an error it throws is logged and ignored. New type `HandoffDeliveryEvent`.
 
 ## 0.3.0
