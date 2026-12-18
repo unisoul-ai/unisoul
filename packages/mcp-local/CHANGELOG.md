@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.0
 
 - Uses `@unisoul-ai/memory` 0.3.0: the memory tools pick up its changes (see that changelog). No other changes.
