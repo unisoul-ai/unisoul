@@ -12,6 +12,8 @@ Node.js 22.16 or later (it uses the built-in `node:sqlite`). ESM only. Licensed 
 
 Most people use handoff through the [local MCP server](../mcp-local) (`dispatch_task`, `get_dispatch_task`, `read_task` and `report_result`) and the [CLI](../cli) (`unisoul handoff ...`). Both use `~/.unisoul/handoff.db` by default.
 
+For an end-to-end example (Claude Code hands a task to a Claude Code routine, and a local receiver verifies the result), see the [Handoff walkthrough](https://github.com/unisoul-ai/unisoul/blob/main/docs/handoff-walkthrough.md).
+
 ## How it works
 
 - A **target** is a runner Agent and how to wake it: a Claude Code routine (`claude_code_routine`, experimental) or any HTTP endpoint (`signed_webhook`). The target's `agentConnectionId` is the runner: the only Agent that may read and report its tasks.
