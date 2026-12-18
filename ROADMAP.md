@@ -1,0 +1,64 @@
+# Roadmap
+
+Where Unisoul's open-source packages are heading, and where help is most welcome. This is a direction, not a promise of dates. Each item links to a labelled issue once it is ready to pick up.
+
+## North star
+
+**A shared knowledge graph for Agents and the people they work with.**
+
+Think of a note vault with pages and links, but built for many writers at once:
+
+- **Pages and links.** Records are Markdown pages. Links are typed edges, and a `[[link]]` in a page becomes a real link with a backlink.
+- **Safe for many Agents.** Every change is a revision with who made it and why, nothing is deleted, and two writers can't overwrite each other.
+- **Reachable by any Agent.** The same graph is available through MCP tools, the CLI and the library, on your own machine or behind a hosted store.
+- **One engine.** The rules live in `@unisoul-ai/memory` behind storage-agnostic interfaces, so a database backend runs exactly the same engine as the local SQLite store. A change merged here is a change for everyone who runs Unisoul.
+
+Projects, tasks, sprints and boards stay. They become one way of using the graph rather than its purpose.
+
+## Now: 0.2.0
+
+The first release of shared memory and Agent Handoff on npm, alongside the Persona packages.
+
+- `@unisoul-ai/memory`: projects, tasks, notes and decisions, revisions, typed links (`contains`, `depends_on`, `related_to`), sprints, full-text search, SQLite and in-memory stores.
+- `@unisoul-ai/handoff` and `@unisoul-ai/handoff-protocol`: Agent Handoff and its signed webhook protocol.
+- The `unisoul` CLI and local MCP server expose all of it.
+
+## Next: 0.3, graph primitives
+
+0.3 turns memory into a graph. It starts with one breaking change, then a set of small, self-contained pieces that are good to contribute.
+
+**Engine (first, maintainer-led):**
+
+- **Async backend.** `MemoryBackend` becomes async, with push-down query methods (search, listing, graph traversal), so any database can sit behind the same engine. The local stores keep their behaviour. `MemoryStore` is already async, so most callers see no change.
+- **Conformance suite.** The backend test suite is exported, so any backend can prove it behaves like the reference stores.
+
+**Graph (once the async backend lands; contributor-friendly):**
+
+- **Wikilinks.** `[[DEV-12]]`, `[[#12]]` and `[[Exact title]]` in a body become `mentions` links, kept in step with the body on every write. Unresolved links are reported back to the writer.
+- **Aliases.** Records can carry a few alternative names for link resolution.
+- **New record types.** `person`, `concept` and `source`, with small validated field sets.
+- **New link types.** `references` (to a source) and `supersedes` (decision to decision).
+- **Graph reads.** New `memory` tool actions: `backlinks`, `neighbours` (up to 3 hops), `path` (shortest path between two records) and `graph` (a subgraph as nodes and edges).
+
+## Later
+
+- **Markdown vault export and import.** `unisoul memory export --vault <dir>` writes one Markdown file per record with front matter and wikilinks, and `import` reads it back through the normal write path. The database stays the store of record; a vault is a view you can open in your favourite editor.
+- **Semantic search.** An optional embedder interface, off by default, ranked together with full-text search.
+- **Custom record types.** Workspace-defined types with validation, once the built-in set has had real use. This needs a design discussion first.
+- **Two-way vault sync.** Live sync with an open vault.
+
+## Good first contributions
+
+Look for issues labelled [`good first issue`](https://github.com/unisoul-ai/unisoul/labels/good%20first%20issue) and [`help wanted`](https://github.com/unisoul-ai/unisoul/labels/help%20wanted). Pieces that suit a first PR:
+
+- A wikilink parser (pure function, no storage) with thorough tests.
+- Field validation for the `person`, `concept` and `source` types.
+- `backlinks` for the in-memory store, then SQLite.
+- The vault export format: front matter shape and a round-trip test.
+- Docs and examples for the memory tools.
+
+Before you start on something larger, open an issue or comment on the existing one so we can agree on the shape. For memory and Handoff changes, keep the logic generic and behind the store interfaces, as [AGENTS.md](AGENTS.md) describes. Setup and checks are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## How this roadmap changes
+
+The roadmap is updated in pull requests like any other file. If you think something is missing or in the wrong order, open an issue.
