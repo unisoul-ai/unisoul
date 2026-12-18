@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Depends on `@unisoul-ai/handoff` 0.2.1, so the `dispatch_task` tool can return `retry_after_ms` when a store enforces fire caps (the local stores do not). Otherwise released unchanged with the other packages.
+
 ## 0.2.0
 
 0.2.0 and 0.3.0 were tagged in this changelog but never published; their changes are folded in here. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.

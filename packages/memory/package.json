@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Shared Agent memory: projects, tasks, notes and decisions with revisions, links, sprints and search. A local SQLite store, an in-memory store and transport-agnostic memory tools. No Unisoul account.",
   "license": "Apache-2.0",

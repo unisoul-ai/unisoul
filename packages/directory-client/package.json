@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/directory-client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Read-only client for the Unisoul public directory API (/public/v1): listings, personas, soul.md, skills and verified skill bundle downloads. Ships contract fixtures for offline use.",
   "license": "Apache-2.0",

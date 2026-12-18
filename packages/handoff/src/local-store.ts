@@ -10,6 +10,7 @@ import {
   WEBHOOK_RETRY_BACKOFF_MS,
 } from '@unisoul-ai/handoff-protocol';
 import type { HandoffBackend } from './backend.js';
+import { matchesProviderSession, providerSessionIdVariants } from './sessions.js';
 import type {
   ClaimTaskResult,
   CreateTargetInput,
@@ -41,6 +42,9 @@ export interface LocalHandoffStoreOptions {
   /** Workspace id written on every row. Defaults to LOCAL_WORKSPACE_ID. */
   workspaceId?: string;
 }
+
+/** Statuses a provider event may fail a task from: the provider started the run. */
+const PROVIDER_EVENT_LIVE_STATUSES = ['fired', 'running'] as const;
 
 const FIRE_OUTCOME: Record<FinishClaimInput['status'], HandoffFireOutcome> = {
   fired: 'accepted',
@@ -120,7 +124,12 @@ export class LocalHandoffStore implements HandoffStore {
 
   // ----------------------------------------------------------------- grants
 
-  grant(input: { targetId: string; granteeAgentConnectionId: string }): Promise<HandoffGrant> {
+  /** `grantedByUserId` is not kept locally. */
+  grant(input: {
+    targetId: string;
+    granteeAgentConnectionId: string;
+    grantedByUserId?: string | null;
+  }): Promise<HandoffGrant> {
     return this.run((backend) => {
       if (!backend.getTarget(input.targetId)) {
         throw new HandoffError('target_not_found', 'No handoff target with that id.');
@@ -194,7 +203,12 @@ export class LocalHandoffStore implements HandoffStore {
     return this.run((backend) => backend.listTasks(options));
   }
 
-  approveTask(id: string, now = new Date()): Promise<HandoffTask | undefined> {
+  /** `approvedByUserId` is not kept locally. */
+  approveTask(
+    id: string,
+    now = new Date(),
+    _approvedByUserId?: string | null,
+  ): Promise<HandoffTask | undefined> {
     return this.run((backend) => {
       const task = backend.getTask(id);
       if (task?.status !== 'draft') return undefined;
@@ -320,6 +334,38 @@ export class LocalHandoffStore implements HandoffStore {
         status: input.status,
         result: input.result,
         resultPrUrl: input.prUrl,
+        failureReason: input.failureReason,
+        reportedAt: now,
+        updatedAt: now,
+      };
+      backend.updateTask(updated);
+      this.enqueueFinished(backend, updated, now);
+      return updated;
+    });
+  }
+
+  failTaskFromProviderEvent(input: {
+    providerSessionId: string;
+    failureReason: string;
+    result: Record<string, unknown>;
+    now?: Date;
+  }): Promise<HandoffTask | undefined> {
+    const variants = providerSessionIdVariants(input.providerSessionId);
+    if (variants.length === 0) return Promise.resolve(undefined);
+    return this.run((backend) => {
+      // The newest fire wins when one session somehow names two live tasks.
+      const live = PROVIDER_EVENT_LIVE_STATUSES.flatMap((status) =>
+        backend.listTasks({ status, limit: 10_000 }),
+      )
+        .filter((task) => matchesProviderSession(task, variants))
+        .sort((a, b) => (b.firedAt?.getTime() ?? 0) - (a.firedAt?.getTime() ?? 0));
+      const task = live[0];
+      if (!task) return undefined;
+      const now = input.now ?? new Date();
+      const updated: HandoffTask = {
+        ...task,
+        status: 'failed',
+        result: input.result,
         failureReason: input.failureReason,
         reportedAt: now,
         updatedAt: now,

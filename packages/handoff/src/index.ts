@@ -6,6 +6,7 @@ export type {
   FinishClaimInput,
   HandoffStore,
   ListTasksOptions,
+  ResolvedDelivery,
 } from './store.js';
 export type { HandoffBackend } from './backend.js';
 export { LocalHandoffStore, type LocalHandoffStoreOptions } from './local-store.js';
@@ -55,8 +56,17 @@ export {
   type DispatchCallResult,
   type DispatchOutcome,
   type DispatchRefusalReason,
+  type HandoffEvent,
   type HandoffServiceOptions,
+  type HandoffUrlPolicy,
+  type HandoffUrlVerdict,
 } from './service.js';
+export {
+  PROVIDER_SESSION_ID_PREFIXES,
+  matchesProviderSession,
+  normalizeProviderSessionId,
+  providerSessionIdVariants,
+} from './sessions.js';
 export { HANDOFF_RUNNER_INTERVAL_MS, startHandoffRunner, type HandoffRunner } from './runner.js';
 export { openLocalHandoff } from './local.js';
 export {
