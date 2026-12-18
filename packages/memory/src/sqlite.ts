@@ -742,15 +742,16 @@ export class SqliteBackend implements MemoryBackend {
     return this.prepare(sql).all(...params) as Record<string, unknown>[];
   }
 
-  transaction<T>(fn: () => T): T {
+  async transaction<T>(_workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>): Promise<T> {
     if (this.depth > 0) {
-      return fn();
+      return fn(this);
     }
     // IMMEDIATE takes the write lock up front, so two processes on one file serialise.
+    // Within a process, the store runs one operation at a time (concurrency 'serial').
     this.db.exec('BEGIN IMMEDIATE');
     this.depth += 1;
     try {
-      const result = fn();
+      const result = await fn(this);
       this.db.exec('COMMIT');
       return result;
     } catch (error) {

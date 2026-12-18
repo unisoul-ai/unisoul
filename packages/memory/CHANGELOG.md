@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Async storage backends.** `MemoryBackend` methods may return promises, so the engine can run on a networked database such as Postgres. `transaction(workspaceId, fn)` now passes `fn` a transaction handle and awaits it; a backend must serialize writes to one workspace. New optional `concurrency` (`serial`, the default, or `concurrent`). The SQLite and in-memory backends keep answering synchronously. `LocalMemoryStore` runs operations one at a time on a `serial` backend, as before, and lets them overlap on a `concurrent` one. `close()` waits for queued operations. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly: `MemoryEngine` methods are now async. `MemoryStore` is unchanged.
+
 ## 0.2.0
 
 First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.

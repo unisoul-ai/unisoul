@@ -1,9 +1,10 @@
 /**
- * The memory rules, shared by every local store: validation, optimistic
- * concurrency, revisions, the link rules, sprints, search and history. It runs
- * on a synchronous MemoryBackend, so a write either fully commits or leaves
- * nothing behind.
+ * The memory rules, shared by every store: validation, optimistic concurrency,
+ * revisions, the link rules, sprints, search and history. It runs on a
+ * MemoryBackend; every write runs in one backend transaction, so it either
+ * fully commits or leaves nothing behind.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { MemoryBackend } from './backend.js';
 import {
@@ -340,6 +341,8 @@ export class MemoryEngine {
   private readonly newId: () => string;
   readonly webBaseUrl: string | null;
   private readonly members: MemoryEngineOptions['members'];
+  /** The transaction handle of the write running in this async context. */
+  private readonly txContext = new AsyncLocalStorage<MemoryBackend>();
 
   constructor(
     readonly backend: MemoryBackend,
@@ -364,21 +367,42 @@ export class MemoryEngine {
     return new Date(now);
   }
 
-  private write<T>(fn: (now: Date) => T): T {
-    return this.backend.transaction(() => fn(this.tick()));
+  /** The backend, or the open transaction when called inside a write. */
+  private get db(): MemoryBackend {
+    return this.txContext.getStore() ?? this.backend;
+  }
+
+  /**
+   * Run `fn` in one backend transaction. A write inside a write joins the open
+   * transaction, so a batch is all-or-nothing.
+   */
+  private async write<T>(workspaceId: string, fn: (now: Date) => Promise<T>): Promise<T> {
+    if (this.txContext.getStore()) {
+      return fn(this.tick());
+    }
+    return this.backend.transaction(workspaceId, (tx) =>
+      this.txContext.run(tx, () => fn(this.tick())),
+    );
   }
 
   // ------------------------------------------------------------- record writes
 
-  commitChange(workspaceId: string, actor: Actor, input: CommitChangeInput): CommitResult {
-    return this.presentCommit(workspaceId, this.commitRaw(workspaceId, actor, input?.change));
+  async commitChange(
+    workspaceId: string,
+    actor: Actor,
+    input: CommitChangeInput,
+  ): Promise<CommitResult> {
+    return await this.presentCommit(
+      workspaceId,
+      await this.commitRaw(workspaceId, actor, input?.change),
+    );
   }
 
-  private commitRaw(
+  private async commitRaw(
     workspaceId: string,
     actor: Actor,
     change: CommitChangeInput['change'],
-  ): CommitResult {
+  ): Promise<CommitResult> {
     if (!change || typeof change !== 'object') {
       throw new MemoryError('validation_failed', 'change is required.', { field: 'change' });
     }
@@ -407,14 +431,18 @@ export class MemoryEngine {
         }
         const assignee = this.assigneeArg(content.type, change.assignee, content.fields);
         if (change.parentProjectId === undefined || change.parentProjectId === null) {
-          return this.write((now) => {
+          return await this.write(workspaceId, async (now) => {
             if (sprintId) {
-              this.assertSprintTakesTasks(this.loadSprint(workspaceId, sprintId), null);
+              this.assertSprintTakesTasks(await this.loadSprint(workspaceId, sprintId), null);
             }
-            return this.create(workspaceId, actor, content, sprintId, now, { key, assignee });
+            return await this.create(workspaceId, actor, content, sprintId, now, { key, assignee });
           });
         }
-        const parentId = this.recordId(workspaceId, change.parentProjectId, 'parent_project_id');
+        const parentId = await this.recordId(
+          workspaceId,
+          change.parentProjectId,
+          'parent_project_id',
+        );
         if (content.type === 'project') {
           throw new MemoryError(
             'link_rule_violation',
@@ -422,12 +450,22 @@ export class MemoryEngine {
             { field: 'parent_project_id' },
           );
         }
-        return this.write((now) =>
-          this.createInProject(workspaceId, actor, content, parentId, sprintId, now, assignee),
+        return await this.write(
+          workspaceId,
+          async (now) =>
+            await this.createInProject(
+              workspaceId,
+              actor,
+              content,
+              parentId,
+              sprintId,
+              now,
+              assignee,
+            ),
         );
       }
       case 'update': {
-        const id = this.recordId(workspaceId, change.id, 'id');
+        const id = await this.recordId(workspaceId, change.id, 'id');
         const expected = normalizeExpectedRevision(change.expectedRevision, true)!;
         const reason = normalizeReason(change.reason, true)!;
         const moveSprint = change.sprintId !== undefined;
@@ -444,9 +482,9 @@ export class MemoryEngine {
         if (!(moveSprint && patchEmpty)) {
           assertUpdatePatchShape(change.patch);
         }
-        return this.write((now) =>
+        return await this.write(workspaceId, async (now) =>
           moveSprint
-            ? this.updateWithSprint(
+            ? await this.updateWithSprint(
                 workspaceId,
                 actor,
                 id,
@@ -456,34 +494,41 @@ export class MemoryEngine {
                 targetSprintId,
                 now,
               )
-            : this.update(workspaceId, actor, id, expected, reason, change, now),
+            : await this.update(workspaceId, actor, id, expected, reason, change, now),
         );
       }
       case 'archive':
       case 'unarchive': {
-        const id = this.recordId(workspaceId, change.id, 'id');
+        const id = await this.recordId(workspaceId, change.id, 'id');
         const expected = normalizeExpectedRevision(change.expectedRevision, false);
         const reason = normalizeReason(change.reason, true)!;
-        return this.write((now) =>
-          this.setArchived(workspaceId, actor, id, expected, reason, change, now),
+        return await this.write(
+          workspaceId,
+          async (now) =>
+            await this.setArchived(workspaceId, actor, id, expected, reason, change, now),
         );
       }
       case 'link': {
-        const ends = this.parseLinkEnds(workspaceId, change);
+        const ends = await this.parseLinkEnds(workspaceId, change);
         const reason = normalizeReason(change.reason, false);
         if (change.replaceParent !== undefined && typeof change.replaceParent !== 'boolean') {
           throw new MemoryError('validation_failed', 'replaceParent must be true or false.', {
             field: 'replaceParent',
           });
         }
-        return this.write((now) =>
-          this.link(workspaceId, actor, ends, reason, change.replaceParent === true, now),
+        return await this.write(
+          workspaceId,
+          async (now) =>
+            await this.link(workspaceId, actor, ends, reason, change.replaceParent === true, now),
         );
       }
       case 'unlink': {
-        const ends = this.parseLinkEnds(workspaceId, change);
+        const ends = await this.parseLinkEnds(workspaceId, change);
         const reason = normalizeReason(change.reason, true)!;
-        return this.write((now) => this.unlink(workspaceId, actor, ends, reason, now));
+        return await this.write(
+          workspaceId,
+          async (now) => await this.unlink(workspaceId, actor, ends, reason, now),
+        );
       }
       default:
         throw new MemoryError(
@@ -500,13 +545,13 @@ export class MemoryEngine {
    * A record id from a uuid, `KEY-n`, `#n`, `n` or a project key. Numbers are
    * unique per workspace, so a ref with an old project key still finds the record.
    */
-  recordId(workspaceId: string, value: unknown, field: string): string {
+  async recordId(workspaceId: string, value: unknown, field: string): Promise<string> {
     const ref = parseMemoryRecordRef(value, field);
     if ('id' in ref) return ref.id;
     if ('projectKey' in ref) {
-      const project = this.backend
-        .listRecords(workspaceId, { type: 'project', includeArchived: true })
-        .find((record) => record.key === ref.projectKey);
+      const project = (
+        await this.db.listRecords(workspaceId, { type: 'project', includeArchived: true })
+      ).find((record) => record.key === ref.projectKey);
       if (!project) {
         throw new MemoryError(
           'not_found',
@@ -516,7 +561,7 @@ export class MemoryEngine {
       }
       return project.id;
     }
-    const found = this.backend.getRecordByNumber(workspaceId, ref.number);
+    const found = await this.db.getRecordByNumber(workspaceId, ref.number);
     if (!found) {
       throw new MemoryError(
         'not_found',
@@ -531,32 +576,64 @@ export class MemoryEngine {
   }
 
   /** The readable ref: `<project key>-<number>` inside a project, else `#<number>`. */
-  private refOf(workspaceId: string, record: MemoryRecord): string | null {
+  /** `recordId` for each value, duplicates dropped, first-seen order. */
+  private async recordIds(
+    workspaceId: string,
+    values: readonly unknown[],
+    field: string,
+  ): Promise<string[]> {
+    const ids: string[] = [];
+    for (const value of values) {
+      const id = await this.recordId(workspaceId, value, field);
+      if (!ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  }
+
+  private async presentAll(
+    workspaceId: string,
+    records: readonly MemoryRecord[],
+  ): Promise<MemoryRecord[]> {
+    const out: MemoryRecord[] = [];
+    for (const record of records) out.push(await this.present(workspaceId, record));
+    return out;
+  }
+
+  private async presentSprints<T extends MemorySprint>(
+    workspaceId: string,
+    sprints: readonly T[],
+  ): Promise<T[]> {
+    const out: T[] = [];
+    for (const sprint of sprints) out.push(await this.presentSprint(workspaceId, sprint));
+    return out;
+  }
+
+  private async refOf(workspaceId: string, record: MemoryRecord): Promise<string | null> {
     if (record.number === null || record.number === undefined) return null;
     if (record.type !== 'project') {
-      const parentId = this.projectIdOf(workspaceId, record.id);
-      const parent = parentId ? this.backend.getRecord(workspaceId, parentId) : null;
+      const parentId = await this.projectIdOf(workspaceId, record.id);
+      const parent = parentId ? await this.db.getRecord(workspaceId, parentId) : null;
       if (parent?.key) return `${parent.key}-${record.number}`;
     }
     return `#${record.number}`;
   }
 
   /** A record as callers see it: with its ref and, when configured, its url. */
-  present(workspaceId: string, record: MemoryRecord): MemoryRecord {
-    const out: MemoryRecord = { ...record, ref: this.refOf(workspaceId, record) };
+  async present(workspaceId: string, record: MemoryRecord): Promise<MemoryRecord> {
+    const out: MemoryRecord = { ...record, ref: await this.refOf(workspaceId, record) };
     if (this.webBaseUrl) out.url = memoryRecordUrl(this.webBaseUrl, record.id);
     return out;
   }
 
-  private presentCommit(workspaceId: string, result: CommitResult): CommitResult {
-    return { ...result, record: this.present(workspaceId, result.record) };
+  private async presentCommit(workspaceId: string, result: CommitResult): Promise<CommitResult> {
+    return { ...result, record: await this.present(workspaceId, result.record) };
   }
 
   /** A sprint as callers see it: with its label and, when configured, its url. */
-  presentSprint<T extends MemorySprint>(workspaceId: string, sprint: T): T {
+  async presentSprint<T extends MemorySprint>(workspaceId: string, sprint: T): Promise<T> {
     let first = false;
     if (sprint.status === 'planned' && !sprint.archivedAt) {
-      const planned = this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
+      const planned = await this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
       first = planned[0]?.id === sprint.id;
     }
     const out: T = { ...sprint, label: memorySprintLabel(sprint.status, first) };
@@ -597,10 +674,10 @@ export class MemoryEngine {
   }
 
   /** The stored columns for an assignee: the name in fields.assignee and at most one link. */
-  private resolveAssignee(
+  private async resolveAssignee(
     workspaceId: string,
     assignee: NormalizedAssignee,
-  ): { name: string | null; userId: string | null; agentId: string | null } {
+  ): Promise<{ name: string | null; userId: string | null; agentId: string | null }> {
     switch (assignee.kind) {
       case 'none':
         return { name: null, userId: null, agentId: null };
@@ -619,12 +696,12 @@ export class MemoryEngine {
       }
       default: {
         const known =
-          this.backend
-            .listRevisionAgents(workspaceId)
-            .find((agent) => agent.agentConnectionId === assignee.id)?.name ??
-          this.backend
-            .listRecords(workspaceId, { type: 'task', includeArchived: true })
-            .find((task) => task.assigneeAgentConnectionId === assignee.id)?.fields.assignee;
+          (await this.db.listRevisionAgents(workspaceId)).find(
+            (agent) => agent.agentConnectionId === assignee.id,
+          )?.name ??
+          (await this.db.listRecords(workspaceId, { type: 'task', includeArchived: true })).find(
+            (task) => task.assigneeAgentConnectionId === assignee.id,
+          )?.fields.assignee;
         const name = assignee.name ?? (typeof known === 'string' ? known : null);
         if (!name) {
           throw new MemoryError(
@@ -643,13 +720,13 @@ export class MemoryEngine {
   }
 
   /** Apply an assignee to content and extras. */
-  private applyAssignee(
+  private async applyAssignee(
     workspaceId: string,
     content: MemoryRecordContent,
     extras: RecordExtras,
     assignee: NormalizedAssignee,
-  ): void {
-    const resolved = this.resolveAssignee(workspaceId, assignee);
+  ): Promise<void> {
+    const resolved = await this.resolveAssignee(workspaceId, assignee);
     const fields = { ...content.fields };
     if (resolved.name === null) delete fields.assignee;
     else fields.assignee = resolved.name;
@@ -658,14 +735,29 @@ export class MemoryEngine {
     extras.assigneeAgentConnectionId = resolved.agentId;
   }
 
-  private projectKeyTaken(workspaceId: string, key: string, exceptId: string | null): boolean {
-    return this.backend
-      .listRecords(workspaceId, { type: 'project', includeArchived: true })
-      .some((project) => project.key === key && project.id !== exceptId);
+  /** Keys of every project in the workspace except `exceptId`, archived included. */
+  private async projectKeys(workspaceId: string, exceptId: string | null): Promise<Set<string>> {
+    const projects = await this.db.listRecords(workspaceId, {
+      type: 'project',
+      includeArchived: true,
+    });
+    return new Set(
+      projects
+        .filter((project) => project.id !== exceptId && project.key)
+        .map((project) => project.key!),
+    );
   }
 
-  private loadRecord(workspaceId: string, id: string): MemoryRecord {
-    const found = this.backend.getRecord(workspaceId, id);
+  private async projectKeyTaken(
+    workspaceId: string,
+    key: string,
+    exceptId: string | null,
+  ): Promise<boolean> {
+    return (await this.projectKeys(workspaceId, exceptId)).has(key);
+  }
+
+  private async loadRecord(workspaceId: string, id: string): Promise<MemoryRecord> {
+    const found = await this.db.getRecord(workspaceId, id);
     if (!found) {
       throw new MemoryError('not_found', 'No memory record with that id in this workspace.', {
         id,
@@ -694,16 +786,16 @@ export class MemoryEngine {
     }
   }
 
-  private writeRevision(
+  private async writeRevision(
     workspaceId: string,
     actor: Actor,
     record: MemoryRecord,
     kind: MemoryRevisionKind,
     reason: string | null,
     now: Date,
-  ): void {
+  ): Promise<void> {
     const snapshot = snapshotOf(record);
-    this.backend.insertRevision(workspaceId, {
+    await this.db.insertRevision(workspaceId, {
       id: this.newId(),
       recordId: record.id,
       revision: record.revision,
@@ -719,19 +811,19 @@ export class MemoryEngine {
     });
   }
 
-  private create(
+  private async create(
     workspaceId: string,
     actor: Actor,
     input: MemoryRecordContent,
     sprintId: string | null,
     now: Date,
     options: { key?: string | null; assignee?: NormalizedAssignee | undefined } = {},
-  ): CommitResult {
+  ): Promise<CommitResult> {
     const content: MemoryRecordContent = { ...input };
     const extras: RecordExtras = {};
     if (content.type === 'project') {
       if (options.key) {
-        if (this.projectKeyTaken(workspaceId, options.key, null)) {
+        if (await this.projectKeyTaken(workspaceId, options.key, null)) {
           throw new MemoryError(
             'validation_failed',
             `Another project already uses the key ${options.key}. Pick another key.`,
@@ -740,19 +832,18 @@ export class MemoryEngine {
         }
         extras.key = options.key;
       } else {
-        extras.key = dedupeProjectKey(deriveProjectKey(content.title), (key) =>
-          this.projectKeyTaken(workspaceId, key, null),
-        );
+        const taken = await this.projectKeys(workspaceId, null);
+        extras.key = dedupeProjectKey(deriveProjectKey(content.title), (key) => taken.has(key));
       }
     }
     if (options.assignee) {
-      this.applyAssignee(workspaceId, content, extras, options.assignee);
+      await this.applyAssignee(workspaceId, content, extras, options.assignee);
     }
     const record: MemoryRecord = {
       id: this.newId(),
       workspaceId,
       ...content,
-      number: this.backend.allocateRecordNumber(workspaceId),
+      number: await this.db.allocateRecordNumber(workspaceId),
       key: extras.key ?? null,
       assigneeUserId: extras.assigneeUserId ?? null,
       assigneeAgentConnectionId: extras.assigneeAgentConnectionId ?? null,
@@ -768,8 +859,8 @@ export class MemoryEngine {
       archivedAt: null,
       sprintId,
     };
-    this.backend.insertRecord(record);
-    this.writeRevision(workspaceId, actor, record, 'create', null, now);
+    await this.db.insertRecord(record);
+    await this.writeRevision(workspaceId, actor, record, 'create', null, now);
     return { record, revision: record.revision };
   }
 
@@ -778,7 +869,7 @@ export class MemoryEngine {
    * with the link rules, then the record, its revision 1 and the active
    * contains link are written together. The parent's revision is not bumped.
    */
-  private createInProject(
+  private async createInProject(
     workspaceId: string,
     actor: Actor,
     content: MemoryRecordContent,
@@ -786,15 +877,15 @@ export class MemoryEngine {
     sprintId: string | null,
     now: Date,
     assignee?: NormalizedAssignee,
-  ): CommitResult {
+  ): Promise<CommitResult> {
     if (sprintId) {
-      this.assertSprintTakesTasks(this.loadSprint(workspaceId, sprintId), parentId);
+      this.assertSprintTakesTasks(await this.loadSprint(workspaceId, sprintId), parentId);
     }
-    const parent = this.loadRecord(workspaceId, parentId);
+    const parent = await this.loadRecord(workspaceId, parentId);
     this.assertNotArchived(parent);
     this.assertCanContain(parent, content.type);
-    const created = this.create(workspaceId, actor, content, sprintId, now, { assignee });
-    const link = this.insertLink(
+    const created = await this.create(workspaceId, actor, content, sprintId, now, { assignee });
+    const link = await this.insertLink(
       workspaceId,
       actor,
       { fromId: parent.id, toId: created.record.id, linkType: 'contains' },
@@ -804,7 +895,7 @@ export class MemoryEngine {
     return { ...created, link };
   }
 
-  private saveRecord(
+  private async saveRecord(
     actor: Actor,
     current: MemoryRecord,
     next: MemoryRecordContent,
@@ -812,7 +903,7 @@ export class MemoryEngine {
     now: Date,
     sprint: { id: string | null } | null = null,
     extras: RecordExtras = {},
-  ): MemoryRecord {
+  ): Promise<MemoryRecord> {
     const record: MemoryRecord = {
       ...current,
       ...extras,
@@ -829,11 +920,11 @@ export class MemoryEngine {
       archivedAt: archived === 'set' ? now : archived === 'clear' ? null : current.archivedAt,
       sprintId: sprint ? sprint.id : (current.sprintId ?? null),
     };
-    this.backend.updateRecord(record);
+    await this.db.updateRecord(record);
     return record;
   }
 
-  private update(
+  private async update(
     workspaceId: string,
     actor: Actor,
     id: string,
@@ -841,22 +932,22 @@ export class MemoryEngine {
     reason: string,
     change: MemoryUpdateChange,
     now: Date,
-  ): CommitResult {
-    const current = this.loadRecord(workspaceId, id);
+  ): Promise<CommitResult> {
+    const current = await this.loadRecord(workspaceId, id);
     this.assertRevision(current, expected);
     this.assertNotArchived(current);
-    const { next, extras } = this.patched(workspaceId, current, change.patch!);
-    const record = this.saveRecord(actor, current, next, 'keep', now, null, extras);
-    this.writeRevision(workspaceId, actor, record, 'update', reason, now);
+    const { next, extras } = await this.patched(workspaceId, current, change.patch!);
+    const record = await this.saveRecord(actor, current, next, 'keep', now, null, extras);
+    await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
     return { record, revision: record.revision };
   }
 
   /** Content and extras after an update patch: fields, key and assignee rules applied. */
-  private patched(
+  private async patched(
     workspaceId: string,
     current: MemoryRecord,
     patch: MemoryUpdatePatch,
-  ): { next: MemoryRecordContent; extras: RecordExtras } {
+  ): Promise<{ next: MemoryRecordContent; extras: RecordExtras }> {
     const next = applyUpdatePatch(contentOf(current), patch);
     const extras: RecordExtras = {};
     if (patch.key !== undefined) {
@@ -866,7 +957,7 @@ export class MemoryEngine {
         });
       }
       const key = normalizeProjectKey(patch.key, 'patch.key');
-      if (this.projectKeyTaken(workspaceId, key, current.id)) {
+      if (await this.projectKeyTaken(workspaceId, key, current.id)) {
         throw new MemoryError(
           'validation_failed',
           `Another project already uses the key ${key}. Pick another key.`,
@@ -878,7 +969,7 @@ export class MemoryEngine {
     const fieldsPatch = patch.fields as Record<string, unknown> | undefined;
     const assignee = this.assigneeArg(current.type, patch.assignee, fieldsPatch);
     if (assignee) {
-      this.applyAssignee(workspaceId, next, extras, assignee);
+      await this.applyAssignee(workspaceId, next, extras, assignee);
     } else if (fieldsPatch && fieldsPatch.assignee !== undefined) {
       // Free text (or null) through fields.assignee drops any link.
       extras.assigneeUserId = null;
@@ -887,7 +978,7 @@ export class MemoryEngine {
     return { next, extras };
   }
 
-  private setArchived(
+  private async setArchived(
     workspaceId: string,
     actor: Actor,
     id: string,
@@ -895,8 +986,8 @@ export class MemoryEngine {
     reason: string,
     change: MemoryArchiveChange | MemoryUnarchiveChange,
     now: Date,
-  ): CommitResult {
-    const current = this.loadRecord(workspaceId, id);
+  ): Promise<CommitResult> {
+    const current = await this.loadRecord(workspaceId, id);
     this.assertRevision(current, expected);
     const hasArchivedStatus = MEMORY_TYPES_WITH_ARCHIVED_STATUS.includes(current.type);
     const next = contentOf(current);
@@ -914,27 +1005,27 @@ export class MemoryEngine {
         );
       }
       if (hasArchivedStatus) {
-        const earlier = this.backend
-          .listRevisions(workspaceId, current.id)
-          .find((revision) => revision.snapshot.status !== MEMORY_ARCHIVED_STATUS);
+        const earlier = (await this.db.listRevisions(workspaceId, current.id)).find(
+          (revision) => revision.snapshot.status !== MEMORY_ARCHIVED_STATUS,
+        );
         next.status = earlier?.snapshot.status ?? MEMORY_DEFAULT_STATUS[current.type];
       }
     }
-    const record = this.saveRecord(
+    const record = await this.saveRecord(
       actor,
       current,
       next,
       change.kind === 'archive' ? 'set' : 'clear',
       now,
     );
-    this.writeRevision(workspaceId, actor, record, change.kind, reason, now);
+    await this.writeRevision(workspaceId, actor, record, change.kind, reason, now);
     return { record, revision: record.revision };
   }
 
-  private parseLinkEnds(
+  private async parseLinkEnds(
     workspaceId: string,
     change: MemoryLinkChange | MemoryUnlinkChange,
-  ): LinkEnds {
+  ): Promise<LinkEnds> {
     if (!isMemoryLinkType(change.linkType)) {
       throw new MemoryError(
         'validation_failed',
@@ -942,8 +1033,8 @@ export class MemoryEngine {
         { field: 'linkType' },
       );
     }
-    let fromId = this.recordId(workspaceId, change.fromId, 'fromId');
-    let toId = this.recordId(workspaceId, change.toId, 'toId');
+    let fromId = await this.recordId(workspaceId, change.fromId, 'fromId');
+    let toId = await this.recordId(workspaceId, change.toId, 'toId');
     if (fromId === toId) {
       throw new MemoryError('link_rule_violation', 'A record cannot be linked to itself.', {});
     }
@@ -954,13 +1045,13 @@ export class MemoryEngine {
     return { fromId, toId, linkType: change.linkType };
   }
 
-  private loadEnds(
+  private async loadEnds(
     workspaceId: string,
     fromId: string,
     toId: string,
-  ): { from: MemoryRecord; to: MemoryRecord } {
-    const from = this.backend.getRecord(workspaceId, fromId);
-    const to = this.backend.getRecord(workspaceId, toId);
+  ): Promise<{ from: MemoryRecord; to: MemoryRecord }> {
+    const from = await this.db.getRecord(workspaceId, fromId);
+    const to = await this.db.getRecord(workspaceId, toId);
     if (!from || !to) {
       throw new MemoryError('not_found', 'Both linked records must exist in this workspace.', {
         missing: [!from ? 'fromId' : null, !to ? 'toId' : null].filter(Boolean),
@@ -971,7 +1062,12 @@ export class MemoryEngine {
     return { from, to };
   }
 
-  private removeLink(actor: Actor, link: MemoryLink, reason: string, now: Date): MemoryLink {
+  private async removeLink(
+    actor: Actor,
+    link: MemoryLink,
+    reason: string,
+    now: Date,
+  ): Promise<MemoryLink> {
     const removed: MemoryLink = {
       ...link,
       removedAt: now,
@@ -980,7 +1076,7 @@ export class MemoryEngine {
       removedByUserId: actor.userId,
       removedReason: reason,
     };
-    this.backend.updateLink(removed);
+    await this.db.updateLink(removed);
     return removed;
   }
 
@@ -1003,13 +1099,13 @@ export class MemoryEngine {
   }
 
   /** The one link insert, so link and create-in-project share fields and provenance. */
-  private insertLink(
+  private async insertLink(
     workspaceId: string,
     actor: Actor,
     ends: LinkEnds,
     reason: string | null,
     now: Date,
-  ): MemoryLink {
+  ): Promise<MemoryLink> {
     const link: MemoryLink = {
       id: this.newId(),
       workspaceId,
@@ -1027,14 +1123,18 @@ export class MemoryEngine {
       removedByUserId: null,
       removedReason: null,
     };
-    this.backend.insertLink(link);
+    await this.db.insertLink(link);
     return link;
   }
 
   /** True when `startId` reaches `targetId` through active depends_on links. */
-  private dependsOnReaches(workspaceId: string, startId: string, targetId: string): boolean {
+  private async dependsOnReaches(
+    workspaceId: string,
+    startId: string,
+    targetId: string,
+  ): Promise<boolean> {
     const edges = new Map<string, string[]>();
-    for (const link of this.backend.listLinks(workspaceId, { linkType: 'depends_on' })) {
+    for (const link of await this.db.listLinks(workspaceId, { linkType: 'depends_on' })) {
       const list = edges.get(link.fromId) ?? [];
       list.push(link.toId);
       edges.set(link.fromId, list);
@@ -1054,17 +1154,17 @@ export class MemoryEngine {
     return false;
   }
 
-  private link(
+  private async link(
     workspaceId: string,
     actor: Actor,
     ends: LinkEnds,
     reason: string | null,
     replaceParent: boolean,
     now: Date,
-  ): CommitResult {
+  ): Promise<CommitResult> {
     const { fromId, toId, linkType } = ends;
-    const { from, to } = this.loadEnds(workspaceId, fromId, toId);
-    const duplicate = this.backend.listLinks(workspaceId, { fromId, toId, linkType });
+    const { from, to } = await this.loadEnds(workspaceId, fromId, toId);
+    const duplicate = await this.db.listLinks(workspaceId, { fromId, toId, linkType });
     if (duplicate.length > 0) {
       throw new MemoryError('link_rule_violation', 'That link already exists.', {
         linkId: duplicate[0]!.id,
@@ -1074,8 +1174,8 @@ export class MemoryEngine {
     let replacedLink: MemoryLink | undefined;
     if (linkType === 'contains') {
       this.assertCanContain(from, to.type);
-      const parent = this.backend.listLinks(workspaceId, { toId, linkType: 'contains' })[0];
-      if (parent && this.inProjectSprint(workspaceId, to)) {
+      const parent = (await this.db.listLinks(workspaceId, { toId, linkType: 'contains' }))[0];
+      if (parent && (await this.inProjectSprint(workspaceId, to))) {
         throw new MemoryError(
           'sprint_rule_violation',
           `"${to.title}" is in a sprint of its current project. Move it to the backlog (sprint_assign with backlog: true) before moving it to another project.`,
@@ -1090,13 +1190,18 @@ export class MemoryEngine {
             { currentParentId: parent.fromId },
           );
         }
-        replacedLink = this.removeLink(actor, parent, reason ?? 'Moved to another project.', now);
+        replacedLink = await this.removeLink(
+          actor,
+          parent,
+          reason ?? 'Moved to another project.',
+          now,
+        );
       }
     } else if (linkType === 'depends_on') {
       if (from.type !== 'task' || to.type !== 'task') {
         throw new MemoryError('link_rule_violation', 'depends_on links only join two tasks.', {});
       }
-      if (this.dependsOnReaches(workspaceId, toId, fromId)) {
+      if (await this.dependsOnReaches(workspaceId, toId, fromId)) {
         throw new MemoryError(
           'cycle_detected',
           `"${to.title}" already depends on "${from.title}" (directly or through other tasks), so this link would create a cycle.`,
@@ -1105,7 +1210,7 @@ export class MemoryEngine {
       }
     }
 
-    const link = this.insertLink(
+    const link = await this.insertLink(
       workspaceId,
       actor,
       ends,
@@ -1120,49 +1225,50 @@ export class MemoryEngine {
     };
   }
 
-  private unlink(
+  private async unlink(
     workspaceId: string,
     actor: Actor,
     ends: LinkEnds,
     reason: string,
     now: Date,
-  ): CommitResult {
+  ): Promise<CommitResult> {
     const { fromId, toId, linkType } = ends;
-    const { from, to } = this.loadEnds(workspaceId, fromId, toId);
-    if (linkType === 'contains' && this.inProjectSprint(workspaceId, to)) {
+    const { from, to } = await this.loadEnds(workspaceId, fromId, toId);
+    if (linkType === 'contains' && (await this.inProjectSprint(workspaceId, to))) {
       throw new MemoryError(
         'sprint_rule_violation',
         `"${to.title}" is in a sprint of this project. Move it to the backlog (sprint_assign with backlog: true) before removing it from the project.`,
         { field: 'to_id' },
       );
     }
-    const existing = this.backend.listLinks(workspaceId, { fromId, toId, linkType })[0];
+    const existing = (await this.db.listLinks(workspaceId, { fromId, toId, linkType }))[0];
     if (!existing) {
       throw new MemoryError('not_found', 'There is no active link like that to remove.', {});
     }
-    const link = this.removeLink(actor, existing, reason, now);
+    const link = await this.removeLink(actor, existing, reason, now);
     return { record: from, revision: from.revision, link };
   }
 
   /** True when the task is in a sprint of a project (not a workspace sprint). */
-  private inProjectSprint(workspaceId: string, record: MemoryRecord): boolean {
+  private async inProjectSprint(workspaceId: string, record: MemoryRecord): Promise<boolean> {
     if (!record.sprintId) return false;
-    const sprint = this.backend.getSprint(workspaceId, record.sprintId);
+    const sprint = await this.db.getSprint(workspaceId, record.sprintId);
     return Boolean(sprint?.projectId);
   }
 
   // --------------------------------------------------------------------- reads
 
   /** The record plus its active links, labelled for the reader. Archived records are returned. */
-  getRecord(workspaceId: string, rawId: string): MemoryRecordWithLinks {
-    const id = this.recordId(workspaceId, rawId, 'id');
-    const record = this.loadRecord(workspaceId, id);
+  async getRecord(workspaceId: string, rawId: string): Promise<MemoryRecordWithLinks> {
+    const id = await this.recordId(workspaceId, rawId, 'id');
+    const record = await this.loadRecord(workspaceId, id);
     const linksOut: MemoryLinkView[] = [];
     const linksIn: MemoryLinkView[] = [];
-    for (const link of this.backend.listLinks(workspaceId, { eitherId: id })) {
+    for (const link of await this.db.listLinks(workspaceId, { eitherId: id })) {
       const otherId = link.fromId === id ? link.toId : link.fromId;
-      const other = this.backend.getRecord(workspaceId, otherId);
+      const other = await this.db.getRecord(workspaceId, otherId);
       if (!other) continue;
+      const otherRef = await this.refOf(workspaceId, other);
       const view = (label: MemoryLinkLabel): MemoryLinkView => ({
         linkId: link.id,
         linkType: link.linkType,
@@ -1178,7 +1284,7 @@ export class MemoryEngine {
           status: other.status,
           archived: other.archivedAt !== null,
           number: other.number ?? null,
-          ref: this.refOf(workspaceId, other),
+          ref: otherRef,
           ...(this.webBaseUrl ? { url: memoryRecordUrl(this.webBaseUrl, other.id) } : {}),
         },
       });
@@ -1192,14 +1298,14 @@ export class MemoryEngine {
         linksIn.push(view(IN_LABELS[link.linkType]));
       }
     }
-    return { record: this.present(workspaceId, record), linksOut, linksIn };
+    return { record: await this.present(workspaceId, record), linksOut, linksIn };
   }
 
-  search(
+  async search(
     workspaceId: string,
     options: MemorySearchOptions = {},
     actor: Actor | null = null,
-  ): MemorySearchResult {
+  ): Promise<MemorySearchResult> {
     const limit = clampLimit(
       options.limit,
       MEMORY_LIMITS.searchLimitDefault,
@@ -1298,15 +1404,15 @@ export class MemoryEngine {
     }
     let projectId: string | null = null;
     if (options.projectId !== undefined) {
-      projectId = this.recordId(workspaceId, options.projectId, 'projectId');
+      projectId = await this.recordId(workspaceId, options.projectId, 'projectId');
       const children = new Set(
-        this.backend
-          .listLinks(workspaceId, { fromId: projectId, linkType: 'contains' })
-          .map((link) => link.toId),
+        (await this.db.listLinks(workspaceId, { fromId: projectId, linkType: 'contains' })).map(
+          (link) => link.toId,
+        ),
       );
       filters.push((record) => children.has(record.id));
     }
-    const sprintFilter = this.sprintFilter(
+    const sprintFilter = await this.sprintFilter(
       workspaceId,
       projectId,
       options.sprintId,
@@ -1327,12 +1433,12 @@ export class MemoryEngine {
           ? 'order'
           : 'recent';
     const cursor = options.cursor ? decodeCursor(options.cursor, mode) : null;
-    const ranks = mode === 'rank' ? this.backend.textSearch(workspaceId, query) : null;
+    const ranks = mode === 'rank' ? await this.db.textSearch(workspaceId, query) : null;
     if (ranks && looksLikeMemoryRef(query)) {
       // A query that is exactly a ref puts that record first.
       const ref = parseMemoryRecordRef(query, 'query');
       const exact =
-        'number' in ref ? this.backend.getRecordByNumber(workspaceId, ref.number) : null;
+        'number' in ref ? await this.db.getRecordByNumber(workspaceId, ref.number) : null;
       if (exact) {
         const top = Math.max(0, ...ranks.values());
         ranks.set(exact.id, top + 1000);
@@ -1349,11 +1455,12 @@ export class MemoryEngine {
       updated: record.updatedAt.getTime(),
       id: record.id,
     });
-    let candidates = this.backend
-      .listRecords(workspaceId, {
+    let candidates = (
+      await this.db.listRecords(workspaceId, {
         ...(options.type !== undefined ? { type: options.type } : {}),
         includeArchived: options.includeArchived === true,
       })
+    )
       .filter((record) => filters.every((filter) => filter(record)))
       .map((record) => ({ record, key: keyOf(record) }))
       .sort((left, right) => compareKeys(mode, left.key, right.key));
@@ -1381,11 +1488,11 @@ export class MemoryEngine {
           })
         : null;
     const sprintRefs = new Map<string, MemorySprintRef | null>();
-    const sprintRef = (id: string | null | undefined): MemorySprintRef | null => {
+    const sprintRef = async (id: string | null | undefined): Promise<MemorySprintRef | null> => {
       if (!id) return null;
       if (!sprintRefs.has(id)) {
-        const found = this.backend.getSprint(workspaceId, id);
-        const sprint = found ? this.presentSprint(workspaceId, found) : null;
+        const found = await this.db.getSprint(workspaceId, id);
+        const sprint = found ? await this.presentSprint(workspaceId, found) : null;
         sprintRefs.set(
           id,
           sprint
@@ -1402,14 +1509,15 @@ export class MemoryEngine {
       }
       return sprintRefs.get(id) ?? null;
     };
-    return {
-      items: page.map(({ record, key }): MemorySearchHit => ({
-        record: this.present(workspaceId, record),
+    const items: MemorySearchHit[] = [];
+    for (const { record, key } of page) {
+      items.push({
+        record: await this.present(workspaceId, record),
         rank: mode === 'rank' ? key.rank : null,
-        sprint: sprintRef(record.sprintId),
-      })),
-      nextCursor,
-    };
+        sprint: await sprintRef(record.sprintId),
+      });
+    }
+    return { items, nextCursor };
   }
 
   /**
@@ -1439,12 +1547,12 @@ export class MemoryEngine {
       lowerText(record.fields.assignee)?.trim() === name;
   }
 
-  getHistory(
+  async getHistory(
     workspaceId: string,
     rawId: string,
     options: MemoryHistoryOptions = {},
-  ): MemoryRevision[] {
-    const id = this.recordId(workspaceId, rawId, 'id');
+  ): Promise<MemoryRevision[]> {
+    const id = await this.recordId(workspaceId, rawId, 'id');
     const limit = clampLimit(
       options.limit,
       MEMORY_LIMITS.historyLimitDefault,
@@ -1455,20 +1563,28 @@ export class MemoryEngine {
       options.beforeRevision === undefined
         ? null
         : normalizeExpectedRevision(options.beforeRevision, true);
-    this.loadRecord(workspaceId, id);
-    return this.backend
-      .listRevisions(workspaceId, id)
+    await this.loadRecord(workspaceId, id);
+    return (await this.db.listRevisions(workspaceId, id))
       .filter((revision) => before === null || revision.revision < before)
       .slice(0, limit);
   }
 
   /** The active `contains` parent of each id. Ids without a parent are absent. */
-  getParentProjects(workspaceId: string, ids: readonly string[]): Map<string, MemoryParentProject> {
-    const childIds = [...new Set(ids.map((id) => this.recordId(workspaceId, id, 'id')))];
+  async getParentProjects(
+    workspaceId: string,
+    ids: readonly string[],
+  ): Promise<Map<string, MemoryParentProject>> {
+    const childIds: string[] = [];
+    for (const id of ids) {
+      const childId = await this.recordId(workspaceId, id, 'id');
+      if (!childIds.includes(childId)) childIds.push(childId);
+    }
     const parents = new Map<string, MemoryParentProject>();
     for (const childId of childIds) {
-      const link = this.backend.listLinks(workspaceId, { toId: childId, linkType: 'contains' })[0];
-      const parent = link ? this.backend.getRecord(workspaceId, link.fromId) : null;
+      const link = (
+        await this.db.listLinks(workspaceId, { toId: childId, linkType: 'contains' })
+      )[0];
+      const parent = link ? await this.db.getRecord(workspaceId, link.fromId) : null;
       if (parent) {
         parents.set(childId, { id: parent.id, title: parent.title, key: parent.key ?? null });
       }
@@ -1477,9 +1593,12 @@ export class MemoryEngine {
   }
 
   /** Counts by type and status, plus projects with their task counts. Read-only. */
-  getSummary(workspaceId: string, options: MemorySummaryOptions = {}): MemorySummary {
+  async getSummary(
+    workspaceId: string,
+    options: MemorySummaryOptions = {},
+  ): Promise<MemorySummary> {
     const includeArchived = options.includeArchived === true;
-    const records = this.backend.listRecords(workspaceId, { includeArchived });
+    const records = await this.db.listRecords(workspaceId, { includeArchived });
     const byType = Object.fromEntries(MEMORY_RECORD_TYPES.map((type) => [type, 0])) as Record<
       MemoryRecordType,
       number
@@ -1495,30 +1614,33 @@ export class MemoryEngine {
     const tasks = new Set(
       records.filter((record) => record.type === 'task').map((record) => record.id),
     );
-    const projects = records
-      .filter((record) => record.type === 'project')
-      .map((project) => ({
+    const projectRows: MemorySummary['projects'] = [];
+    for (const project of records.filter((record) => record.type === 'project')) {
+      const children = await this.db.listLinks(workspaceId, {
+        fromId: project.id,
+        linkType: 'contains',
+      });
+      projectRows.push({
         id: project.id,
         title: project.title,
         status: project.status,
         archived: project.archivedAt !== null,
-        taskCount: this.backend
-          .listLinks(workspaceId, { fromId: project.id, linkType: 'contains' })
-          .filter((link) => tasks.has(link.toId)).length,
-      }))
-      .sort((left, right) => {
-        const a = left.title.toLowerCase();
-        const b = right.title.toLowerCase();
-        if (a !== b) return a < b ? -1 : 1;
-        return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+        taskCount: children.filter((link) => tasks.has(link.toId)).length,
       });
+    }
+    const projects = projectRows.sort((left, right) => {
+      const a = left.title.toLowerCase();
+      const b = right.title.toLowerCase();
+      if (a !== b) return a < b ? -1 : 1;
+      return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    });
     return { total: records.length, byType, byStatus, projects };
   }
 
   // ------------------------------------------------------------------- sprints
 
-  private loadSprint(workspaceId: string, id: string): MemorySprint {
-    const found = this.backend.getSprint(workspaceId, id);
+  private async loadSprint(workspaceId: string, id: string): Promise<MemorySprint> {
+    const found = await this.db.getSprint(workspaceId, id);
     if (!found) {
       throw new MemoryError('not_found', 'No sprint with that id in this workspace.', { id });
     }
@@ -1563,28 +1685,30 @@ export class MemoryEngine {
     }
   }
 
-  private projectIdOf(workspaceId: string, id: string): string | null {
+  private async projectIdOf(workspaceId: string, id: string): Promise<string | null> {
     return (
-      this.backend.listLinks(workspaceId, { toId: id, linkType: 'contains' })[0]?.fromId ?? null
+      (await this.db.listLinks(workspaceId, { toId: id, linkType: 'contains' }))[0]?.fromId ?? null
     );
   }
 
   /** Moves one task to a sprint (or the backlog) with a revision. */
-  private moveTask(
+  private async moveTask(
     workspaceId: string,
     actor: Actor,
     task: MemoryRecord,
     sprintId: string | null,
     reason: string,
     now: Date,
-  ): MemoryRecord {
-    const record = this.saveRecord(actor, task, contentOf(task), 'keep', now, { id: sprintId });
-    this.writeRevision(workspaceId, actor, record, 'update', reason, now);
+  ): Promise<MemoryRecord> {
+    const record = await this.saveRecord(actor, task, contentOf(task), 'keep', now, {
+      id: sprintId,
+    });
+    await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
     return record;
   }
 
   /** Task update that also moves the task to a sprint or the backlog (one revision). */
-  private updateWithSprint(
+  private async updateWithSprint(
     workspaceId: string,
     actor: Actor,
     id: string,
@@ -1593,8 +1717,8 @@ export class MemoryEngine {
     patch: MemoryUpdatePatch | null,
     targetSprintId: string | null,
     now: Date,
-  ): CommitResult {
-    const current = this.loadRecord(workspaceId, id);
+  ): Promise<CommitResult> {
+    const current = await this.loadRecord(workspaceId, id);
     this.assertRevision(current, expected);
     this.assertNotArchived(current);
     if (current.type !== 'task') {
@@ -1604,7 +1728,7 @@ export class MemoryEngine {
         { field: 'sprint_id' },
       );
     }
-    const from = current.sprintId ? this.backend.getSprint(workspaceId, current.sprintId) : null;
+    const from = current.sprintId ? await this.db.getSprint(workspaceId, current.sprintId) : null;
     if (from && from.id !== targetSprintId && from.status === 'completed') {
       throw new MemoryError(
         'sprint_completed',
@@ -1614,14 +1738,14 @@ export class MemoryEngine {
     }
     if (targetSprintId && targetSprintId !== current.sprintId) {
       this.assertSprintTakesTasks(
-        this.loadSprint(workspaceId, targetSprintId),
-        this.projectIdOf(workspaceId, current.id),
+        await this.loadSprint(workspaceId, targetSprintId),
+        await this.projectIdOf(workspaceId, current.id),
       );
     }
     const { next, extras } = patch
-      ? this.patched(workspaceId, current, patch)
+      ? await this.patched(workspaceId, current, patch)
       : { next: contentOf(current), extras: {} };
-    const record = this.saveRecord(
+    const record = await this.saveRecord(
       actor,
       current,
       next,
@@ -1630,24 +1754,24 @@ export class MemoryEngine {
       { id: targetSprintId },
       extras,
     );
-    this.writeRevision(workspaceId, actor, record, 'update', reason, now);
+    await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
     return { record, revision: record.revision };
   }
 
-  private nextPosition(workspaceId: string, projectId: string | null): number {
-    const all = this.backend.listSprints(workspaceId, { projectId, includeArchived: true });
+  private async nextPosition(workspaceId: string, projectId: string | null): Promise<number> {
+    const all = await this.db.listSprints(workspaceId, { projectId, includeArchived: true });
     return all.reduce((max, sprint) => Math.max(max, sprint.position), -1) + 1;
   }
 
-  private assertSlugFree(
+  private async assertSlugFree(
     workspaceId: string,
     projectId: string | null,
     slug: string,
     exceptId: string | null,
-  ): void {
-    const clash = this.backend
-      .listSprints(workspaceId, { projectId })
-      .find((sprint) => sprint.slug === slug && sprint.id !== exceptId);
+  ): Promise<void> {
+    const clash = (await this.db.listSprints(workspaceId, { projectId })).find(
+      (sprint) => sprint.slug === slug && sprint.id !== exceptId,
+    );
     if (clash) {
       throw new MemoryError(
         'validation_failed',
@@ -1657,7 +1781,7 @@ export class MemoryEngine {
     }
   }
 
-  private insertSprint(
+  private async insertSprint(
     workspaceId: string,
     actor: Actor,
     values: {
@@ -1670,8 +1794,8 @@ export class MemoryEngine {
       position: number;
     },
     now: Date,
-  ): MemorySprint {
-    this.assertSlugFree(workspaceId, values.projectId, values.slug, null);
+  ): Promise<MemorySprint> {
+    await this.assertSlugFree(workspaceId, values.projectId, values.slug, null);
     const sprint: MemorySprint = {
       id: this.newId(),
       workspaceId,
@@ -1692,17 +1816,17 @@ export class MemoryEngine {
       updatedByName: actor.name,
       mergedIntoSprintId: null,
     };
-    this.backend.insertSprint(sprint);
+    await this.db.insertSprint(sprint);
     return sprint;
   }
 
   /** The one sprint save: bumps revision and provenance. */
-  private saveSprint(
+  private async saveSprint(
     actor: Actor,
     sprint: MemorySprint,
     set: Partial<MemorySprint>,
     now: Date,
-  ): MemorySprint {
+  ): Promise<MemorySprint> {
     const next: MemorySprint = {
       ...sprint,
       ...set,
@@ -1712,15 +1836,19 @@ export class MemoryEngine {
       updatedByUserId: actor.userId,
       updatedByName: actor.name,
     };
-    this.backend.updateSprint(next);
+    await this.db.updateSprint(next);
     return next;
   }
 
-  createSprint(workspaceId: string, actor: Actor, input: MemorySprintCreateInput): MemorySprint {
+  async createSprint(
+    workspaceId: string,
+    actor: Actor,
+    input: MemorySprintCreateInput,
+  ): Promise<MemorySprint> {
     const projectId =
       input?.projectId === undefined || input?.projectId === null
         ? null
-        : this.recordId(workspaceId, input.projectId, 'project_id');
+        : await this.recordId(workspaceId, input.projectId, 'project_id');
     const name = normalizeSprintName(input.name);
     const slug =
       input.slug === undefined || input.slug === null
@@ -1736,9 +1864,9 @@ export class MemoryEngine {
         : normalizeSprintPosition(input.position);
     normalizeReason(input.reason, false);
     assertNoSecrets({ title: name, body: goal ?? '', tags: [] });
-    const created = this.write((now) => {
+    const created = await this.write(workspaceId, async (now) => {
       if (projectId) {
-        const project = this.loadRecord(workspaceId, projectId);
+        const project = await this.loadRecord(workspaceId, projectId);
         if (project.type !== 'project') {
           throw new MemoryError(
             'sprint_rule_violation',
@@ -1748,7 +1876,7 @@ export class MemoryEngine {
         }
         this.assertNotArchived(project);
       }
-      return this.insertSprint(
+      return await this.insertSprint(
         workspaceId,
         actor,
         {
@@ -1758,22 +1886,22 @@ export class MemoryEngine {
           goal,
           startsOn,
           endsOn,
-          position: position ?? this.nextPosition(workspaceId, projectId),
+          position: position ?? (await this.nextPosition(workspaceId, projectId)),
         },
         now,
       );
     });
-    return this.presentSprint(workspaceId, created);
+    return await this.presentSprint(workspaceId, created);
   }
 
-  updateSprint(
+  async updateSprint(
     workspaceId: string,
     actor: Actor,
     sprintId: string,
     expectedRevision: number,
     reason: string,
     patch: MemorySprintPatch,
-  ): MemorySprint {
+  ): Promise<MemorySprint> {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
     const expected = normalizeExpectedRevision(expectedRevision, true)!;
     normalizeReason(reason, true);
@@ -1790,8 +1918,8 @@ export class MemoryEngine {
     const position =
       patch.position === undefined ? undefined : normalizeSprintPosition(patch.position);
     assertNoSecrets({ title: name ?? '', body: goal ?? '', tags: [] });
-    const updated = this.write((now) => {
-      const sprint = this.loadSprint(workspaceId, id);
+    const updated = await this.write(workspaceId, async (now) => {
+      const sprint = await this.loadSprint(workspaceId, id);
       if (sprint.revision !== expected) {
         throw new MemoryError(
           'revision_conflict',
@@ -1804,7 +1932,7 @@ export class MemoryEngine {
       const nextEnds = endsOn === undefined ? sprint.endsOn : endsOn;
       assertSprintDates(nextStarts, nextEnds);
       if (slug !== undefined && slug !== sprint.slug) {
-        this.assertSlugFree(workspaceId, sprint.projectId ?? null, slug, sprint.id);
+        await this.assertSlugFree(workspaceId, sprint.projectId ?? null, slug, sprint.id);
       }
       const set: Partial<MemorySprint> = {};
       if (name !== undefined) set.name = name;
@@ -1813,29 +1941,29 @@ export class MemoryEngine {
       if (startsOn !== undefined) set.startsOn = startsOn;
       if (endsOn !== undefined) set.endsOn = endsOn;
       if (position !== undefined) set.position = position;
-      return this.saveSprint(actor, sprint, set, now);
+      return await this.saveSprint(actor, sprint, set, now);
     });
-    return this.presentSprint(workspaceId, updated);
+    return await this.presentSprint(workspaceId, updated);
   }
 
-  private activeSprintOf(
+  private async activeSprintOf(
     workspaceId: string,
     projectId: string | null,
     exceptId: string,
-  ): MemorySprint | null {
+  ): Promise<MemorySprint | null> {
     return (
-      this.backend
-        .listSprints(workspaceId, { projectId })
-        .find((sprint) => sprint.status === 'active' && sprint.id !== exceptId) ?? null
+      (await this.db.listSprints(workspaceId, { projectId })).find(
+        (sprint) => sprint.status === 'active' && sprint.id !== exceptId,
+      ) ?? null
     );
   }
 
-  private startLoaded(
+  private async startLoaded(
     workspaceId: string,
     actor: Actor,
     sprint: MemorySprint,
     now: Date,
-  ): MemorySprint {
+  ): Promise<MemorySprint> {
     this.assertSprintOpen(sprint);
     if (sprint.status !== 'planned') {
       throw new MemoryError(
@@ -1844,7 +1972,7 @@ export class MemoryEngine {
         { sprintId: sprint.id },
       );
     }
-    const active = this.activeSprintOf(workspaceId, sprint.projectId ?? null, sprint.id);
+    const active = await this.activeSprintOf(workspaceId, sprint.projectId ?? null, sprint.id);
     if (active) {
       throw new MemoryError(
         'sprint_active_conflict',
@@ -1852,30 +1980,30 @@ export class MemoryEngine {
         { activeSprintId: active.id, activeSprintName: active.name },
       );
     }
-    return this.saveSprint(actor, sprint, { status: 'active', startedAt: now }, now);
+    return await this.saveSprint(actor, sprint, { status: 'active', startedAt: now }, now);
   }
 
-  startSprint(
+  async startSprint(
     workspaceId: string,
     actor: Actor,
     sprintId: string,
     reason?: string | null,
-  ): MemorySprint {
+  ): Promise<MemorySprint> {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
     normalizeReason(reason, false);
-    return this.presentSprint(
+    return await this.presentSprint(
       workspaceId,
-      this.write((now) =>
-        this.startLoaded(workspaceId, actor, this.loadSprint(workspaceId, id), now),
+      await this.write(workspaceId, async (now) =>
+        this.startLoaded(workspaceId, actor, await this.loadSprint(workspaceId, id), now),
       ),
     );
   }
 
-  assignSprint(
+  async assignSprint(
     workspaceId: string,
     actor: Actor,
     input: { taskIds: string[]; sprintId?: string | null; backlog?: boolean; reason?: string },
-  ): MemorySprintAssignResult {
+  ): Promise<MemorySprintAssignResult> {
     if (!Array.isArray(input?.taskIds) || input.taskIds.length === 0) {
       throw new MemoryError('validation_failed', 'task_ids must list 1 or more task ids.', {
         field: 'task_ids',
@@ -1888,9 +2016,7 @@ export class MemoryEngine {
         { field: 'task_ids' },
       );
     }
-    const taskIds = [
-      ...new Set(input.taskIds.map((id) => this.recordId(workspaceId, id, 'task_ids'))),
-    ];
+    const taskIds = await this.recordIds(workspaceId, input.taskIds, 'task_ids');
     const hasSprint = input.sprintId !== undefined && input.sprintId !== null;
     if (hasSprint === (input.backlog === true)) {
       throw new MemoryError(
@@ -1901,12 +2027,12 @@ export class MemoryEngine {
     }
     const targetId = hasSprint ? normalizeMemoryId(input.sprintId, 'sprint_id') : null;
     const reason = normalizeReason(input.reason, false) ?? MEMORY_DEFAULT_REASONS.sprint_assign;
-    const result = this.write((now): MemorySprintAssignResult => {
-      const target = targetId ? this.loadSprint(workspaceId, targetId) : null;
+    const result = await this.write(workspaceId, async (now): Promise<MemorySprintAssignResult> => {
+      const target = targetId ? await this.loadSprint(workspaceId, targetId) : null;
       if (target) this.assertSprintOpen(target);
       const tasks = new Map<string, MemoryRecord>();
       for (const id of taskIds) {
-        const found = this.backend.getRecord(workspaceId, id);
+        const found = await this.db.getRecord(workspaceId, id);
         if (found) tasks.set(id, found);
       }
       const missing = taskIds.filter((id) => !tasks.has(id));
@@ -1931,7 +2057,7 @@ export class MemoryEngine {
           continue;
         }
         this.assertNotArchived(task);
-        const from = task.sprintId ? this.backend.getSprint(workspaceId, task.sprintId) : null;
+        const from = task.sprintId ? await this.db.getSprint(workspaceId, task.sprintId) : null;
         if (from && from.status === 'completed') {
           throw new MemoryError(
             'sprint_completed',
@@ -1939,21 +2065,22 @@ export class MemoryEngine {
             { id, sprintId: from.id },
           );
         }
-        if (target) this.assertSprintTakesTasks(target, this.projectIdOf(workspaceId, id));
-        moved.push(this.moveTask(workspaceId, actor, task, targetId, reason, now));
+        if (target) this.assertSprintTakesTasks(target, await this.projectIdOf(workspaceId, id));
+        moved.push(await this.moveTask(workspaceId, actor, task, targetId, reason, now));
       }
       return { sprint: target, moved, unchangedIds };
     });
     return {
       ...result,
-      sprint: result.sprint ? this.presentSprint(workspaceId, result.sprint) : null,
-      moved: result.moved.map((record) => this.present(workspaceId, record)),
+      sprint: result.sprint ? await this.presentSprint(workspaceId, result.sprint) : null,
+      moved: await this.presentAll(workspaceId, result.moved),
     };
   }
 
-  private sprintTasks(workspaceId: string, sprintId: string): MemoryRecord[] {
-    return this.backend
-      .listRecords(workspaceId, { sprintId, type: 'task', includeArchived: true })
+  private async sprintTasks(workspaceId: string, sprintId: string): Promise<MemoryRecord[]> {
+    return (
+      await this.db.listRecords(workspaceId, { sprintId, type: 'task', includeArchived: true })
+    )
       .map((record) => ({
         record,
         key: {
@@ -1967,10 +2094,13 @@ export class MemoryEngine {
       .map(({ record }) => record);
   }
 
-  private plannedSprintsOf(workspaceId: string, projectId: string | null): MemorySprint[] {
-    return this.backend
-      .listSprints(workspaceId, { projectId })
-      .filter((sprint) => sprint.status === 'planned');
+  private async plannedSprintsOf(
+    workspaceId: string,
+    projectId: string | null,
+  ): Promise<MemorySprint[]> {
+    return (await this.db.listSprints(workspaceId, { projectId })).filter(
+      (sprint) => sprint.status === 'planned',
+    );
   }
 
   /** The first planned sprint after `sprint` by position, if any. */
@@ -2007,38 +2137,39 @@ export class MemoryEngine {
   }
 
   /** Read-only completion preview. Never writes. */
-  previewSprintCompletion(workspaceId: string, sprintId: string): MemorySprintCompletionPreview {
+  async previewSprintCompletion(
+    workspaceId: string,
+    sprintId: string,
+  ): Promise<MemorySprintCompletionPreview> {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
-    const sprint = this.loadSprint(workspaceId, id);
-    return this.presentPreview(
+    const sprint = await this.loadSprint(workspaceId, id);
+    return await this.presentPreview(
       workspaceId,
       this.preview(
         sprint,
-        this.sprintTasks(workspaceId, id),
-        this.plannedSprintsOf(workspaceId, sprint.projectId ?? null),
+        await this.sprintTasks(workspaceId, id),
+        await this.plannedSprintsOf(workspaceId, sprint.projectId ?? null),
       ),
     );
   }
 
-  private presentPreview(
+  private async presentPreview(
     workspaceId: string,
     preview: MemorySprintCompletionPreview,
-  ): MemorySprintCompletionPreview {
+  ): Promise<MemorySprintCompletionPreview> {
     return {
       ...preview,
-      sprint: this.presentSprint(workspaceId, preview.sprint),
-      unfinishedTasks: preview.unfinishedTasks.map((task) => this.present(workspaceId, task)),
-      candidateNextSprints: preview.candidateNextSprints.map((item) =>
-        this.presentSprint(workspaceId, item),
-      ),
+      sprint: await this.presentSprint(workspaceId, preview.sprint),
+      unfinishedTasks: await this.presentAll(workspaceId, preview.unfinishedTasks),
+      candidateNextSprints: await this.presentSprints(workspaceId, preview.candidateNextSprints),
     };
   }
 
-  completeSprint(
+  async completeSprint(
     workspaceId: string,
     actor: Actor,
     input: MemorySprintCompleteInput,
-  ): MemorySprintCompleteResult {
+  ): Promise<MemorySprintCompleteResult> {
     const id = normalizeMemoryId(input?.sprintId, 'sprint_id');
     const unfinishedTo = input.unfinishedTo;
     if (
@@ -2078,131 +2209,136 @@ export class MemoryEngine {
     }
     const startNext = input.startNext === true;
     normalizeReason(input.reason, false);
-    const result = this.write((now): MemorySprintCompleteResult => {
-      const sprint = this.loadSprint(workspaceId, id);
-      this.assertSprintOpen(sprint);
-      if (sprint.status !== 'active') {
-        throw new MemoryError(
-          'sprint_rule_violation',
-          `The sprint "${sprint.name}" is planned. Start it before completing it.`,
-          { sprintId: sprint.id },
-        );
-      }
-      const tasks = this.sprintTasks(workspaceId, id);
-      const planned = this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
-      const unfinished = tasks.filter((task) => !isFinishedTaskStatus(task.status));
-      if (input.dryRun === true || (unfinished.length > 0 && unfinishedTo === undefined)) {
-        return { completed: false, preview: this.preview(sprint, tasks, planned) };
-      }
+    const result = await this.write(
+      workspaceId,
+      async (now): Promise<MemorySprintCompleteResult> => {
+        const sprint = await this.loadSprint(workspaceId, id);
+        this.assertSprintOpen(sprint);
+        if (sprint.status !== 'active') {
+          throw new MemoryError(
+            'sprint_rule_violation',
+            `The sprint "${sprint.name}" is planned. Start it before completing it.`,
+            { sprintId: sprint.id },
+          );
+        }
+        const tasks = await this.sprintTasks(workspaceId, id);
+        const planned = await this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
+        const unfinished = tasks.filter((task) => !isFinishedTaskStatus(task.status));
+        if (input.dryRun === true || (unfinished.length > 0 && unfinishedTo === undefined)) {
+          return { completed: false, preview: this.preview(sprint, tasks, planned) };
+        }
 
-      // The next sprint: the one moved tasks go to and/or the one start_next starts.
-      const needsNext = unfinishedTo === 'next_sprint' || startNext;
-      let next: MemorySprint | null = null;
-      if (needsNext) {
-        if (nextId) {
-          next = this.backend.getSprint(workspaceId, nextId);
-          if (!next) {
-            throw new MemoryError('not_found', 'No sprint with that id in this workspace.', {
-              id: nextId,
-            });
-          }
-          if ((next.projectId ?? null) !== (sprint.projectId ?? null) || next.id === sprint.id) {
-            throw new MemoryError(
-              'sprint_rule_violation',
-              'next_sprint_id must be another sprint of the same project (or, for a workspace sprint, another workspace sprint).',
-              { field: 'next_sprint_id' },
-            );
-          }
-          if (next.archivedAt || next.status !== 'planned') {
-            throw new MemoryError(
-              'sprint_rule_violation',
-              `The sprint "${next.name}" is not planned, so it cannot be the next sprint.`,
-              { field: 'next_sprint_id' },
-            );
-          }
-        } else {
-          next = this.defaultNext(sprint, planned);
-          if (!next && nextName) {
-            next = this.insertSprint(
-              workspaceId,
-              actor,
-              {
-                projectId: sprint.projectId ?? null,
-                name: nextName,
-                slug: sprintSlugFromName(nextName),
-                goal: null,
-                startsOn: null,
-                endsOn: null,
-                position: this.nextPosition(workspaceId, sprint.projectId ?? null),
-              },
-              now,
-            );
-          }
-          if (!next) {
-            throw new MemoryError(
-              'validation_failed',
-              'There is no planned sprint after this one. Pass next_sprint_name to create it, or next_sprint_id.',
-              { field: 'next_sprint_name' },
-            );
+        // The next sprint: the one moved tasks go to and/or the one start_next starts.
+        const needsNext = unfinishedTo === 'next_sprint' || startNext;
+        let next: MemorySprint | null = null;
+        if (needsNext) {
+          if (nextId) {
+            next = await this.db.getSprint(workspaceId, nextId);
+            if (!next) {
+              throw new MemoryError('not_found', 'No sprint with that id in this workspace.', {
+                id: nextId,
+              });
+            }
+            if ((next.projectId ?? null) !== (sprint.projectId ?? null) || next.id === sprint.id) {
+              throw new MemoryError(
+                'sprint_rule_violation',
+                'next_sprint_id must be another sprint of the same project (or, for a workspace sprint, another workspace sprint).',
+                { field: 'next_sprint_id' },
+              );
+            }
+            if (next.archivedAt || next.status !== 'planned') {
+              throw new MemoryError(
+                'sprint_rule_violation',
+                `The sprint "${next.name}" is not planned, so it cannot be the next sprint.`,
+                { field: 'next_sprint_id' },
+              );
+            }
+          } else {
+            next = this.defaultNext(sprint, planned);
+            if (!next && nextName) {
+              next = await this.insertSprint(
+                workspaceId,
+                actor,
+                {
+                  projectId: sprint.projectId ?? null,
+                  name: nextName,
+                  slug: sprintSlugFromName(nextName),
+                  goal: null,
+                  startsOn: null,
+                  endsOn: null,
+                  position: await this.nextPosition(workspaceId, sprint.projectId ?? null),
+                },
+                now,
+              );
+            }
+            if (!next) {
+              throw new MemoryError(
+                'validation_failed',
+                'There is no planned sprint after this one. Pass next_sprint_name to create it, or next_sprint_id.',
+                { field: 'next_sprint_name' },
+              );
+            }
           }
         }
-      }
 
-      const moveTo = unfinishedTo === 'next_sprint' ? next!.id : null;
-      const reasonText = sprintCompletedReason(sprint.name);
-      const movedTaskIds: string[] = [];
-      for (const task of unfinished) {
-        this.moveTask(workspaceId, actor, task, moveTo, reasonText, now);
-        movedTaskIds.push(task.id);
-      }
-      const byStatus: Record<string, number> = {};
-      for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
-      const stats: MemorySprintCompletionStats = {
-        total: tasks.length,
-        done: tasks.filter((task) => task.status === 'done').length,
-        unfinished: unfinished.length,
-        moved_to: { sprint_id: moveTo, count: movedTaskIds.length },
-        by_status: byStatus,
-        started_at: sprint.startedAt ? sprint.startedAt.toISOString() : null,
-        completed_at: now.toISOString(),
-      };
-      const completed = this.saveSprint(
-        actor,
-        sprint,
-        { status: 'completed', completedAt: now, completionStats: stats },
-        now,
-      );
-      if (startNext && next) {
-        next = this.startLoaded(workspaceId, actor, next, now);
-      }
-      return {
-        completed: true,
-        sprint: completed,
-        stats,
-        nextSprint: needsNext ? next : null,
-        movedTaskIds,
-      };
-    });
+        const moveTo = unfinishedTo === 'next_sprint' ? next!.id : null;
+        const reasonText = sprintCompletedReason(sprint.name);
+        const movedTaskIds: string[] = [];
+        for (const task of unfinished) {
+          await this.moveTask(workspaceId, actor, task, moveTo, reasonText, now);
+          movedTaskIds.push(task.id);
+        }
+        const byStatus: Record<string, number> = {};
+        for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
+        const stats: MemorySprintCompletionStats = {
+          total: tasks.length,
+          done: tasks.filter((task) => task.status === 'done').length,
+          unfinished: unfinished.length,
+          moved_to: { sprint_id: moveTo, count: movedTaskIds.length },
+          by_status: byStatus,
+          started_at: sprint.startedAt ? sprint.startedAt.toISOString() : null,
+          completed_at: now.toISOString(),
+        };
+        const completed = await this.saveSprint(
+          actor,
+          sprint,
+          { status: 'completed', completedAt: now, completionStats: stats },
+          now,
+        );
+        if (startNext && next) {
+          next = await this.startLoaded(workspaceId, actor, next, now);
+        }
+        return {
+          completed: true,
+          sprint: completed,
+          stats,
+          nextSprint: needsNext ? next : null,
+          movedTaskIds,
+        };
+      },
+    );
     if (!result.completed) {
-      return { completed: false, preview: this.presentPreview(workspaceId, result.preview) };
+      return { completed: false, preview: await this.presentPreview(workspaceId, result.preview) };
     }
     return {
       ...result,
-      sprint: this.presentSprint(workspaceId, result.sprint),
-      nextSprint: result.nextSprint ? this.presentSprint(workspaceId, result.nextSprint) : null,
+      sprint: await this.presentSprint(workspaceId, result.sprint),
+      nextSprint: result.nextSprint
+        ? await this.presentSprint(workspaceId, result.nextSprint)
+        : null,
     };
   }
 
-  archiveSprint(
+  async archiveSprint(
     workspaceId: string,
     actor: Actor,
     sprintId: string,
     reason: string,
-  ): MemorySprintArchiveResult {
+  ): Promise<MemorySprintArchiveResult> {
     const id = normalizeMemoryId(sprintId, 'sprint_id');
     const why = normalizeReason(reason, true)!;
-    const result = this.write((now) => {
-      const sprint = this.loadSprint(workspaceId, id);
+    const result = await this.write(workspaceId, async (now) => {
+      const sprint = await this.loadSprint(workspaceId, id);
       this.assertSprintOpen(sprint);
       if (sprint.status !== 'planned') {
         throw new MemoryError(
@@ -2212,21 +2348,32 @@ export class MemoryEngine {
         );
       }
       const movedTaskIds: string[] = [];
-      for (const task of this.backend.listRecords(workspaceId, {
+      for (const task of await this.db.listRecords(workspaceId, {
         sprintId: id,
         includeArchived: true,
       })) {
-        this.moveTask(workspaceId, actor, task, null, sprintArchivedReason(sprint.name, why), now);
+        await this.moveTask(
+          workspaceId,
+          actor,
+          task,
+          null,
+          sprintArchivedReason(sprint.name, why),
+          now,
+        );
         movedTaskIds.push(task.id);
       }
-      const archived = this.saveSprint(actor, sprint, { archivedAt: now }, now);
+      const archived = await this.saveSprint(actor, sprint, { archivedAt: now }, now);
       return { sprint: archived, movedTaskIds };
     });
-    return { ...result, sprint: this.presentSprint(workspaceId, result.sprint) };
+    return { ...result, sprint: await this.presentSprint(workspaceId, result.sprint) };
   }
 
-  private countsFor(workspaceId: string, sprintId: string): MemorySprintWithCounts['counts'] {
-    return this.withCounts({} as MemorySprint, this.sprintTasks(workspaceId, sprintId)).counts;
+  private async countsFor(
+    workspaceId: string,
+    sprintId: string,
+  ): Promise<MemorySprintWithCounts['counts']> {
+    return this.withCounts({} as MemorySprint, await this.sprintTasks(workspaceId, sprintId))
+      .counts;
   }
 
   /**
@@ -2234,7 +2381,7 @@ export class MemoryEngine {
    * project: that project's sprints. Without: workspace sprints, or every sprint
    * with `scope: 'all'`. `status` filters by status or label alias.
    */
-  listSprints(
+  async listSprints(
     workspaceId: string,
     projectId: string | null | undefined,
     options: {
@@ -2242,7 +2389,7 @@ export class MemoryEngine {
       scope?: MemorySprintListScope;
       status?: string;
     } = {},
-  ): MemorySprintWithCounts[] {
+  ): Promise<MemorySprintWithCounts[]> {
     if (options.scope !== undefined && options.scope !== 'workspace' && options.scope !== 'all') {
       throw new MemoryError('validation_failed', 'scope must be workspace or all.', {
         field: 'scope',
@@ -2261,9 +2408,9 @@ export class MemoryEngine {
     }
     let query: { projectId?: string | null } = { projectId: null };
     if (projectId !== undefined && projectId !== null) {
-      const project = this.loadRecord(
+      const project = await this.loadRecord(
         workspaceId,
-        this.recordId(workspaceId, projectId, 'project_id'),
+        await this.recordId(workspaceId, projectId, 'project_id'),
       );
       if (project.type !== 'project') {
         throw new MemoryError(
@@ -2276,33 +2423,38 @@ export class MemoryEngine {
     } else if (options.scope === 'all') {
       query = {};
     }
-    return this.backend
-      .listSprints(workspaceId, { ...query, includeArchived: options.includeArchived === true })
-      .map((sprint) =>
-        this.presentSprint(workspaceId, {
+    const sprints = await this.db.listSprints(workspaceId, {
+      ...query,
+      includeArchived: options.includeArchived === true,
+    });
+    const withCounts: MemorySprintWithCounts[] = [];
+    for (const sprint of sprints) {
+      withCounts.push(
+        await this.presentSprint(workspaceId, {
           ...sprint,
-          counts: this.countsFor(workspaceId, sprint.id),
+          counts: await this.countsFor(workspaceId, sprint.id),
         }),
-      )
-      .filter(
-        (sprint) => !filter || sprintMatchesStatusFilter(sprint.status, sprint.label!, filter),
       );
+    }
+    return withCounts.filter(
+      (sprint) => !filter || sprintMatchesStatusFilter(sprint.status, sprint.label!, filter),
+    );
   }
 
   /**
    * One sprint by id, or by slug: a project's sprint with projectId, else a
    * workspace sprint. The slug may also be active, current or next.
    */
-  private findSprint(
+  private async findSprint(
     workspaceId: string,
     projectId: string | null,
     value: string,
     field: string,
-  ): MemorySprint {
+  ): Promise<MemorySprint> {
     const text = value.trim().toLowerCase();
     const scopes: Array<string | null> = projectId ? [projectId, null] : [null];
-    const pick = (scope: string | null): MemorySprint | null => {
-      const sprints = this.backend.listSprints(workspaceId, { projectId: scope });
+    const pick = async (scope: string | null): Promise<MemorySprint | null> => {
+      const sprints = await this.db.listSprints(workspaceId, { projectId: scope });
       if (text === 'active' || text === 'current') {
         return sprints.find((sprint) => sprint.status === 'active') ?? null;
       }
@@ -2313,7 +2465,7 @@ export class MemoryEngine {
       return sprints.find((sprint) => sprint.slug === slug) ?? null;
     };
     for (const scope of scopes) {
-      const found = pick(scope);
+      const found = await pick(scope);
       if (found) return found;
     }
     throw new MemoryError(
@@ -2326,23 +2478,23 @@ export class MemoryEngine {
   }
 
   /** One sprint with its tasks, by id or by slug (slug ignores archived sprints). */
-  getSprint(
+  async getSprint(
     workspaceId: string,
     ref: { sprintId: string } | { projectId?: string | null; slug: string },
-  ): MemorySprintDetail {
+  ): Promise<MemorySprintDetail> {
     let sprint: MemorySprint;
     if ('sprintId' in ref && ref.sprintId !== undefined) {
-      sprint = this.loadSprint(workspaceId, normalizeMemoryId(ref.sprintId, 'sprint_id'));
+      sprint = await this.loadSprint(workspaceId, normalizeMemoryId(ref.sprintId, 'sprint_id'));
     } else {
       const { projectId, slug } = ref as { projectId?: string | null; slug: string };
       const project =
         projectId === undefined || projectId === null
           ? null
-          : this.recordId(workspaceId, projectId, 'project_id');
+          : await this.recordId(workspaceId, projectId, 'project_id');
       const wanted = normalizeSprintSlug(slug);
-      const found = this.backend
-        .listSprints(workspaceId, { projectId: project })
-        .find((item) => item.slug === wanted);
+      const found = (await this.db.listSprints(workspaceId, { projectId: project })).find(
+        (item) => item.slug === wanted,
+      );
       if (!found) {
         throw new MemoryError(
           'not_found',
@@ -2353,10 +2505,10 @@ export class MemoryEngine {
       sprint = found;
     }
     const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
-    const tasks = this.sprintTasks(workspaceId, sprint.id);
+    const tasks = await this.sprintTasks(workspaceId, sprint.id);
     return {
-      sprint: this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
-      tasks: tasks.slice(0, max).map((task) => this.present(workspaceId, task)),
+      sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+      tasks: await this.presentAll(workspaceId, tasks.slice(0, max)),
       tasksTruncated: tasks.length > max,
     };
   }
@@ -2365,7 +2517,7 @@ export class MemoryEngine {
    * A sprint board: its tasks grouped by status, each with its project. Works
    * for project and workspace sprints; projectId filters the tasks.
    */
-  board(workspaceId: string, input: MemoryBoardInput = {}): MemoryBoard {
+  async board(workspaceId: string, input: MemoryBoardInput = {}): Promise<MemoryBoard> {
     if (input.sprintId !== undefined && input.sprint !== undefined) {
       throw new MemoryError('validation_failed', 'Pass sprint_id or sprint, not both.', {
         field: 'sprint',
@@ -2374,9 +2526,9 @@ export class MemoryEngine {
     const projectId =
       input.projectId === undefined || input.projectId === null
         ? null
-        : this.recordId(workspaceId, input.projectId, 'project_id');
+        : await this.recordId(workspaceId, input.projectId, 'project_id');
     if (projectId) {
-      const project = this.loadRecord(workspaceId, projectId);
+      const project = await this.loadRecord(workspaceId, projectId);
       if (project.type !== 'project') {
         throw new MemoryError(
           'validation_failed',
@@ -2387,7 +2539,7 @@ export class MemoryEngine {
     }
     let sprint: MemorySprint;
     if (input.sprintId !== undefined) {
-      sprint = this.loadSprint(workspaceId, normalizeMemoryId(input.sprintId, 'sprint_id'));
+      sprint = await this.loadSprint(workspaceId, normalizeMemoryId(input.sprintId, 'sprint_id'));
     } else {
       const value = input.sprint ?? 'active';
       if (typeof value !== 'string' || value.trim().length === 0) {
@@ -2397,33 +2549,39 @@ export class MemoryEngine {
           { field: 'sprint' },
         );
       }
-      sprint = this.findSprint(workspaceId, projectId, value, 'sprint');
+      sprint = await this.findSprint(workspaceId, projectId, value, 'sprint');
     }
     const projects = new Map<string, MemoryRecord | null>();
-    const projectOf = (task: MemoryRecord): MemoryRecord | null => {
-      const id = this.projectIdOf(workspaceId, task.id);
+    const projectOf = async (task: MemoryRecord): Promise<MemoryRecord | null> => {
+      const id = await this.projectIdOf(workspaceId, task.id);
       if (!id) return null;
-      if (!projects.has(id)) projects.set(id, this.backend.getRecord(workspaceId, id));
+      if (!projects.has(id)) projects.set(id, await this.db.getRecord(workspaceId, id));
       return projects.get(id) ?? null;
     };
-    const all = this.sprintTasks(workspaceId, sprint.id);
-    const tasks = projectId ? all.filter((task) => projectOf(task)?.id === projectId) : all;
+    const all = await this.sprintTasks(workspaceId, sprint.id);
+    let tasks = all;
+    if (projectId) {
+      tasks = [];
+      for (const task of all) {
+        if ((await projectOf(task))?.id === projectId) tasks.push(task);
+      }
+    }
     const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
     const columns = MEMORY_STATUSES_BY_TYPE.task.map((status) => ({
       status,
       tasks: [] as MemoryBoardTask[],
     }));
     for (const task of tasks.slice(0, max)) {
-      const project = projectOf(task);
+      const project = await projectOf(task);
       const column = columns.find((item) => item.status === task.status);
       const entry: MemoryBoardTask = {
-        task: this.present(workspaceId, task),
+        task: await this.present(workspaceId, task),
         project: project
           ? {
               id: project.id,
               title: project.title,
               key: project.key ?? null,
-              ref: this.refOf(workspaceId, project),
+              ref: await this.refOf(workspaceId, project),
             }
           : null,
       };
@@ -2431,7 +2589,7 @@ export class MemoryEngine {
       else columns.push({ status: task.status, tasks: [entry] });
     }
     return {
-      sprint: this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+      sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
       columns,
       tasksTruncated: tasks.length > max,
     };
@@ -2442,11 +2600,11 @@ export class MemoryEngine {
    * to the target and are archived; completed sources keep their tasks (history
    * stays true) and are marked merged. Every source gets mergedIntoSprintId.
    */
-  mergeSprints(
+  async mergeSprints(
     workspaceId: string,
     actor: Actor,
     input: MemorySprintMergeInput,
-  ): MemorySprintMergeResult {
+  ): Promise<MemorySprintMergeResult> {
     if (!Array.isArray(input?.sourceSprintIds) || input.sourceSprintIds.length === 0) {
       throw new MemoryError(
         'validation_failed',
@@ -2471,10 +2629,11 @@ export class MemoryEngine {
       });
     }
     const reason = normalizeReason(input.reason, false);
-    const result = this.write((now): MemorySprintMergeResult => {
-      const target = this.loadSprint(workspaceId, targetId);
+    const result = await this.write(workspaceId, async (now): Promise<MemorySprintMergeResult> => {
+      const target = await this.loadSprint(workspaceId, targetId);
       this.assertSprintOpen(target);
-      const sources = sourceIds.map((id) => this.loadSprint(workspaceId, id));
+      const sources: MemorySprint[] = [];
+      for (const id of sourceIds) sources.push(await this.loadSprint(workspaceId, id));
       for (const source of sources) {
         if (source.archivedAt || source.mergedIntoSprintId) {
           throw new MemoryError(
@@ -2495,27 +2654,32 @@ export class MemoryEngine {
       const after: MemorySprint[] = [];
       for (const source of sources) {
         if (source.status === 'completed') {
-          after.push(this.saveSprint(actor, source, { mergedIntoSprintId: target.id }, now));
+          after.push(await this.saveSprint(actor, source, { mergedIntoSprintId: target.id }, now));
           continue;
         }
         const why = sprintMergedReason(source.name, target.name, reason);
-        for (const task of this.backend.listRecords(workspaceId, {
+        for (const task of await this.db.listRecords(workspaceId, {
           sprintId: source.id,
           includeArchived: true,
         })) {
-          this.assertSprintTakesTasks(target, this.projectIdOf(workspaceId, task.id));
-          this.moveTask(workspaceId, actor, task, target.id, why, now);
+          this.assertSprintTakesTasks(target, await this.projectIdOf(workspaceId, task.id));
+          await this.moveTask(workspaceId, actor, task, target.id, why, now);
           movedTaskIds.push(task.id);
         }
         after.push(
-          this.saveSprint(actor, source, { archivedAt: now, mergedIntoSprintId: target.id }, now),
+          await this.saveSprint(
+            actor,
+            source,
+            { archivedAt: now, mergedIntoSprintId: target.id },
+            now,
+          ),
         );
       }
       return { sprint: target, sources: after, movedTaskIds };
     });
     return {
-      sprint: this.presentSprint(workspaceId, this.loadSprint(workspaceId, targetId)),
-      sources: result.sources.map((item) => this.presentSprint(workspaceId, item)),
+      sprint: await this.presentSprint(workspaceId, await this.loadSprint(workspaceId, targetId)),
+      sources: await this.presentSprints(workspaceId, result.sources),
       movedTaskIds: result.movedTaskIds,
     };
   }
@@ -2526,7 +2690,7 @@ export class MemoryEngine {
    * People and Agents a task can be assigned to: configured members, Agents that
    * wrote to this memory or are assigned, and free-text names in use.
    */
-  listAssignees(workspaceId: string): MemoryAssigneeOption[] {
+  async listAssignees(workspaceId: string): Promise<MemoryAssigneeOption[]> {
     const options = new Map<string, MemoryAssigneeOption>();
     const add = (option: Omit<MemoryAssigneeOption, 'taskCount'>, open: number) => {
       const key = option.id ? `${option.kind}:${option.id}` : `text:${option.name.toLowerCase()}`;
@@ -2537,10 +2701,10 @@ export class MemoryEngine {
     for (const member of this.memberList()) {
       add({ kind: 'member', id: member.userId.toLowerCase(), name: member.name }, 0);
     }
-    for (const agent of this.backend.listRevisionAgents(workspaceId)) {
+    for (const agent of await this.db.listRevisionAgents(workspaceId)) {
       add({ kind: 'agent', id: agent.agentConnectionId, name: agent.name }, 0);
     }
-    for (const task of this.backend.listRecords(workspaceId, { type: 'task' })) {
+    for (const task of await this.db.listRecords(workspaceId, { type: 'task' })) {
       const name = typeof task.fields.assignee === 'string' ? task.fields.assignee : null;
       if (!name) continue;
       const open = isFinishedTaskStatus(task.status) ? 0 : 1;
@@ -2565,7 +2729,11 @@ export class MemoryEngine {
    * Otherwise each runs on its own and fails on its own. An id written as
    * `@<client_ref>` is swapped for the id an earlier operation produced.
    */
-  commitBatch(workspaceId: string, actor: Actor, input: MemoryBatchInput): MemoryBatchResult {
+  async commitBatch(
+    workspaceId: string,
+    actor: Actor,
+    input: MemoryBatchInput,
+  ): Promise<MemoryBatchResult> {
     const operations = input?.operations;
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new MemoryError('validation_failed', 'operations must list 1 or more operations.', {
@@ -2626,9 +2794,12 @@ export class MemoryEngine {
 
     const refs = new Map<string, { id: string; ref: string | null }>();
     const results: MemoryBatchItem[] = [];
-    const runOne = (operation: MemoryBatchOperation, index: number): MemoryBatchOperationResult => {
+    const runOne = async (
+      operation: MemoryBatchOperation,
+      index: number,
+    ): Promise<MemoryBatchOperationResult> => {
       const resolved = this.resolveClientRefs(operation, refs, index);
-      const result = this.runOperation(workspaceId, actor, resolved);
+      const result = await this.runOperation(workspaceId, actor, resolved);
       if (operation.clientRef !== undefined) {
         const produced = batchResultId(result);
         if (produced) {
@@ -2642,14 +2813,14 @@ export class MemoryEngine {
     };
 
     if (atomic) {
-      this.backend.transaction(() => {
-        operations.forEach((operation, index) => {
+      await this.write(workspaceId, async () => {
+        for (const [index, operation] of operations.entries()) {
           try {
             results.push({
               index,
               action: operation.action,
               ok: true,
-              result: runOne(operation, index),
+              result: await runOne(operation, index),
             });
           } catch (error) {
             if (!isMemoryError(error)) throw error;
@@ -2659,22 +2830,22 @@ export class MemoryEngine {
               { ...error.details, index, action: operation.action },
             );
           }
-        });
+        }
       });
     } else {
-      operations.forEach((operation, index) => {
+      for (const [index, operation] of operations.entries()) {
         try {
           results.push({
             index,
             action: operation.action,
             ok: true,
-            result: runOne(operation, index),
+            result: await runOne(operation, index),
           });
         } catch (error) {
           if (!isMemoryError(error)) throw error;
           results.push({ index, action: operation.action, ok: false, error });
         }
-      });
+      }
     }
     return { atomic, results, clientRefs: Object.fromEntries(refs) };
   }
@@ -2733,11 +2904,11 @@ export class MemoryEngine {
   }
 
   /** One batch operation through the same code path as the single call. */
-  private runOperation(
+  private async runOperation(
     workspaceId: string,
     actor: Actor,
     operation: MemoryBatchOperation,
-  ): MemoryBatchOperationResult {
+  ): Promise<MemoryBatchOperationResult> {
     switch (operation.action) {
       case 'create':
       case 'update':
@@ -2753,12 +2924,12 @@ export class MemoryEngine {
             { field: 'change.kind' },
           );
         }
-        return this.commitChange(workspaceId, actor, { change });
+        return await this.commitChange(workspaceId, actor, { change });
       }
       case 'sprint_create':
-        return this.createSprint(workspaceId, actor, operation.input);
+        return await this.createSprint(workspaceId, actor, operation.input);
       case 'sprint_update':
-        return this.updateSprint(
+        return await this.updateSprint(
           workspaceId,
           actor,
           operation.input?.sprintId,
@@ -2767,35 +2938,35 @@ export class MemoryEngine {
           operation.input?.patch,
         );
       case 'sprint_start':
-        return this.startSprint(
+        return await this.startSprint(
           workspaceId,
           actor,
           operation.input?.sprintId,
           operation.input?.reason,
         );
       case 'sprint_assign':
-        return this.assignSprint(workspaceId, actor, operation.input);
+        return await this.assignSprint(workspaceId, actor, operation.input);
       case 'sprint_complete':
-        return this.completeSprint(workspaceId, actor, operation.input);
+        return await this.completeSprint(workspaceId, actor, operation.input);
       case 'sprint_archive':
-        return this.archiveSprint(
+        return await this.archiveSprint(
           workspaceId,
           actor,
           operation.input?.sprintId,
           operation.input?.reason,
         );
       default:
-        return this.mergeSprints(workspaceId, actor, operation.input);
+        return await this.mergeSprints(workspaceId, actor, operation.input);
     }
   }
 
   /** Resolve the search sprint filters to a predicate. */
-  private sprintFilter(
+  private async sprintFilter(
     workspaceId: string,
     projectId: string | null,
     sprintId: string | undefined,
     sprint: string | undefined,
-  ): ((record: MemoryRecord) => boolean) | null {
+  ): Promise<((record: MemoryRecord) => boolean) | null> {
     if (sprintId !== undefined && sprint !== undefined) {
       throw new MemoryError('validation_failed', 'Pass sprint_id or sprint, not both.', {
         field: 'sprint',
@@ -2803,7 +2974,7 @@ export class MemoryEngine {
     }
     if (sprintId !== undefined) {
       const id = normalizeMemoryId(sprintId, 'sprint_id');
-      this.loadSprint(workspaceId, id);
+      await this.loadSprint(workspaceId, id);
       return (record) => record.sprintId === id;
     }
     if (sprint === undefined) return null;
@@ -2824,13 +2995,12 @@ export class MemoryEngine {
       // sprints, or across every sprint without a project.
       const scoped = projectId
         ? [
-            ...this.backend.listSprints(workspaceId, { projectId }),
-            ...this.backend.listSprints(workspaceId, { projectId: null }),
+            ...(await this.db.listSprints(workspaceId, { projectId })),
+            ...(await this.db.listSprints(workspaceId, { projectId: null })),
           ]
-        : this.backend.listSprints(workspaceId, {});
+        : await this.db.listSprints(workspaceId, {});
       const ids = new Set(
-        scoped
-          .map((item) => this.presentSprint(workspaceId, item))
+        (await this.presentSprints(workspaceId, scoped))
           .filter((item) => sprintMatchesStatusFilter(item.status, item.label!, alias))
           .map((item) => item.id),
       );
@@ -2838,7 +3008,7 @@ export class MemoryEngine {
     }
     let found: MemorySprint;
     try {
-      found = this.findSprint(workspaceId, projectId, value, 'sprint');
+      found = await this.findSprint(workspaceId, projectId, value, 'sprint');
     } catch (error) {
       // A search filter that names no sprint is a bad argument, as before.
       if (isMemoryError(error) && error.code === 'not_found') {

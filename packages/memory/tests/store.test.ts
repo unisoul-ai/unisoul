@@ -27,6 +27,44 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     return harness(kind.make());
   }
 
+  it('keeps overlapping calls correct: unique numbers, one winner per revision', async () => {
+    const { commit, store, counts } = setup();
+    const created = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        commit(a, { kind: 'create', type: 'task', title: `Parallel ${index}` }),
+      ),
+    );
+    const numbers = created.map((result) => result.record.number).sort((x, y) => x! - y!);
+    expect(numbers).toEqual(Array.from({ length: 12 }, (_, index) => index + 1));
+
+    const target = created[0]!.record;
+    const outcomes = await Promise.allSettled(
+      ['one', 'two', 'three'].map((word) =>
+        commit(a, {
+          kind: 'update',
+          id: target.id,
+          expectedRevision: 1,
+          reason: `Rename ${word}`,
+          patch: { title: `Renamed ${word}` },
+        }),
+      ),
+    );
+    expect(outcomes.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+    for (const item of outcomes.filter((entry) => entry.status === 'rejected')) {
+      expect((item as PromiseRejectedResult).reason).toMatchObject({ code: 'revision_conflict' });
+    }
+    expect((await store.getRecord(target.id, a)).record.revision).toBe(2);
+    expect((await counts(a.workspaceId)).revisions).toBe(13);
+  });
+
+  it('finishes queued calls before close and refuses calls after it', async () => {
+    const { commit, store } = setup();
+    const pending = commit(a, { kind: 'create', type: 'note', title: 'Before close' });
+    await store.close();
+    await expect(pending).resolves.toMatchObject({ revision: 1 });
+    await expect(store.search({}, a)).rejects.toThrow('closed');
+  });
+
   it('creates each type with defaults and a revision 1 row', async () => {
     const { commit, store } = setup();
     for (const [type, status] of [
@@ -87,7 +125,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     expect(updated.revision).toBe(2);
     expect(updated.record.fields).toEqual({ priority: 'high', assignee: 'Claude' });
 
-    const before = counts(a.workspaceId);
+    const before = await counts(a.workspaceId);
     const conflict = await expectMemoryError(
       commit(a, {
         kind: 'update',
@@ -100,7 +138,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     );
     expect(conflict.details.currentRevision).toBe(2);
     expect((conflict.details.currentRecord as { title: string }).title).toBe('Write the spec');
-    expect(counts(a.workspaceId)).toEqual(before);
+    expect(await counts(a.workspaceId)).toEqual(before);
 
     await expectMemoryError(
       commit(a, {
@@ -112,7 +150,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
       }),
       'validation_failed',
     );
-    expect(counts(a.workspaceId)).toEqual(before);
+    expect(await counts(a.workspaceId)).toEqual(before);
   });
 
   it('lets exactly one of two concurrent updates win', async () => {
@@ -353,7 +391,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
       toId: task.id,
       linkType: 'contains',
     });
-    const before = counts(a.workspaceId);
+    const before = await counts(a.workspaceId);
 
     await expectMemoryError(
       commit(a, {
@@ -390,19 +428,19 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     await commit(a, { kind: 'archive', id: task.id, reason: 'Gone' });
     await commit(a, { kind: 'archive', id: project.id, reason: 'Gone' });
 
-    const after = counts(a.workspaceId);
+    const after = await counts(a.workspaceId);
     expect(after.records).toBe(before.records);
     expect(after.links).toBe(before.links);
     expect(after.revisions).toBe(before.revisions + 2);
-    const stored = backend
-      .listLinks(a.workspaceId, { activeOnly: false })
-      .find((link: MemoryLink) => link.id === linked.link!.id);
+    const stored = (await backend.listLinks(a.workspaceId, { activeOnly: false })).find(
+      (link: MemoryLink) => link.id === linked.link!.id,
+    );
     expect(stored?.removedAt).not.toBeNull();
     // The link can be re-added after an unlink, as a new row.
     await commit(a, { kind: 'unarchive', id: task.id, reason: 'Back' });
     await commit(a, { kind: 'unarchive', id: project.id, reason: 'Back' });
     await commit(a, { kind: 'link', fromId: project.id, toId: task.id, linkType: 'contains' });
-    expect(counts(a.workspaceId).links).toBe(before.links + 1);
+    expect((await counts(a.workspaceId)).links).toBe(before.links + 1);
   });
 
   it('search: ranking, filters, project children and pagination', async () => {
@@ -657,7 +695,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
   it('create with parentProjectId writes the record, revision 1 and one contains link together', async () => {
     const { commit, make, counts, store } = setup();
     const project = await make(a, 'project', 'Linked project');
-    const before = counts(a.workspaceId);
+    const before = await counts(a.workspaceId);
     for (const type of ['task', 'note', 'decision'] as const) {
       const result = await commit(a, {
         kind: 'create',
@@ -691,7 +729,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
         ['part of', project.id],
       ]);
     }
-    expect(counts(a.workspaceId)).toEqual({
+    expect(await counts(a.workspaceId)).toEqual({
       records: before.records + 3,
       revisions: before.revisions + 3,
       links: before.links + 3,
@@ -716,8 +754,8 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     await commit(a, { kind: 'archive', id: archived.id, reason: 'Shelved' });
     const task = await make(a, 'task', 'Not a project');
     const foreign = await make(b, 'project', 'Other workspace project');
-    const before = counts(a.workspaceId);
-    const otherBefore = counts(b.workspaceId);
+    const before = await counts(a.workspaceId);
+    const otherBefore = await counts(b.workspaceId);
     const cases: Array<[Extract<MemoryChange, { kind: 'create' }>, string]> = [
       [{ kind: 'create', type: 'task', title: 'x', parentProjectId: randomUUID() }, 'not_found'],
       [{ kind: 'create', type: 'task', title: 'x', parentProjectId: foreign.id }, 'not_found'],
@@ -754,8 +792,8 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
         expect(error.message).toContain('Only a project can contain records');
       }
     }
-    expect(counts(a.workspaceId)).toEqual(before);
-    expect(counts(b.workspaceId)).toEqual(otherBefore);
+    expect(await counts(a.workspaceId)).toEqual(before);
+    expect(await counts(b.workspaceId)).toEqual(otherBefore);
   });
 
   it('create with parentProjectId rolls back the record when the link insert fails', async () => {
@@ -768,13 +806,13 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
     };
     const { commit, make, counts, store } = harness(backend);
     const project = await make(a, 'project', 'Rollback project');
-    const before = counts(a.workspaceId);
+    const before = await counts(a.workspaceId);
     fail = true;
     await expect(
       commit(a, { kind: 'create', type: 'task', title: 'Doomed', parentProjectId: project.id }),
     ).rejects.toThrow('simulated link insert failure');
     fail = false;
-    expect(counts(a.workspaceId)).toEqual(before);
+    expect(await counts(a.workspaceId)).toEqual(before);
     const titles = (await store.search({}, a)).items.map((hit) => hit.record.title);
     expect(titles).not.toContain('Doomed');
     expect((await store.search({ query: 'doomed' }, a)).items).toHaveLength(0);
@@ -782,7 +820,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
 
   it('blocks a write that contains an obvious secret', async () => {
     const { commit, counts } = setup();
-    const before = counts(a.workspaceId);
+    const before = await counts(a.workspaceId);
     // Obviously fake token shaped like what the scan flags. Never a real secret.
     const error = await expectMemoryError(
       commit(a, {
@@ -794,7 +832,7 @@ describe.each(BACKENDS)('memory store ($name)', (kind) => {
       'secret_detected',
     );
     expect(error.message).not.toContain('ghp_');
-    expect(counts(a.workspaceId)).toEqual(before);
+    expect(await counts(a.workspaceId)).toEqual(before);
   });
 
   it('records the person behind the Agent when the caller passes one', async () => {
@@ -864,14 +902,14 @@ describe('local defaults', () => {
     });
   });
 
-  it('keeps nested transactions inside the outer one', () => {
+  it('keeps nested transactions inside the outer one', async () => {
     for (const backend of [new InMemoryBackend(), new SqliteBackend(':memory:')]) {
-      expect(() =>
-        backend.transaction(() => {
-          backend.transaction(() => undefined);
+      await expect(
+        backend.transaction('ws', async (tx) => {
+          await tx.transaction('ws', async () => undefined);
           throw new Error('outer');
         }),
-      ).toThrow('outer');
+      ).rejects.toThrow('outer');
     }
   });
 });

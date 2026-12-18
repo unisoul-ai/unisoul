@@ -417,7 +417,7 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
     expect(result.results.every((item) => item.ok)).toBe(true);
     expect(result.clientRefs.p!.ref).toBe('#1');
     expect(result.clientRefs.t0!.ref).toBe('IMP-2');
-    expect(counts(WS_A).records).toBe(50);
+    expect((await counts(WS_A)).records).toBe(50);
     const sprint = await store.getSprint({ sprintId: result.clientRefs.s!.id }, a);
     expect(sprint.sprint.status).toBe('active');
     expect(sprint.tasks).toHaveLength(25);
@@ -431,7 +431,7 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
 
   it('G4: atomic batches roll back on a bad middle operation; non-atomic keep the rest', async () => {
     const { store, counts } = harness(make());
-    const before = counts(WS_A);
+    const before = await counts(WS_A);
     const operations: MemoryBatchOperation[] = [
       { action: 'create', clientRef: 'p', change: { kind: 'create', type: 'project', title: 'P' } },
       { action: 'create', change: { kind: 'create', type: 'task', title: '' } },
@@ -446,7 +446,7 @@ describe.each(BACKENDS)('memory PM parity ($name)', ({ make }) => {
     );
     expect(error.details).toMatchObject({ index: 1, action: 'create', field: 'title' });
     expect(error.message).toMatch(/Operation 1 \(create\)/);
-    expect(counts(WS_A)).toEqual(before);
+    expect(await counts(WS_A)).toEqual(before);
     // The failed batch did not burn the numbers.
     const after = await store.commitChange({
       ...a,
