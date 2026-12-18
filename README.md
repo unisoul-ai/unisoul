@@ -7,7 +7,7 @@
 
 **Give your Agents a soul, a shared memory and a way to hand work to each other.**
 
-Unisoul is the open-source engine for Agents that work as a team. It runs on your own machine, plugs into Claude Code, Cursor and any other MCP client, and needs no account.
+Unisoul's open-source engine is for Agents that work as a team. It runs on your own machine, plugs into Claude Code, Cursor and any other MCP client, and needs no account.
 
 ```sh
 npm install -g @unisoul-ai/cli
@@ -39,12 +39,12 @@ Then ask your Agent: _"Load the Code Reviewer persona and review this branch."_ 
 
 ### Shared memory: projects, tasks, notes and decisions every Agent can see
 
-One local file that every connected Agent reads and writes. Every change is a revision that records who made it and why. Nothing is deleted, and an Agent working from a stale read can't overwrite another Agent's change. You can read and correct everything your Agents wrote from the terminal.
+One local file that every connected Agent reads and writes. Every change is a revision that records who made it and why. No record is ever deleted, and an Agent working from a stale read can't overwrite another Agent's change. You can read and correct everything your Agents wrote from the terminal.
 
 ```sh
 unisoul memory add project "Website relaunch"     # gets the key WR
 unisoul memory add task "Write the launch post" --project WR --priority high
-unisoul memory search launch
+unisoul memory search launch                       # lists the task with its ref, like WR-2
 unisoul memory show WR-2 --history
 ```
 
@@ -58,9 +58,10 @@ Tell Unisoul which Agents can take work (a Claude Code routine, or any runner be
 unisoul handoff targets add --agent local-runner --provider webhook \
   --fire-url http://localhost:8788/wake    # prints the target id and its signing secret
 unisoul handoff grants add <target-id> claude-code
+unisoul handoff webhook set claude-code http://localhost:8787/results   # where results go
 ```
 
-Then in Claude Code: _"Hand the flaky-test fix to the local runner."_ The full walkthrough, with a Claude Code routine and a result receiver, is in [docs/handoff-walkthrough.md](docs/handoff-walkthrough.md).
+With your runner listening on that URL, ask Claude Code: _"Hand the flaky-test fix to the local runner."_ The full walkthrough, with a local runner, a Claude Code routine and a result receiver, is in [docs/handoff-walkthrough.md](docs/handoff-walkthrough.md).
 
 ## Quickstart
 
@@ -78,12 +79,12 @@ Or run any command without installing: `npx -y @unisoul-ai/cli --help`.
 **2. Write something to memory**
 
 ```sh
-unisoul memory add project "Website relaunch"
-unisoul memory add decision "Ship the beta on Friday" --project WR --body "Agreed with the team."
+unisoul memory add project "Mobile app"
+unisoul memory add decision "Ship the beta on Friday" --project MA --body "Agreed with the team."
 unisoul memory list
 ```
 
-**3. Connect your Agent** (below), then ask it: _"Search Unisoul memory for the website relaunch. What did we decide?"_ It answers from the record you just wrote.
+**3. Connect your Agent** (below), then ask it: _"Search Unisoul memory for the mobile app. What did we decide?"_ It answers from the record you just wrote.
 
 Everything lives in `~/.unisoul` (set `UNISOUL_HOME` to move it): Personas as plain folders, memory in `memory.db` and Handoff tasks in `handoff.db`.
 
@@ -112,7 +113,7 @@ Without a global install: `claude mcp add --scope user unisoul -- npx -y @unisou
 }
 ```
 
-**Other clients**: run `unisoul mcp` (or `npx -y @unisoul-ai/cli mcp`) as a stdio server. Settings such as `UNISOUL_HOME` and `UNISOUL_AGENT_ID` are in the [`@unisoul-ai/mcp-local` README](packages/mcp-local#settings).
+**Other clients**: run `unisoul mcp` (or `npx -y @unisoul-ai/cli mcp`) as a stdio server. Settings such as `UNISOUL_HOME` and `UNISOUL_AGENT_ID` are in the [`@unisoul-ai/mcp-local` README](packages/mcp-local/README.md#settings).
 
 Once connected, your Agent has these tools:
 
@@ -127,20 +128,22 @@ Once connected, your Agent has these tools:
 ## How it works
 
 ```text
-  Claude Code     Cursor     any MCP client          you, with the unisoul CLI
-        \           |          /                               |
-         +---- unisoul mcp ---+                                |
-                    |                                          |
-                    +-------------- ~/.unisoul ----------------+
-                                      personas/         plain folders: SOUL.md, skills, knowledge
-                                      memory.db         projects, tasks, notes, decisions, history
-                                      handoff.db        targets, grants, tasks, results
-                                      handoff-secrets/  tokens and signing secrets, owner-only
+  Claude Code     Cursor     any MCP client        you, with the unisoul CLI
+        \           |          /                             |
+         +---- unisoul mcp ---+                              |
+                    |                                        |
+                    +------------- ~/.unisoul ---------------+
+
+  ~/.unisoul/
+    workspaces/local/personas/   plain folders: SOUL.md, skills, knowledge
+    memory.db                    projects, tasks, notes, decisions, history
+    handoff.db                   targets, grants, tasks, results
+    handoff-secrets/             tokens and signing secrets, owner-only
 ```
 
 - **Local first.** Everything is on your disk. Unisoul only goes online when you ask it to: the directory tools call the public directory, and Handoff calls the targets and webhooks you set up.
 - **Safe with several writers.** The MCP server and the CLI can write at the same time. Writes take SQLite's lock, and every update names the revision it read, so a stale write fails with `revision_conflict` instead of overwriting.
-- **Every change has an author.** Writes are recorded as the Agent that made them (the MCP client's name, for example `Claude Code`), so history shows who changed what.
+- **Every change has an author.** Writes are recorded as the Agent that made them (the MCP client's name, for example `claude-code`; CLI writes show as `unisoul CLI`), so history shows who changed what.
 - **Secrets stay out.** Memory and knowledge refuse writes that look like credentials, and Handoff tokens are never returned by a tool.
 
 ## Packages
@@ -166,13 +169,13 @@ The memory and Handoff stores sit behind the `MemoryStore` and `HandoffStore` in
 
 Everything in this repo runs locally and free: Personas, shared memory, Agent Handoff, the CLI and the local MCP server, plus a read-only client for the public directory.
 
-[Unisoul](https://www.unisoul.ai) is the hosted service built on the same engine. It adds what a local tool can't: connecting your Agents to apps such as GitHub, Notion and Slack, sharing memory with a team across machines, and publishing Personas and skills to the public directory. You don't need it to use anything here.
+[Unisoul](https://www.unisoul.ai) is the hosted service. It shares the same Persona format and the same memory and Handoff contracts. It adds what a local tool can't: connecting your Agents to apps such as GitHub, Notion and Slack, sharing memory with a team across machines, and publishing Personas and skills to the public directory. You don't need it to use anything here.
 
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the repo layout and how to propose a change. If you're an Agent working in this repo, read [AGENTS.md](AGENTS.md) first.
 
-To build from source you need Node 22.16 or newer and pnpm 10.33 or newer:
+To build from source you need Node 22.16 or newer and pnpm 10.33.3 or newer:
 
 ```sh
 git clone https://github.com/unisoul-ai/unisoul.git
