@@ -1,17 +1,5 @@
 # Changelog
 
-## Unreleased
-
-Optional extension points for a service that runs Handoff for many people. None changes local behaviour.
-
-- `urlPolicy` (`fireUrl`, `webhookUrl`): extra URL rules, checked when a target or webhook is saved and again before every fire and delivery. A policy can only refuse; one that throws refuses. At fire time it refuses before the claim (new refusal reason `fire_url_not_allowed`), so the task stays `approved`.
-- Fire caps: `ClaimTaskResult` may be `rate_limited_target` or `rate_limited_workspace` with `retryAfterMs`. The dispatch result and the `dispatch_task` tool pass `retryAfterMs` (`retry_after_ms`) through; the task stays `approved`.
-- `onEvent`: one `dispatch_refused` or `dispatch_attempted` event per dispatch, for an audit trail.
-- Optional `createdByUserId`, `grantedByUserId`, `approvedByUserId` and `agentProfileId` on targets, grants and tasks, passed to the store by `addTarget`, `grant`, the new `approve` and `dispatch`. The local stores do not keep them.
-- Optional `HandoffStore.resolveDelivery` and `SecretStore.getDeliverySecret` route and sign a delivery per Agent profile. `HandoffDelivery.agentProfileId` is optional.
-- Optional `HandoffStore.saveResultWebhook` saves a webhook and its secret in one write. `setResultWebhook` takes `secret` (at least 32 characters), `changedBy` and `createdByUserId`.
-- `failFromProviderEvent` and the optional `HandoffStore.failTaskFromProviderEvent` fail the live task of a provider session at once. Both local stores support it. New `providerSessionIdVariants`, `normalizeProviderSessionId` and `matchesProviderSession`.
-
 ## 0.2.0
 
 First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
@@ -20,6 +8,16 @@ First release on npm. It includes everything below and the 0.2.0-beta.0 notes, w
 - `removeResultWebhook` and `revoke` trim the Agent name like `setResultWebhook` and `grant`, so the webhook's secret file and the grant are really removed.
 - `isUnderUnisoulHome` counts a file whose name starts with `..` (such as `$UNISOUL_HOME/..handoff.db`) as inside the home; only `..` itself or `../` is outside.
 - Depends on `@unisoul-ai/handoff-protocol` 0.2.0.
+
+Optional extension points for a service that runs Handoff for many people. None changes local behaviour:
+
+- `urlPolicy` (`fireUrl`, `webhookUrl`): extra URL rules, checked when a target or webhook is saved and again before every fire and delivery. A policy can only refuse; one that throws refuses. At fire time it refuses before the claim (new refusal reason `fire_url_not_allowed`), so the task stays `approved`.
+- Fire caps: `ClaimTaskResult` may be `rate_limited_target` or `rate_limited_workspace` with `retryAfterMs`. The dispatch result and the `dispatch_task` tool pass `retryAfterMs` (`retry_after_ms`) through; the task stays `approved`.
+- `onEvent`: one `dispatch_refused` or `dispatch_attempted` event per dispatch, for an audit trail.
+- Optional `createdByUserId`, `grantedByUserId`, `approvedByUserId` and `agentProfileId` on targets, grants and tasks, passed to the store by `addTarget`, `grant`, the new `approve` and `dispatch`. The local stores do not keep them.
+- Optional `HandoffStore.resolveDelivery` and `SecretStore.getDeliverySecret` route and sign a delivery per Agent profile. `HandoffDelivery.agentProfileId` is optional.
+- Optional `HandoffStore.saveResultWebhook` saves a webhook and its secret in one write. `setResultWebhook` takes `secret` (at least 32 characters), `changedBy` and `createdByUserId`.
+- `failFromProviderEvent` and the optional `HandoffStore.failTaskFromProviderEvent` fail the live task of a provider session at once. Both local stores support it. New `providerSessionIdVariants`, `normalizeProviderSessionId` and `matchesProviderSession`.
 
 ## 0.2.0-beta.0 (not published)
 
