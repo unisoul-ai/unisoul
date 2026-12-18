@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Adds local Markdown vault export and preview-first import for memory records.
+
 ## 0.2.1
 
 - Depends on `@unisoul-ai/handoff` 0.2.1, so the `dispatch_task` tool can return `retry_after_ms` when a store enforces fire caps (the local stores do not). Otherwise released unchanged with the other packages.

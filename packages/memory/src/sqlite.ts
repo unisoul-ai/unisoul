@@ -650,14 +650,14 @@ export class SqliteBackend implements MemoryBackend {
   private depth = 0;
   private closed = false;
 
-  constructor(path: string, options: { privateFiles?: boolean } = {}) {
+  constructor(path: string, options: { privateFiles?: boolean; readOnly?: boolean } = {}) {
     const { DatabaseSync } = loadSqlite();
     // Files inside the Unisoul home ($UNISOUL_HOME or ~/.unisoul) are owner-only;
     // a path the user chose elsewhere is left alone unless privateFiles says otherwise.
     const isPrivate =
       path !== ':memory:' &&
       (options.privateFiles ?? (isDefaultMemoryDbPath(path) || isUnderUnisoulHome(path)));
-    if (path !== ':memory:') {
+    if (!options.readOnly && path !== ':memory:') {
       const dir = dirname(path);
       if (isPrivate) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -675,7 +675,7 @@ export class SqliteBackend implements MemoryBackend {
         mkdirSync(dir, { recursive: true });
       }
     }
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync(path, { readOnly: options.readOnly });
     if (!fts5Available(this.db)) {
       this.db.close();
       throw new Error(
@@ -683,7 +683,7 @@ export class SqliteBackend implements MemoryBackend {
       );
     }
     this.db.exec('PRAGMA busy_timeout = 5000');
-    if (path !== ':memory:') {
+    if (!options.readOnly && path !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL');
       if (isPrivate) {
         // The WAL and shared-memory files hold the same data as the database.
@@ -693,7 +693,17 @@ export class SqliteBackend implements MemoryBackend {
       }
     }
     this.db.exec('PRAGMA foreign_keys = ON');
-    this.migrate();
+    if (options.readOnly) {
+      const { user_version: version } = this.db.prepare('PRAGMA user_version').get()!;
+      if (version !== MEMORY_SQLITE_SCHEMA_VERSION) {
+        this.db.close();
+        throw new Error(
+          'Read-only memory requires the current SQLite schema. Open it in write mode with a compatible version first.',
+        );
+      }
+    } else {
+      this.migrate();
+    }
   }
 
   private migrate(): void {
@@ -978,6 +988,8 @@ export interface SqliteMemoryStoreOptions extends LocalMemoryStoreOptions {
    * file is inside `$UNISOUL_HOME` or `~/.unisoul`.
    */
   privateFiles?: boolean;
+  /** Open an existing current-schema database without writes, migrations or chmod. */
+  readOnly?: boolean;
 }
 
 /** A MemoryStore in one SQLite file. Safe to open from several processes at once. */
@@ -987,10 +999,7 @@ export class SqliteMemoryStore extends LocalMemoryStore {
   constructor(options: SqliteMemoryStoreOptions = {}) {
     const path = options.path ?? defaultMemoryDbPath();
     super(
-      new SqliteBackend(
-        path,
-        options.privateFiles === undefined ? {} : { privateFiles: options.privateFiles },
-      ),
+      new SqliteBackend(path, { privateFiles: options.privateFiles, readOnly: options.readOnly }),
       options,
     );
     this.path = path;

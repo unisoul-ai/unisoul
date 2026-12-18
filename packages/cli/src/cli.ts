@@ -58,6 +58,8 @@ Usage:
   unisoul memory list [--type <type>] [--status <s>] [--project <id>] [--tag <t>] [--archived]
   unisoul memory search <text> [same filters as list]
   unisoul memory show <id|ref> [--history]
+  unisoul memory export --vault <dir>
+  unisoul memory import --vault <dir> [--apply --reason <text>]
   unisoul memory add <project|task|note|decision> <title> [--body <text>] [--tag <t>]...
                      [--status <s>] [--project <id>] [--priority <p>] [--assignee <name>]
                      [--area <name>] [--due <YYYY-MM-DD>] [--key <KEY>]
@@ -144,6 +146,8 @@ const OPTIONS = {
   area: { type: 'string' },
   due: { type: 'string' },
   reason: { type: 'string' },
+  vault: { type: 'string' },
+  apply: { type: 'boolean' },
   key: { type: 'string' },
   'link-type': { type: 'string' },
   'replace-parent': { type: 'boolean' },
