@@ -1,13 +1,6 @@
 # Changelog
 
-## 0.2.0
-
-First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
-
-- A caller-supplied signing secret for a signed-webhook target must be at least 32 characters with no spaces, in `addTarget` and `setTargetToken`. A blank secret still gets a generated one, and a generated secret is now always returned.
-- `removeResultWebhook` and `revoke` trim the Agent name like `setResultWebhook` and `grant`, so the webhook's secret file and the grant are really removed.
-- `isUnderUnisoulHome` counts a file whose name starts with `..` (such as `$UNISOUL_HOME/..handoff.db`) as inside the home; only `..` itself or `../` is outside.
-- Depends on `@unisoul-ai/handoff-protocol` 0.2.0.
+## 0.2.1
 
 Optional extension points for a service that runs Handoff for many people. None changes local behaviour:
 
@@ -18,6 +11,16 @@ Optional extension points for a service that runs Handoff for many people. None 
 - Optional `HandoffStore.resolveDelivery` and `SecretStore.getDeliverySecret` route and sign a delivery per Agent profile. `HandoffDelivery.agentProfileId` is optional.
 - Optional `HandoffStore.saveResultWebhook` saves a webhook and its secret in one write. `setResultWebhook` takes `secret` (at least 32 characters), `changedBy` and `createdByUserId`.
 - `failFromProviderEvent` and the optional `HandoffStore.failTaskFromProviderEvent` fail the live task of a provider session at once. Both local stores support it. New `providerSessionIdVariants`, `normalizeProviderSessionId` and `matchesProviderSession`.
+- Depends on `@unisoul-ai/handoff-protocol` 0.2.1.
+
+## 0.2.0
+
+First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
+
+- A caller-supplied signing secret for a signed-webhook target must be at least 32 characters with no spaces, in `addTarget` and `setTargetToken`. A blank secret still gets a generated one, and a generated secret is now always returned.
+- `removeResultWebhook` and `revoke` trim the Agent name like `setResultWebhook` and `grant`, so the webhook's secret file and the grant are really removed.
+- `isUnderUnisoulHome` counts a file whose name starts with `..` (such as `$UNISOUL_HOME/..handoff.db`) as inside the home; only `..` itself or `../` is outside.
+- Depends on `@unisoul-ai/handoff-protocol` 0.2.0.
 
 ## 0.2.0-beta.0 (not published)
 
