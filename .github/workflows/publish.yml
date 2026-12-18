@@ -175,7 +175,7 @@ jobs:
               continue
             fi
             file="./release/$(echo "${name#@}" | tr / -)-$VERSION.tgz"
-            npm publish "$file" --access public --provenance
+            npm publish "$file" --access public --provenance </dev/null
           done < release/order.txt
 
   tag:
