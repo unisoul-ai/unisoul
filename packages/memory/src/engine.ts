@@ -318,6 +318,16 @@ export interface MemoryMember {
   name: string;
 }
 
+/** An Agent connection that can be assigned tasks. */
+export interface MemoryAgent {
+  agentConnectionId: string;
+  name: string;
+}
+
+/** A list given directly, or looked up per workspace (sync or async). */
+export type MemoryDirectory<T> =
+  readonly T[] | ((workspaceId: string) => readonly T[] | Promise<readonly T[]>);
+
 export interface MemoryEngineOptions {
   /** Clock override for tests. The default clock never repeats or goes backwards. */
   now?: () => Date;
@@ -329,10 +339,28 @@ export interface MemoryEngineOptions {
    */
   webBaseUrl?: string;
   /**
-   * Workspace members tasks can be assigned to (kind `member`). Local memory has
-   * none by default, so assignees are Agents or text.
+   * Workspace members tasks can be assigned to (kind `member`): a list, or a
+   * lookup per workspace. Local memory has none by default, so assignees are
+   * Agents or text.
    */
-  members?: readonly MemoryMember[] | (() => readonly MemoryMember[]);
+  members?: MemoryDirectory<MemoryMember>;
+  /**
+   * The Agents tasks can be assigned to, per workspace. When given, an Agent
+   * assignee must be on it (else `validation_failed`), its name comes from it, and the
+   * assignees list shows these Agents. Without it any Agent id is accepted and
+   * named from the call or from earlier writes (local memory).
+   */
+  agents?: MemoryDirectory<MemoryAgent>;
+  /**
+   * Called once at the start of each write operation (a batch counts as one)
+   * with the workspace and the calling actor. Throw to refuse the write (for
+   * example a `MemoryError` or an access-policy error). Return an actor to
+   * write as instead, for example with the person behind an Agent filled in.
+   */
+  authorizeWrite?: (
+    workspaceId: string,
+    actor: NormalizedActor,
+  ) => NormalizedActor | void | Promise<NormalizedActor | void>;
 }
 
 export class MemoryEngine {
@@ -341,10 +369,12 @@ export class MemoryEngine {
   private readonly newId: () => string;
   readonly webBaseUrl: string | null;
   private readonly members: MemoryEngineOptions['members'];
+  private readonly agents: MemoryEngineOptions['agents'];
+  private readonly authorizeWriteHook: MemoryEngineOptions['authorizeWrite'];
   /** The transaction handle of the write running in this async context. */
   private readonly txContext = new AsyncLocalStorage<MemoryBackend>();
-  /** Set while a public operation runs, so nested calls skip the queue. */
-  private readonly opContext = new AsyncLocalStorage<true>();
+  /** Set while a public operation runs, so nested calls skip the queue and the write check. */
+  private readonly opContext = new AsyncLocalStorage<{ authorized?: Actor }>();
   /** Settles when the last queued operation has (serial backends). */
   private queue: Promise<unknown> = Promise.resolve();
   private readonly inFlight = new Set<Promise<unknown>>();
@@ -360,6 +390,8 @@ export class MemoryEngine {
         ? null
         : normalizeWebBaseUrl(options.webBaseUrl);
     this.members = options.members;
+    this.agents = options.agents;
+    this.authorizeWriteHook = options.authorizeWrite;
   }
 
   /** One timestamp per write, strictly after the previous one, like a database `now()`. */
@@ -403,7 +435,7 @@ export class MemoryEngine {
     if (this.opContext.getStore()) {
       return fn();
     }
-    const start = (): Promise<T> => this.opContext.run(true, fn);
+    const start = (): Promise<T> => this.opContext.run({}, fn);
     let result: Promise<T>;
     if ((this.backend.concurrency ?? 'serial') === 'serial') {
       result = this.queue.then(start, start);
@@ -435,6 +467,7 @@ export class MemoryEngine {
     input: CommitChangeInput,
   ): Promise<CommitResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       return await this.presentCommit(
         workspaceId,
         await this.commitRaw(workspaceId, actor, input?.change),
@@ -691,9 +724,28 @@ export class MemoryEngine {
     });
   }
 
-  private memberList(): readonly { userId: string; name: string }[] {
-    const members = typeof this.members === 'function' ? this.members() : this.members;
+  private async memberList(workspaceId: string): Promise<readonly MemoryMember[]> {
+    const members =
+      typeof this.members === 'function' ? await this.members(workspaceId) : this.members;
     return members ?? [];
+  }
+
+  private async agentList(workspaceId: string): Promise<readonly MemoryAgent[] | null> {
+    if (this.agents === undefined) return null;
+    return typeof this.agents === 'function' ? await this.agents(workspaceId) : this.agents;
+  }
+
+  /**
+   * The actor a write runs as, after the host's `authorizeWrite` check. Runs the
+   * check once per operation: writes nested in a batch reuse the first result.
+   */
+  private async authorize(workspaceId: string, actor: Actor): Promise<Actor> {
+    if (!this.authorizeWriteHook) return actor;
+    const context = this.opContext.getStore();
+    if (context?.authorized) return context.authorized;
+    const result = (await this.authorizeWriteHook(workspaceId, actor)) ?? actor;
+    if (context) context.authorized = result;
+    return result;
   }
 
   /**
@@ -734,7 +786,9 @@ export class MemoryEngine {
       case 'text':
         return { name: assignee.name, userId: null, agentId: null };
       case 'member': {
-        const member = this.memberList().find((item) => item.userId.toLowerCase() === assignee.id);
+        const member = (await this.memberList(workspaceId)).find(
+          (item) => item.userId.toLowerCase() === assignee.id,
+        );
         if (!member) {
           throw new MemoryError(
             'validation_failed',
@@ -745,6 +799,22 @@ export class MemoryEngine {
         return { name: assignee.name ?? member.name, userId: assignee.id, agentId: null };
       }
       default: {
+        const agents = await this.agentList(workspaceId);
+        if (agents) {
+          const agent = agents.find((item) => item.agentConnectionId === assignee.id);
+          if (!agent) {
+            throw new MemoryError(
+              'validation_failed',
+              'assignee.agent_connection_id is not an Agent in this workspace. Assign a member, another Agent or a name instead.',
+              { field: 'assignee.agent_connection_id' },
+            );
+          }
+          return {
+            name: agent.name.slice(0, MEMORY_LIMITS.assigneeMax),
+            userId: null,
+            agentId: assignee.id,
+          };
+        }
         const known =
           (await this.db.listRevisionAgents(workspaceId)).find(
             (agent) => agent.agentConnectionId === assignee.id,
@@ -1906,6 +1976,7 @@ export class MemoryEngine {
     input: MemorySprintCreateInput,
   ): Promise<MemorySprint> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const projectId =
         input?.projectId === undefined || input?.projectId === null
           ? null
@@ -1965,6 +2036,7 @@ export class MemoryEngine {
     patch: MemorySprintPatch,
   ): Promise<MemorySprint> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const id = normalizeMemoryId(sprintId, 'sprint_id');
       const expected = normalizeExpectedRevision(expectedRevision, true)!;
       normalizeReason(reason, true);
@@ -2054,6 +2126,7 @@ export class MemoryEngine {
     reason?: string | null,
   ): Promise<MemorySprint> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const id = normalizeMemoryId(sprintId, 'sprint_id');
       normalizeReason(reason, false);
       return await this.presentSprint(
@@ -2071,6 +2144,7 @@ export class MemoryEngine {
     input: { taskIds: string[]; sprintId?: string | null; backlog?: boolean; reason?: string },
   ): Promise<MemorySprintAssignResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       if (!Array.isArray(input?.taskIds) || input.taskIds.length === 0) {
         throw new MemoryError('validation_failed', 'task_ids must list 1 or more task ids.', {
           field: 'task_ids',
@@ -2245,6 +2319,7 @@ export class MemoryEngine {
     input: MemorySprintCompleteInput,
   ): Promise<MemorySprintCompleteResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const id = normalizeMemoryId(input?.sprintId, 'sprint_id');
       const unfinishedTo = input.unfinishedTo;
       if (
@@ -2422,6 +2497,7 @@ export class MemoryEngine {
     reason: string,
   ): Promise<MemorySprintArchiveResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const id = normalizeMemoryId(sprintId, 'sprint_id');
       const why = normalizeReason(reason, true)!;
       const result = await this.write(workspaceId, async (now) => {
@@ -2701,6 +2777,7 @@ export class MemoryEngine {
     input: MemorySprintMergeInput,
   ): Promise<MemorySprintMergeResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       if (!Array.isArray(input?.sourceSprintIds) || input.sourceSprintIds.length === 0) {
         throw new MemoryError(
           'validation_failed',
@@ -2805,10 +2882,12 @@ export class MemoryEngine {
         if (seen) seen.taskCount += open;
         else options.set(key, { ...option, taskCount: open });
       };
-      for (const member of this.memberList()) {
+      for (const member of await this.memberList(workspaceId)) {
         add({ kind: 'member', id: member.userId.toLowerCase(), name: member.name }, 0);
       }
-      for (const agent of await this.db.listRevisionAgents(workspaceId)) {
+      const agents =
+        (await this.agentList(workspaceId)) ?? (await this.db.listRevisionAgents(workspaceId));
+      for (const agent of agents) {
         add({ kind: 'agent', id: agent.agentConnectionId, name: agent.name }, 0);
       }
       for (const task of await this.db.listRecords(workspaceId, { type: 'task' })) {
@@ -2843,6 +2922,7 @@ export class MemoryEngine {
     input: MemoryBatchInput,
   ): Promise<MemoryBatchResult> {
     return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
       const operations = input?.operations;
       if (!Array.isArray(operations) || operations.length === 0) {
         throw new MemoryError('validation_failed', 'operations must list 1 or more operations.', {
