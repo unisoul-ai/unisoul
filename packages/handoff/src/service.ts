@@ -22,7 +22,7 @@ import { fireClaudeRoutine } from './providers/claude-routine.js';
 import { fireSignedWebhook } from './providers/signed-webhook.js';
 import { isTimeoutOrAbort, type FetchLike, type FireResult } from './providers/types.js';
 import { redactSecrets, type SecretStore } from './secrets.js';
-import type { HandoffStore } from './store.js';
+import type { HandoffStore, ResolvedDelivery } from './store.js';
 import {
   HANDOFF_CLAIM_DEADLINE_MS,
   HANDOFF_LIMITS,
@@ -38,6 +38,7 @@ import {
   type HandoffTask,
   type HandoffTaskStatus,
 } from './types.js';
+import type { FireOutcome } from './providers/types.js';
 import { isAllowedFireUrl, isAllowedWebhookUrl, isHttpsUrl } from './urls.js';
 
 /** Refused before any request reached the provider. Nothing was fired. */
@@ -50,7 +51,12 @@ export type DispatchRefusalReason =
   | 'revoked'
   | 'provider_unsupported'
   | 'not_approved'
-  | 'already_claimed';
+  | 'already_claimed'
+  /** A URL policy refused the target's fire URL. Nothing was sent; the task stays approved. */
+  | 'fire_url_not_allowed'
+  /** Only from a store that enforces fire caps. The task stays approved; try after `retryAfterMs`. */
+  | 'rate_limited_target'
+  | 'rate_limited_workspace';
 
 export type DispatchOutcome = FireResult['outcome'] | 'token_unavailable';
 
@@ -60,8 +66,79 @@ export interface DispatchCallResult {
   /** True only when a request was sent to the provider. */
   fired: boolean;
   reason?: DispatchRefusalReason;
+  /** With a `rate_limited_*` reason: how long until one more fire fits under the cap. */
+  retryAfterMs?: number;
   outcome?: DispatchOutcome;
   providerSessionUrl?: string | null;
+}
+
+/**
+ * A URL policy's answer. `false`, or `ok: false` with an optional problem
+ * code and a message to show the caller, refuses the URL.
+ */
+export type HandoffUrlVerdict =
+  boolean | { ok: true } | { ok: false; problem?: string; message?: string };
+
+/**
+ * Extra URL rules on top of the built-in ones. A policy can only refuse a URL
+ * the built-in rules allow, never allow one they refuse. A hosted service
+ * passes its public-address check here. A policy that throws refuses.
+ *
+ * A policy checks the URL, not the connection: `fetch` resolves the host
+ * again. To guard against DNS rebinding, also pass a `fetchImpl` that checks
+ * the address it connects to.
+ */
+export interface HandoffUrlPolicy {
+  /**
+   * Checked when a target is added and again before every fire. At fire time
+   * a refusal comes before the claim: the task stays approved and nothing is
+   * sent.
+   */
+  fireUrl?: (input: {
+    provider: HandoffProvider;
+    url: string;
+  }) => HandoffUrlVerdict | Promise<HandoffUrlVerdict>;
+  /** Checked when a result webhook is set and again before every delivery. */
+  webhookUrl?: (url: string) => HandoffUrlVerdict | Promise<HandoffUrlVerdict>;
+}
+
+interface DispatchEventBase {
+  /** The caller's request id, when it gave one. */
+  requestId: string | null;
+  workspaceId: string;
+  callerAgentConnectionId: string;
+  targetId: string | null;
+  taskId: string | null;
+  /** Whether the caller's grant was checked and held. */
+  granted: boolean;
+}
+
+/**
+ * What happened to one dispatch, for an audit trail. Ids and outcome classes
+ * only: never a token, secret, URL, title or instructions. Not emitted when
+ * neither the task nor the target exists (nothing to attribute it to).
+ */
+export type HandoffEvent =
+  | (DispatchEventBase & {
+      type: 'dispatch_refused';
+      reason: DispatchRefusalReason;
+      retryAfterMs?: number;
+    })
+  | (DispatchEventBase & {
+      type: 'dispatch_attempted';
+      outcome: FireOutcome;
+      /** False only when the fire URL was refused before any request was sent. */
+      fired: boolean;
+      httpStatus: number | null;
+    });
+
+interface DispatchContext {
+  requestId: string | null;
+  workspaceId: string;
+  caller: string;
+  targetId: string | null;
+  task: HandoffTask | null;
+  granted: boolean;
 }
 
 export interface HandoffServiceOptions {
@@ -73,14 +150,31 @@ export interface HandoffServiceOptions {
   webhookTimeoutMs?: number;
   /** Diagnostics: ids, statuses and outcome classes only. Never a token, secret, URL or body. */
   log?: (line: string) => void;
+  /** Extra URL rules, for example a public-address check. Can only tighten the built-in rules. */
+  urlPolicy?: HandoffUrlPolicy;
+  /**
+   * Called once per dispatch outcome, for an audit trail. Awaited; an error
+   * it throws is logged and ignored, so it never changes the outcome. A
+   * dispatch with the `taskId` of a task past `approved` only reports its
+   * status and emits nothing.
+   */
+  onEvent?: (event: HandoffEvent) => void | Promise<void>;
 }
 
 const RECORDED_REFUSALS: ReadonlySet<DispatchRefusalReason> = new Set([
+  'fire_url_not_allowed',
+  'rate_limited_target',
+  'rate_limited_workspace',
   'reauth_required',
   'revoked',
   'no_token',
   'provider_unsupported',
 ]);
+
+/** A delay from a store, as a whole number of milliseconds, never negative. */
+function safeDelay(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.ceil(value)) : 0;
+}
 
 function invalid(message: string, field?: string): HandoffError {
   return new HandoffError('invalid_params', message, field ? { field } : {});
@@ -136,6 +230,42 @@ export class HandoffService {
     this.options.log?.(line);
   }
 
+  private async emit(event: HandoffEvent): Promise<void> {
+    if (!this.options.onEvent) return;
+    try {
+      await this.options.onEvent(event);
+    } catch {
+      this.log(`handoff.event_failed type=${event.type} task=${event.taskId ?? '-'}`);
+    }
+  }
+
+  /** Runs a URL policy. Anything but a clear yes refuses, including a throw. */
+  private async policyAllows(
+    check: (() => HandoffUrlVerdict | Promise<HandoffUrlVerdict>) | undefined,
+  ): Promise<{ ok: true } | { ok: false; problem?: string; message?: string }> {
+    if (!check) return { ok: true };
+    let verdict: HandoffUrlVerdict;
+    try {
+      verdict = await check();
+    } catch {
+      return { ok: false, problem: 'policy_error' };
+    }
+    if (verdict === true) return { ok: true };
+    if (verdict === false) return { ok: false };
+    if (verdict.ok) return { ok: true };
+    return verdict;
+  }
+
+  private fireUrlPolicy(provider: HandoffProvider, url: string) {
+    const policy = this.options.urlPolicy?.fireUrl;
+    return this.policyAllows(policy && (() => policy({ provider, url })));
+  }
+
+  private webhookUrlPolicy(url: string) {
+    const policy = this.options.urlPolicy?.webhookUrl;
+    return this.policyAllows(policy && (() => policy(url)));
+  }
+
   // ---------------------------------------------------------------- targets
 
   /**
@@ -150,6 +280,8 @@ export class HandoffService {
     name?: string | null;
     token?: string;
     secret?: string;
+    /** Kept by stores that record people. */
+    createdByUserId?: string | null;
   }): Promise<{ target: HandoffTarget; secret?: string }> {
     const runner = agentId(input.agentConnectionId, 'agent');
     if (!(HANDOFF_PROVIDERS as readonly string[]).includes(input.provider)) {
@@ -161,6 +293,14 @@ export class HandoffService {
         input.provider === 'claude_code_routine'
           ? 'A Claude Code routine fire URL looks like https://api.anthropic.com/v1/claude_code/routines/trig_.../fire.'
           : 'A webhook URL must be https://, or http:// to this machine (localhost).',
+      );
+    }
+    const policy = await this.fireUrlPolicy(input.provider, input.fireUrl);
+    if (!policy.ok) {
+      throw new HandoffError(
+        'fire_url_not_allowed',
+        policy.message ?? 'That fire URL is not allowed here.',
+        policy.problem ? { problem: policy.problem } : {},
       );
     }
     const name = optionalText(input.name, HANDOFF_LIMITS.titleMax, 'name');
@@ -184,6 +324,7 @@ export class HandoffService {
       provider: input.provider,
       fireUrl: input.fireUrl,
       name,
+      ...(input.createdByUserId !== undefined ? { createdByUserId: input.createdByUserId } : {}),
       now: this.now(),
     });
     await this.secrets.setTargetToken(target.id, credential);
@@ -207,8 +348,30 @@ export class HandoffService {
     return removed;
   }
 
-  async grant(targetId: string, grantee: string) {
-    return this.store.grant({ targetId, granteeAgentConnectionId: agentId(grantee, 'agent') });
+  /** Lets `grantee` hand tasks to the target. `grantedByUserId` is kept by stores that record people. */
+  async grant(
+    targetId: string,
+    grantee: string,
+    options: { grantedByUserId?: string | null } = {},
+  ) {
+    return this.store.grant({
+      targetId,
+      granteeAgentConnectionId: agentId(grantee, 'agent'),
+      ...(options.grantedByUserId !== undefined
+        ? { grantedByUserId: options.grantedByUserId }
+        : {}),
+    });
+  }
+
+  /**
+   * A person approves a draft task, so it can be fired with `dispatch` and
+   * its `taskId`. Undefined when the task is not a draft.
+   */
+  async approve(
+    taskId: string,
+    options: { approvedByUserId?: string | null } = {},
+  ): Promise<HandoffTask | undefined> {
+    return this.store.approveTask(taskId, this.now(), options.approvedByUserId ?? null);
   }
 
   async revoke(targetId: string, grantee: string) {
@@ -218,19 +381,35 @@ export class HandoffService {
   // --------------------------------------------------------------- dispatch
 
   private async refuse(
-    task: HandoffTask | null,
+    ctx: DispatchContext | null,
     reason: DispatchRefusalReason,
+    retryAfterMs?: number,
   ): Promise<DispatchCallResult> {
+    const task = ctx?.task ?? null;
     if (task && RECORDED_REFUSALS.has(reason)) {
       // The task stays approved; record why. Only an approved task is touched.
       await this.store.noteRefusal(task.id, reason, this.now());
     }
     this.log(`handoff.refused task=${task?.id ?? '-'} reason=${reason}`);
+    if (ctx) {
+      await this.emit({
+        type: 'dispatch_refused',
+        requestId: ctx.requestId,
+        workspaceId: ctx.workspaceId,
+        callerAgentConnectionId: ctx.caller,
+        targetId: ctx.targetId,
+        taskId: task?.id ?? null,
+        granted: ctx.granted,
+        reason,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+    }
     return {
       taskId: task?.id ?? null,
       status: task ? ((await this.store.getTask(task.id))?.status ?? null) : null,
       fired: false,
       reason,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     };
   }
 
@@ -239,6 +418,9 @@ export class HandoffService {
    * approval, so the task is created approved and fired in this call. No
    * grant means no task. With `taskId`: an approved task that was refused
    * before firing is tried again; any later status is only reported back.
+   *
+   * `agentProfileId` and `createdByUserId` are kept on a new task by stores
+   * that support them. `requestId` is passed through to `onEvent`.
    */
   async dispatch(input: {
     callerAgentConnectionId: string;
@@ -246,8 +428,12 @@ export class HandoffService {
     title?: unknown;
     instructions?: unknown;
     taskId?: string | null;
+    agentProfileId?: string | null;
+    createdByUserId?: string | null;
+    requestId?: string | null;
   }): Promise<DispatchCallResult> {
     const caller = agentId(input.callerAgentConnectionId, 'caller');
+    const requestId = input.requestId ?? null;
     const title = optionalText(input.title, HANDOFF_LIMITS.titleMax, 'title');
     const instructions = optionalText(
       input.instructions,
@@ -260,7 +446,7 @@ export class HandoffService {
       const task = await this.store.getTask(input.taskId);
       const matches = task?.dispatchTargetId === input.targetId;
       if (task && matches && task.status === 'approved') {
-        return this.fire(task.id, caller);
+        return this.fire(task.id, caller, requestId);
       }
       // An unknown target reads as "no grant", so ids cannot be probed.
       if (!target || !(await this.store.isGranted(target.id, caller))) {
@@ -273,41 +459,78 @@ export class HandoffService {
       return { taskId: task.id, status: task.status, fired: false };
     }
 
-    if (!target || !(await this.store.isGranted(target.id, caller))) {
-      return this.refuse(null, 'not_granted');
+    // An unknown target reads as "no grant", and records nothing.
+    if (!target) return this.refuse(null, 'not_granted');
+    const ctx: DispatchContext = {
+      requestId,
+      workspaceId: target.workspaceId,
+      caller,
+      targetId: target.id,
+      task: null,
+      granted: false,
+    };
+    if (!(await this.store.isGranted(target.id, caller))) {
+      return this.refuse(ctx, 'not_granted');
     }
+    ctx.granted = true;
     const task = await this.store.createTask({
       dispatchTargetId: target.id,
       createdByAgentConnectionId: caller,
+      ...(input.agentProfileId !== undefined ? { agentProfileId: input.agentProfileId } : {}),
+      ...(input.createdByUserId !== undefined ? { createdByUserId: input.createdByUserId } : {}),
       title,
       instructions: instructions ?? '',
       status: 'approved',
       now: this.now(),
     });
-    if (!task) return this.refuse(null, 'target_missing');
-    return this.fire(task.id, caller);
+    if (!task) return this.refuse(ctx, 'target_missing');
+    return this.fire(task.id, caller, requestId);
   }
 
-  /** grant -> target readiness -> claim once -> read the token -> POST -> record. Never retries. */
-  private async fire(taskId: string, caller: string): Promise<DispatchCallResult> {
+  /**
+   * grant -> target readiness -> read the token -> claim once -> URL policy ->
+   * POST -> record. Never retries.
+   */
+  private async fire(
+    taskId: string,
+    caller: string,
+    requestId: string | null,
+  ): Promise<DispatchCallResult> {
     const task = await this.store.getTask(taskId);
     if (!task) return this.refuse(null, 'not_found');
+    const ctx: DispatchContext = {
+      requestId,
+      workspaceId: task.workspaceId,
+      caller,
+      targetId: task.dispatchTargetId,
+      task,
+      granted: false,
+    };
     const target = task.dispatchTargetId
       ? await this.store.getTarget(task.dispatchTargetId)
       : undefined;
-    if (!target) return this.refuse(task, 'target_missing');
-    if (!(await this.store.isGranted(target.id, caller))) return this.refuse(task, 'not_granted');
-    if (target.credentialStatus !== 'active') return this.refuse(task, target.credentialStatus);
+    if (!target) return this.refuse(ctx, 'target_missing');
+    if (!(await this.store.isGranted(target.id, caller))) return this.refuse(ctx, 'not_granted');
+    ctx.granted = true;
+    if (target.credentialStatus !== 'active') return this.refuse(ctx, target.credentialStatus);
     if (!(HANDOFF_PROVIDERS as readonly string[]).includes(target.provider)) {
-      return this.refuse(task, 'provider_unsupported');
+      return this.refuse(ctx, 'provider_unsupported');
     }
+    // A token that is missing or cannot be read refuses before the claim, so
+    // the task stays approved and can be fired once the token is set again.
     let token: string | undefined;
     try {
       token = await this.secrets.getTargetToken(target.id);
     } catch {
       token = undefined;
     }
-    if (!token) return this.refuse(task, 'no_token');
+    if (!token) return this.refuse(ctx, 'no_token');
+    // The URL policy refuses before the claim, so a passing failure (a DNS
+    // lookup, say) leaves the task approved instead of failing it.
+    if (!(await this.fireUrlPolicy(target.provider, target.fireUrl)).ok) {
+      token = undefined;
+      return this.refuse(ctx, 'fire_url_not_allowed');
+    }
 
     const now = this.now();
     const claim = await this.store.claimTask({
@@ -316,7 +539,15 @@ export class HandoffService {
       claimDeadlineAt: new Date(now.getTime() + HANDOFF_CLAIM_DEADLINE_MS),
       now,
     });
-    if (!claim.ok) return this.refuse(task, claim.reason);
+    if (!claim.ok) {
+      token = undefined;
+      if (claim.reason === 'not_granted') ctx.granted = false;
+      return this.refuse(
+        ctx,
+        claim.reason,
+        'retryAfterMs' in claim ? safeDelay(claim.retryAfterMs) : undefined,
+      );
+    }
 
     let result: FireResult;
     try {
@@ -394,17 +625,57 @@ export class HandoffService {
         });
         break;
     }
+    const fired = result.outcome !== 'fire_url_not_allowed';
     this.log(
       `handoff.fire task=${task.id} target=${target.id} http_status=${result.httpStatus ?? '-'} outcome=${result.outcome}`,
     );
+    await this.emit({
+      type: 'dispatch_attempted',
+      requestId,
+      workspaceId: task.workspaceId,
+      callerAgentConnectionId: caller,
+      targetId: target.id,
+      taskId: task.id,
+      granted: true,
+      outcome: result.outcome,
+      fired,
+      httpStatus: result.httpStatus,
+    });
     const status = recorded?.status ?? (await this.store.getTask(task.id))?.status ?? null;
     return {
       taskId: task.id,
       status,
-      fired: result.outcome !== 'fire_url_not_allowed',
+      fired,
       outcome: result.outcome,
       ...(result.outcome === 'accepted' ? { providerSessionUrl: result.providerSessionUrl } : {}),
     };
+  }
+
+  /**
+   * A provider says a run stopped (for example a Claude Code hook on a
+   * failed stop): the live task of that session fails now instead of at the
+   * run deadline, and its result webhook is queued. Undefined when the store
+   * does not support it, the session is unknown, or the task already ended.
+   *
+   * This trusts whoever knows the session id. A host that takes these events
+   * from the network should treat the id as the only proof, accept only
+   * fixed failure reasons and summaries, and rate-limit the endpoint.
+   */
+  async failFromProviderEvent(input: {
+    providerSessionId: string;
+    failureReason: string;
+    summary: string;
+  }): Promise<HandoffTask | undefined> {
+    if (!this.store.failTaskFromProviderEvent) return undefined;
+    const failureReason = input.failureReason.slice(0, HANDOFF_LIMITS.failureReasonMax);
+    const task = await this.store.failTaskFromProviderEvent({
+      providerSessionId: input.providerSessionId,
+      failureReason,
+      result: { summary: input.summary.slice(0, HANDOFF_LIMITS.summaryMax) },
+      now: this.now(),
+    });
+    if (task) this.log(`handoff.provider_event task=${task.id} status=failed`);
+    return task;
   }
 
   /** The task, for the Agent that sent it or any Agent granted on its target. */
@@ -491,10 +762,20 @@ export class HandoffService {
 
   // ------------------------------------------------------- result webhooks
 
-  /** Sets where `agent`'s results go, with a new signing secret returned once. */
+  /**
+   * Sets where `agent`'s results go. A new signing secret is generated unless
+   * one is given (at least 32 characters, no spaces); either way it is
+   * returned here and never again.
+   */
   async setResultWebhook(
     agent: string,
     url: string,
+    options: {
+      secret?: string;
+      /** Who made the change, for stores that record it. Default `user`. */
+      changedBy?: 'user' | 'agent';
+      createdByUserId?: string | null;
+    } = {},
   ): Promise<{ webhook: HandoffResultWebhook; secret: string }> {
     const id = agentId(agent, 'agent');
     if (!isAllowedWebhookUrl(url)) {
@@ -503,13 +784,34 @@ export class HandoffService {
         'A webhook URL must be https://, or http:// to this machine (localhost).',
       );
     }
-    const secret = generateSecret();
+    const policy = await this.webhookUrlPolicy(url);
+    if (!policy.ok) {
+      throw new HandoffError(
+        'webhook_url_not_allowed',
+        policy.message ?? 'That webhook URL is not allowed here.',
+        policy.problem ? { problem: policy.problem } : {},
+      );
+    }
+    const secret = options.secret?.trim()
+      ? signingSecret(options.secret, ' Leave it out to get a generated one.')
+      : generateSecret();
+    const now = this.now();
+    if (this.store.saveResultWebhook) {
+      // The store keeps the secret with the webhook row, in one write.
+      const webhook = await this.store.saveResultWebhook({
+        agentConnectionId: id,
+        url,
+        secret,
+        changedBy: options.changedBy ?? 'user',
+        ...(options.createdByUserId !== undefined
+          ? { createdByUserId: options.createdByUserId }
+          : {}),
+        now,
+      });
+      return { webhook, secret };
+    }
     await this.secrets.setWebhookSecret(id, secret);
-    const webhook = await this.store.putResultWebhook({
-      agentConnectionId: id,
-      url,
-      now: this.now(),
-    });
+    const webhook = await this.store.putResultWebhook({ agentConnectionId: id, url, now });
     return { webhook, secret };
   }
 
@@ -565,12 +867,21 @@ export class HandoffService {
     return counts;
   }
 
+  /** Where a delivery goes: the store's routing when it has one, else the Agent's webhook. */
+  private async resolveDelivery(delivery: HandoffDelivery): Promise<ResolvedDelivery> {
+    if (this.store.resolveDelivery) return this.store.resolveDelivery(delivery);
+    const webhook = await this.store.getResultWebhook(delivery.agentConnectionId);
+    return { url: webhook?.url ?? null, profile: null };
+  }
+
   private async attemptDelivery(delivery: HandoffDelivery): Promise<HandoffDeliveryAttemptOutcome> {
     if (!isWebhookEvent(delivery.event)) {
       return { kind: 'permanent', httpStatus: null, error: 'unknown_event' };
     }
-    const webhook = await this.store.getResultWebhook(delivery.agentConnectionId);
-    if (!webhook) return { kind: 'permanent', httpStatus: null, error: 'webhook_removed' };
+    const destination = await this.resolveDelivery(delivery);
+    if (!destination.url) return { kind: 'permanent', httpStatus: null, error: 'webhook_removed' };
+    const url = destination.url;
+    const profile = destination.profile;
 
     let payload: TaskFinishedPayload;
     if (delivery.event === WEBHOOK_EVENT_TASK_FINISHED) {
@@ -595,16 +906,20 @@ export class HandoffService {
         targetAgentName: target ? (target.name ?? target.agentConnectionId) : null,
         failureReason: task.failureReason,
         reportedAt: task.reportedAt ?? task.updatedAt,
+        profileSlug: profile?.slug ?? null,
+        profileName: profile?.name ?? null,
       });
     } else {
-      payload = buildTestPayload(this.now());
+      payload = buildTestPayload(this.now(), profile);
     }
-    if (!isAllowedWebhookUrl(webhook.url)) {
+    if (!isAllowedWebhookUrl(url) || !(await this.webhookUrlPolicy(url)).ok) {
       return { kind: 'permanent', httpStatus: null, error: 'url_not_allowed' };
     }
     let secret: string | undefined;
     try {
-      secret = await this.secrets.getWebhookSecret(delivery.agentConnectionId);
+      secret = this.secrets.getDeliverySecret
+        ? await this.secrets.getDeliverySecret(delivery)
+        : await this.secrets.getWebhookSecret(delivery.agentConnectionId);
     } catch {
       secret = undefined;
     }
@@ -621,7 +936,7 @@ export class HandoffService {
     secret = undefined;
     let response: Response;
     try {
-      response = await (this.options.fetchImpl ?? fetch)(webhook.url, {
+      response = await (this.options.fetchImpl ?? fetch)(url, {
         method: 'POST',
         headers,
         body: rawBody,

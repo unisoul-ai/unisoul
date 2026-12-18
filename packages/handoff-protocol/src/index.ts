@@ -119,7 +119,11 @@ export function buildTaskFinishedPayload(input: {
   };
 }
 
-export function buildTestPayload(now: Date): TaskFinishedPayload {
+/** The test event. `profile` names the Agent profile whose webhook is being tested. */
+export function buildTestPayload(
+  now: Date,
+  profile?: { slug: string; name: string } | null,
+): TaskFinishedPayload {
   return buildTaskFinishedPayload({
     event: WEBHOOK_EVENT_TEST,
     taskId: null,
@@ -127,6 +131,8 @@ export function buildTestPayload(now: Date): TaskFinishedPayload {
     title: 'Test event',
     summary: 'This is a test event from Unisoul. No task ran.',
     reportedAt: now,
+    profileSlug: profile?.slug ?? null,
+    profileName: profile?.name ?? null,
   });
 }
 

@@ -10,7 +10,9 @@ import {
   InMemorySecretStore,
   SqliteHandoffStore,
   type FetchLike,
+  type HandoffServiceOptions,
   type HandoffStore,
+  type SecretStore,
 } from '../src/index.js';
 
 export const ROUTINE_URL = `${CLAUDE_CODE_ROUTINE_FIRE_PREFIX}trig_01TestOnly/fire`;
@@ -87,10 +89,16 @@ export function routineAccepted(res: ServerResponse) {
 }
 
 export async function setup(
-  options: { store?: HandoffStore; fetchImpl?: FetchLike; now?: () => Date } = {},
+  options: {
+    store?: HandoffStore;
+    secrets?: SecretStore;
+    fetchImpl?: FetchLike;
+    now?: () => Date;
+    extra?: Partial<HandoffServiceOptions>;
+  } = {},
 ) {
   const store = options.store ?? new InMemoryHandoffStore();
-  const secrets = new InMemorySecretStore();
+  const secrets = options.secrets ?? new InMemorySecretStore();
   const logs: string[] = [];
   const service = new HandoffService({
     store,
@@ -100,6 +108,7 @@ export async function setup(
     ...(options.now ? { now: options.now } : {}),
     fireTimeoutMs: 500,
     webhookTimeoutMs: 500,
+    ...options.extra,
   });
   const { target } = await service.addTarget({
     agentConnectionId: 'routine-runner',
@@ -109,4 +118,20 @@ export async function setup(
   });
   await service.grant(target.id, 'orchestrator');
   return { store, secrets, service, target, logs };
+}
+
+/** A store that behaves like `inner` except for the methods given. */
+export function overrideStore(inner: HandoffStore, overrides: Partial<HandoffStore>): HandoffStore {
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop in overrides) return overrides[prop as keyof HandoffStore];
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function'
+        ? (value as (...a: unknown[]) => unknown).bind(target)
+        : value;
+    },
+    has(target, prop) {
+      return prop in overrides || Reflect.has(target, prop);
+    },
+  });
 }

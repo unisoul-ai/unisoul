@@ -84,6 +84,11 @@ export interface HandoffTarget {
   /** Optional display name for the runner. */
   name: string | null;
   credentialStatus: HandoffCredentialStatus;
+  /**
+   * The person who added the target, when the store records people (a
+   * hosted store does). Local stores leave it out.
+   */
+  createdByUserId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -92,6 +97,8 @@ export interface HandoffTarget {
 export interface HandoffGrant {
   dispatchTargetId: string;
   granteeAgentConnectionId: string;
+  /** The person who granted it, when the store records people. Local stores leave it out. */
+  grantedByUserId?: string | null;
   createdAt: Date;
 }
 
@@ -101,10 +108,20 @@ export interface HandoffTask {
   /** Null once the target is removed; the task history is kept. */
   dispatchTargetId: string | null;
   createdByAgentConnectionId: string | null;
+  /**
+   * The sender's Agent profile (a named bot under one Agent), when the store
+   * supports profiles. Null or absent means the Agent itself. Local stores
+   * leave it out.
+   */
+  agentProfileId?: string | null;
+  /** The person who created the task, when the store records people. */
+  createdByUserId?: string | null;
   title: string | null;
   instructions: string;
   status: HandoffTaskStatus;
   approvedAt: Date | null;
+  /** The person who approved a draft. Null for a standing grant. Absent in local stores. */
+  approvedByUserId?: string | null;
   claimedAt: Date | null;
   claimedByAgentConnectionId: string | null;
   firedAt: Date | null;
@@ -150,6 +167,11 @@ export interface HandoffDelivery {
   agentConnectionId: string;
   /** Null for a test event. */
   dispatchTaskId: string | null;
+  /**
+   * The Agent profile this delivery is for, when the store routes results
+   * per profile. Absent in local stores.
+   */
+  agentProfileId?: string | null;
   event: string;
   status: HandoffDeliveryStatus;
   attempts: number;
