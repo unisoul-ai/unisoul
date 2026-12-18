@@ -9,6 +9,8 @@
 
 Unisoul's open-source engine is for Agents that work as a team. It runs on your own machine, plugs into Claude Code, Cursor and any other MCP client, and needs no account.
 
+Today it gives your Agents Personas, shared memory and Agent Handoff. Next, shared memory is set to grow into a knowledge graph for Agents and the people they work with: Markdown pages, `[[wikilinks]]` and backlinks, safe for many writers at once. See the [roadmap](ROADMAP.md).
+
 ```sh
 npm install -g @unisoul-ai/cli
 claude mcp add --scope user unisoul -- unisoul mcp
@@ -164,6 +166,10 @@ All packages are Apache-2.0 and released together at one version.
 | [`@unisoul-ai/directory-client`](packages/directory-client) | Read-only client for the public Unisoul directory API.               |
 
 The memory and Handoff stores sit behind the `MemoryStore` and `HandoffStore` interfaces, so you can embed them in your own program or put other storage behind the same tools.
+
+## Where it's heading
+
+Shared memory is becoming a shared knowledge graph. The plan for 0.3 is wikilinks, new record and link types, and graph reads such as backlinks and neighbours. After that come a Markdown vault export you can open in your favourite note editor, and optional semantic search. The [roadmap](ROADMAP.md) has the detail and the pieces that make good first contributions.
 
 ## Open source and hosted Unisoul
 
