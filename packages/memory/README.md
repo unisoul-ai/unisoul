@@ -157,6 +157,17 @@ const store = new LocalMemoryStore(new MyPostgresBackend(pool), { workspaceId })
 
 A backend method may answer directly or with a promise. `transaction(workspaceId, fn)` runs `fn` against a transaction handle and commits only if it settles without an error. Writes to one workspace must be serialized (one connection, a write lock, or a per-workspace advisory lock), because the engine checks its rules by reading, then writing. A backend that isolates its own transactions sets `concurrency: 'concurrent'`, and the store lets calls overlap; otherwise the store runs them one at a time.
 
+Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
+
+```ts
+import { describe, it } from 'vitest';
+import { runMemoryBackendConformance } from '@unisoul-ai/memory/conformance';
+
+runMemoryBackendConformance({ name: 'my backend', describe, it, make: () => new MyBackend() });
+```
+
+If your database checks foreign keys, pass `newWorkspace` and `newAgent` to create those rows; each test uses its own workspaces, so tests can share one database.
+
 ## Agent tools
 
 `memoryToolDefinitions()` returns the `memory` (read) and `memory_write` tool definitions in MCP shape, and `callMemoryTool()` answers a call against any `MemoryStore`. Neither depends on a transport, so any MCP server can expose them:
