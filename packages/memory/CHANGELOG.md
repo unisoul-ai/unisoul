@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+The engine runs on async storage, so the same rules run on SQLite locally and on Postgres in the hosted service. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly; `MemoryStore` and the tools are unchanged.
+
+### Breaking: migrating from 0.2.x
+
+`MemoryStore`, `SqliteMemoryStore`, `InMemoryMemoryStore`, `LocalMemoryStore` and the `memory` / `memory_write` tools keep their API: if that is all you use, nothing changes. Two kinds of code need edits:
+
+- **Code that calls `MemoryEngine` directly:** every method now returns a promise. Add `await`. Call `await engine.settled()` before closing the backend yourself.
+- **Code that implements `MemoryBackend`:** methods may return promises, and `transaction(workspaceId, fn)` now passes `fn` a transaction handle and awaits it. Use the handle for every read and write inside the transaction, and serialize writes to one workspace (a lock or one connection). Set `concurrency: 'concurrent'` only if your backend isolates transactions itself. Then run `runMemoryBackendConformance` from `@unisoul-ai/memory/conformance` against it.
+
+### Changes
 
 - **Searches can run in the database.** Optional backend methods `findRecords`, `summarizeRecords` and `listAssigneeUsage` let a backend on a shared database filter, sort, page and count, so `search`, `summary` and `assignees` no longer load a whole workspace there. Without them the engine works as before. A text search now loads only the records that match. New exports `RecordFilter`, `RecordFind`, `RecordSort`, `RecordSortKey`, `recordFilterPredicate`, `compareRecordSortKeys`, `recordSortKey`, `recordSortOrder`, `recordPriorityRank`, `MemoryRecordSummary` and `MemoryAssigneeUsage`. The conformance suite checks the optional methods against the engine's own answers.
 - **Notion markup matches the hosted service.** `body_format: 'notion'` never changes fenced code blocks or inline code; `<br>` becomes a space (it was a newline, which split list items and table rows); `{color="..."}` block attributes are removed; `<mention-date>` becomes its dates; `<database url>` becomes a link; children indented under a toggle or callout lose one level of indent.
