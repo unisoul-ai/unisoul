@@ -144,6 +144,7 @@ export function dispatchResultView(result: DispatchCallResult): Record<string, u
     fired: result.fired,
     ...(result.outcome ? { outcome: result.outcome } : {}),
     ...(result.reason ? { reason: result.reason } : {}),
+    ...(result.retryAfterMs !== undefined ? { retry_after_ms: result.retryAfterMs } : {}),
     ...(result.providerSessionUrl ? { provider_session_url: result.providerSessionUrl } : {}),
   };
 }

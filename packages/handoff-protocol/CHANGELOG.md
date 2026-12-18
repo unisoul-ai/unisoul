@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `buildTestPayload(now, profile?)` can name the Agent profile whose webhook is being tested.
+
 ## 0.2.0
 
 First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
