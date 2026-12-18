@@ -157,7 +157,9 @@ const store = new LocalMemoryStore(new MyPostgresBackend(pool), { workspaceId })
 
 A backend method may answer directly or with a promise. `transaction(workspaceId, fn)` runs `fn` against a transaction handle and commits only if it settles without an error. Writes to one workspace must be serialized (one connection, a write lock, or a per-workspace advisory lock), because the engine checks its rules by reading, then writing. A backend that isolates its own transactions sets `concurrency: 'concurrent'`, and the store lets calls overlap; otherwise the store runs them one at a time.
 
-Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
+Searches, the summary and the assignee list cover a whole workspace. By default the engine loads the workspace's records and filters them itself, which is fine for one person's SQLite file. A backend on a shared database should also implement the optional `findRecords`, `summarizeRecords` and `listAssigneeUsage`, so the database filters, sorts, pages and counts instead. `findRecords` gets a `RecordFilter`, a sort (`recent`, `priority` or `order`), a cursor key and a limit; `recordFilterPredicate` and `compareRecordSortKeys` are the reference for what each means.
+
+Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, checks that any optional queries give the same answers as the engine's own, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
 
 ```ts
 import { describe, it } from 'vitest';

@@ -10,7 +10,19 @@
  * transaction.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { LinkQuery, MemoryBackend, RecordQuery, SprintQuery } from '../src/index.js';
+import {
+  compareRecordSortKeys,
+  recordFilterPredicate,
+  recordSortKey,
+  type LinkQuery,
+  type MemoryAssigneeUsage,
+  type MemoryBackend,
+  type MemoryRecordSummary,
+  type RecordFind,
+  type RecordQuery,
+  type SprintQuery,
+} from '../src/index.js';
+import { isFinishedTaskStatus } from '../src/sprints.js';
 import type { MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from '../src/index.js';
 
 const delayed = <T>(value: () => T | Promise<T>): Promise<T> =>
@@ -107,6 +119,94 @@ export class AsyncTestBackend implements MemoryBackend {
   listSprints(workspaceId: string, query?: SprintQuery): Promise<MemorySprint[]> {
     return this.later(() => this.inner.listSprints(workspaceId, query));
   }
+
+  // Optional queries, done the slow way over the inner backend, so the
+  // engine's paths that use them run in every behaviour test.
+  findRecords(workspaceId: string, find: RecordFind): Promise<MemoryRecord[]> {
+    return this.later(async () => {
+      const { filter } = find;
+      const children =
+        filter.parentId === undefined
+          ? null
+          : new Set(
+              (
+                await this.inner.listLinks(workspaceId, {
+                  fromId: filter.parentId,
+                  linkType: 'contains',
+                })
+              ).map((link) => link.toId),
+            );
+      const matches = recordFilterPredicate(filter, children);
+      const after = find.after;
+      return (await this.inner.listRecords(workspaceId, { includeArchived: true }))
+        .filter(matches)
+        .filter(
+          (record) => !after || compareRecordSortKeys(find.sort, recordSortKey(record), after) > 0,
+        )
+        .sort((left, right) =>
+          compareRecordSortKeys(find.sort, recordSortKey(left), recordSortKey(right)),
+        )
+        .slice(0, find.limit);
+    });
+  }
+  summarizeRecords(
+    workspaceId: string,
+    options: { includeArchived: boolean },
+  ): Promise<MemoryRecordSummary> {
+    return this.later(async () => {
+      const records = await this.inner.listRecords(workspaceId, options);
+      const counts: MemoryRecordSummary['counts'] = [];
+      for (const record of records) {
+        const row = counts.find(
+          (item) => item.type === record.type && item.status === record.status,
+        );
+        if (row) row.count += 1;
+        else counts.push({ type: record.type, status: record.status, count: 1 });
+      }
+      const taskIds = new Set(records.filter((r) => r.type === 'task').map((r) => r.id));
+      const links = await this.inner.listLinks(workspaceId, { linkType: 'contains' });
+      return {
+        counts,
+        projects: records
+          .filter((record) => record.type === 'project')
+          .map((project) => ({
+            id: project.id,
+            title: project.title,
+            status: project.status,
+            archived: project.archivedAt !== null,
+            taskCount: links.filter((link) => link.fromId === project.id && taskIds.has(link.toId))
+              .length,
+          })),
+      };
+    });
+  }
+  listAssigneeUsage(workspaceId: string): Promise<MemoryAssigneeUsage[]> {
+    return this.later(async () => {
+      const rows: MemoryAssigneeUsage[] = [];
+      for (const task of await this.inner.listRecords(workspaceId, { type: 'task' })) {
+        const name = task.fields.assignee;
+        if (typeof name !== 'string' || !name) continue;
+        const kind = task.assigneeUserId
+          ? 'member'
+          : task.assigneeAgentConnectionId
+            ? 'agent'
+            : 'text';
+        const id = task.assigneeUserId ?? task.assigneeAgentConnectionId ?? undefined;
+        let row = rows.find((item) =>
+          id
+            ? item.kind === kind && item.id === id
+            : item.kind === 'text' && item.name.toLowerCase() === name.toLowerCase(),
+        );
+        if (!row) {
+          row = id ? { kind, id, name, openTaskCount: 0 } : { kind, name, openTaskCount: 0 };
+          rows.push(row);
+        }
+        if (!isFinishedTaskStatus(task.status)) row.openTaskCount += 1;
+      }
+      return rows;
+    });
+  }
+
   private later<T>(value: () => T | Promise<T>): Promise<T> {
     const owner = this.root ?? this;
     if (!this.isHandle && owner.open.getStore()) {

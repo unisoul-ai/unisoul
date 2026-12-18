@@ -60,10 +60,23 @@ export type {
   Awaitable,
   LinkQuery,
   MemoryBackend,
+  MemoryAssigneeUsage,
   MemoryBackendConcurrency,
+  MemoryRecordSummary,
   RecordQuery,
   SprintQuery,
 } from './backend.js';
+export {
+  compareRecordSortKeys,
+  recordFilterPredicate,
+  recordPriorityRank,
+  recordSortKey,
+  recordSortOrder,
+  type RecordFilter,
+  type RecordFind,
+  type RecordSort,
+  type RecordSortKey,
+} from './record-filter.js';
 export { InMemoryBackend } from './in-memory.js';
 export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 export { normalizeNotionMarkup } from './notion.js';
