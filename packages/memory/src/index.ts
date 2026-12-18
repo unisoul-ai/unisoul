@@ -56,7 +56,14 @@ export {
   type ParsedSearchQuery,
   type SearchTerm,
 } from './search-query.js';
-export type { LinkQuery, MemoryBackend, RecordQuery, SprintQuery } from './backend.js';
+export type {
+  Awaitable,
+  LinkQuery,
+  MemoryBackend,
+  MemoryBackendConcurrency,
+  RecordQuery,
+  SprintQuery,
+} from './backend.js';
 export { InMemoryBackend } from './in-memory.js';
 export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 export { normalizeNotionMarkup } from './notion.js';

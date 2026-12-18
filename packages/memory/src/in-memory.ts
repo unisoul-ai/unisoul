@@ -41,14 +41,14 @@ export class InMemoryBackend implements MemoryBackend {
   private state: State = emptyState();
   private depth = 0;
 
-  transaction<T>(fn: () => T): T {
+  async transaction<T>(_workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>): Promise<T> {
     if (this.depth > 0) {
-      return fn();
+      return fn(this);
     }
     const saved = cloneState(this.state);
     this.depth += 1;
     try {
-      return fn();
+      return await fn(this);
     } catch (error) {
       this.state = saved;
       throw error;
