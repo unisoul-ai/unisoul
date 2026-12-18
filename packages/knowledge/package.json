@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/knowledge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Persona knowledge service shared by open-source file storage and Cloud Postgres.",
   "license": "Apache-2.0",
@@ -33,6 +33,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],

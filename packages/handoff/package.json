@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/handoff",
-  "version": "0.2.0-beta.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Agent Handoff: one Agent hands a task to another (for example a Claude Code routine) through targets, grants and a never-retry task lifecycle. SQLite and in-memory stores, providers, a local runner and transport-agnostic tools. No Unisoul account.",
   "license": "Apache-2.0",

@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.2.0
+
+- No API changes. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
+- Requires Node.js 22.16 or later (was 22.14), to match the memory and Handoff packages.
+- Depends on `@unisoul-ai/knowledge`, `@unisoul-ai/persona-spec` and `@unisoul-ai/skills-core` 0.2.0.
+
+## 0.1.0
+
+- First release.

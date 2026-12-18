@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/cli",
-  "version": "0.3.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Small CLI on the local Persona engine: init and validate persona folders, list or fetch public personas and skills through the directory client, read and write shared memory, hand tasks to other Agents, and start the local MCP server.",
   "license": "Apache-2.0",

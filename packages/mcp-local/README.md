@@ -2,7 +2,7 @@
 
 A local MCP server over stdio, so an Agent (Claude Code, Cursor, OpenClaw, Hermes) can use local personas without a Unisoul account. It sits on `PersonaLibrary` and `KnowledgeService` from [`@unisoul-ai/engine`](../engine) and reads the public directory through [`@unisoul-ai/directory-client`](../directory-client). Most people run it through [`@unisoul-ai/cli`](../cli) as `unisoul mcp`; install this package directly only to embed the server in your own program.
 
-Everything is plain files under the library root. No database, no sign-in, no hosted Connect. The local server does not install or connect apps: a persona can name the apps it uses, and connecting them is part of hosted Unisoul.
+By default everything lives under the library root: personas as plain files, and shared memory and Agent Handoff in one local SQLite file each (`memory.db`, `handoff.db`, with handoff tokens in `handoff-secrets/`). No sign-in, no hosted Connect. The local server does not install or connect apps: a persona can name the apps it uses, and connecting them is part of hosted Unisoul.
 
 ## Install
 

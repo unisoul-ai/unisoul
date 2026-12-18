@@ -1,25 +1,24 @@
 # Changelog
 
-## Unreleased
-
-- The memory tools gain refs (`DEV-12`), workspace sprints, `board`, `assignees`, `sprint_merge`, `batch`, sprint labels, linked assignees, `priority=none` and `body_format=notion`, from `@unisoul-ai/memory`. The write tool documents which arguments each action needs.
-- `UNISOUL_MEMORY_WEB_URL` adds `url` links to memory responses.
-
-### Security
-
-- The memory database is owner-only inside the library root (`UNISOUL_HOME`), like the handoff database.
-
-## 0.3.0
-
-- New Agent Handoff tools from `@unisoul-ai/handoff`: `dispatch_task`, `get_dispatch_task`, `read_task` and `report_result`. Stored in `handoff.db` inside the library root, or `UNISOUL_HANDOFF_DB`; tokens and secrets owner-only in `handoff-secrets/`. The database is opened, and the local runner started, on first use.
-- `UNISOUL_AGENT_ID` names this server's Agent for grants; the default is the host's `clientInfo.name`.
-- The server instructions describe the handoff tools.
-
 ## 0.2.0
+
+0.2.0 and 0.3.0 were tagged in this changelog but never published; their changes are folded in here. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
 
 - New `memory` and `memory_write` tools: shared projects, tasks, notes and decisions with revisions, links, sprints and search, from `@unisoul-ai/memory`. Stored in `memory.db` inside the library root, or `UNISOUL_MEMORY_DB`. The database is opened on first use.
 - Memory writes are recorded as the host named in `initialize` (`clientInfo`).
 - The server instructions tell Agents when to read and write memory.
+- New Agent Handoff tools from `@unisoul-ai/handoff`: `dispatch_task`, `get_dispatch_task`, `read_task` and `report_result`. Stored in `handoff.db` inside the library root, or `UNISOUL_HANDOFF_DB`; tokens and secrets owner-only in `handoff-secrets/`. The database is opened, and the local runner started, on first use.
+- `UNISOUL_AGENT_ID` names this server's Agent for grants; the default is the host's `clientInfo.name`.
+- The server instructions describe the handoff tools.
+- The memory tools gain refs (`DEV-12`), workspace sprints, `board`, `assignees`, `sprint_merge`, `batch`, sprint labels, linked assignees, `priority=none` and `body_format=notion`, from `@unisoul-ai/memory`. The write tool documents which arguments each action needs.
+- `UNISOUL_MEMORY_WEB_URL` adds `url` links to memory responses.
+- For embedders: new export `memoryActorFromClientInfo`; `LocalMcpServerOptions` takes `memory`, `handoff` and `handoffRunnerIntervalMs`; `LocalMcpConfig` takes optional `memoryDb`, `memoryWebBaseUrl`, `handoffDb`, `handoffSecretsDir` and `agentId`. `LocalMcpServer` gains `close()`, which callers should await when done (a custom implementation of the interface must add it), and `runStdioServer` closes the server when its input ends.
+- Requires Node.js 22.16 or later (was 22.14) for the built-in SQLite store.
+- Depends on `@unisoul-ai/directory-client`, `@unisoul-ai/engine`, `@unisoul-ai/knowledge`, `@unisoul-ai/persona-spec`, `@unisoul-ai/memory` and `@unisoul-ai/handoff` 0.2.0.
+
+### Security
+
+- The memory database is owner-only inside the library root (`UNISOUL_HOME`), like the handoff database.
 
 ## 0.1.1
 

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+First release on npm. It includes everything below and the 0.2.0-beta.0 notes, which were never published on their own. All `@unisoul-ai` packages are now released together at one version, starting with 0.2.0.
 
 Project-management parity with the hosted Unisoul service. Every change is additive: existing arguments and response fields keep working.
 
@@ -15,12 +17,13 @@ Project-management parity with the hosted Unisoul service. Every change is addit
 - **Notion markup.** `normalizeNotionMarkup(md)` and `body_format: 'notion'` on create, update and batch.
 - **Hosted parity follow-up.** `sprint_merge` refuses active source sprints (complete them first). The `batch` tool result names the client_ref map `refs`. Project keys use the hosted rule (initials, or the first three characters of one word; PRJ when shorter than 2). A project also resolves by its key (`DEV`) in any id argument. `client_ref` may contain `:`.
 - **SQLite schema 2.** Existing databases upgrade in place on open: numbers by creation time, project keys from title initials, and free-text assignees linked to an Agent when exactly one Agent that wrote to the memory has that name.
+- Depends on `@unisoul-ai/knowledge` 0.2.0.
 
 ### Security
 
 - `memory.db` and its WAL files are owner-only (0700 folder, 0600 files) anywhere inside `$UNISOUL_HOME`, not only at `~/.unisoul/memory.db`. New `privateFiles` option on `SqliteMemoryStore` and `isUnderUnisoulHome` helper, matching `@unisoul-ai/handoff`. The default `~/.unisoul/memory.db` stays owner-only even when `$UNISOUL_HOME` points elsewhere.
 
-## 0.2.0-beta.0
+## 0.2.0-beta.0 (not published)
 
 - First release: projects, tasks, notes and decisions with revisions, archive and unarchive, links (`contains`, `depends_on`, `related_to`), sprints and full-text search.
 - `MemoryStore` interface with `SqliteMemoryStore` (one file, `node:sqlite`, FTS5) and `InMemoryMemoryStore`.

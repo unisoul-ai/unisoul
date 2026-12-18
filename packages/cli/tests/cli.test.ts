@@ -94,7 +94,14 @@ describe('unisoul init and validate', () => {
     expect((await run(['frobnicate'])).code).toBe(2);
     expect((await run(['--nope'])).code).toBe(2);
     expect((await run(['--help'])).code).toBe(0);
-    expect((await run(['--version'])).stdout).toBe('0.3.0\n');
+    expect((await run(['--version'])).stdout).toBe('0.2.0\n');
+  });
+
+  it('reports the version in package.json', async () => {
+    const pkg = JSON.parse(
+      await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+    ) as { version: string };
+    expect((await run(['--version'])).stdout).toBe(`${pkg.version}\n`);
   });
 
   it('reports engine errors without a stack trace', async () => {

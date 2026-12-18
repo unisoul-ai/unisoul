@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/mcp-local",
-  "version": "0.3.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Local MCP server over stdio for the Persona engine: Agents list, read, validate, create and update local personas, search and write their knowledge, pin skills from the public directory, read and write shared memory, and hand tasks to other Agents. No Unisoul account.",
   "license": "Apache-2.0",
