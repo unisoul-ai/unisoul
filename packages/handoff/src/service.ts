@@ -75,9 +75,14 @@ export interface DispatchCallResult {
 /**
  * A URL policy's answer. `false`, or `ok: false` with an optional problem
  * code and a message to show the caller, refuses the URL.
+ *
+ * `retryable: true` says the URL could not be checked just now (for example
+ * its host did not resolve), not that it is bad. It changes only result
+ * deliveries: the attempt is retried with backoff (`network_error`) instead
+ * of failing for good. Everywhere else it is still a refusal.
  */
 export type HandoffUrlVerdict =
-  boolean | { ok: true } | { ok: false; problem?: string; message?: string };
+  boolean | { ok: true } | { ok: false; problem?: string; message?: string; retryable?: boolean };
 
 /**
  * Extra URL rules on top of the built-in ones. A policy can only refuse a URL
@@ -132,6 +137,29 @@ export type HandoffEvent =
       httpStatus: number | null;
     });
 
+/**
+ * One result webhook delivery attempt, for structured logs. Ids, the HTTP
+ * status and the outcome class only: never the URL, the secret, the body or
+ * the response.
+ */
+export interface HandoffDeliveryEvent {
+  type: 'delivery_attempted';
+  deliveryId: string;
+  workspaceId: string;
+  agentConnectionId: string;
+  agentProfileId: string | null;
+  /** Null for a test event. */
+  taskId: string | null;
+  event: string;
+  /** Attempts recorded before this one, as the claim returned them. */
+  attempt: number;
+  httpStatus: number | null;
+  /** `delivered`, or the error class (`network_error`, `http_5xx`, `url_not_allowed`, ...). */
+  outcome: string;
+  /** The delivery's status after this attempt; `pending` means it will be retried. */
+  status: 'delivered' | 'failed' | 'pending';
+}
+
 interface DispatchContext {
   requestId: string | null;
   workspaceId: string;
@@ -159,6 +187,11 @@ export interface HandoffServiceOptions {
    * status and emits nothing.
    */
   onEvent?: (event: HandoffEvent) => void | Promise<void>;
+  /**
+   * Called once per result webhook delivery attempt in `deliverResults`, for
+   * structured logs. Awaited; an error it throws is logged and ignored.
+   */
+  onDeliveryAttempt?: (event: HandoffDeliveryEvent) => void | Promise<void>;
 }
 
 const RECORDED_REFUSALS: ReadonlySet<DispatchRefusalReason> = new Set([
@@ -239,10 +272,21 @@ export class HandoffService {
     }
   }
 
+  private async emitDelivery(event: HandoffDeliveryEvent): Promise<void> {
+    if (!this.options.onDeliveryAttempt) return;
+    try {
+      await this.options.onDeliveryAttempt(event);
+    } catch {
+      this.log(`handoff.event_failed type=${event.type} delivery=${event.deliveryId}`);
+    }
+  }
+
   /** Runs a URL policy. Anything but a clear yes refuses, including a throw. */
   private async policyAllows(
     check: (() => HandoffUrlVerdict | Promise<HandoffUrlVerdict>) | undefined,
-  ): Promise<{ ok: true } | { ok: false; problem?: string; message?: string }> {
+  ): Promise<
+    { ok: true } | { ok: false; problem?: string; message?: string; retryable?: boolean }
+  > {
     if (!check) return { ok: true };
     let verdict: HandoffUrlVerdict;
     try {
@@ -858,9 +902,23 @@ export class HandoffService {
           now: this.now(),
         });
         counts[status === 'pending' ? 'retrying' : status] += 1;
+        const outcomeClass = outcome.kind === 'delivered' ? 'delivered' : outcome.error;
         this.log(
-          `handoff.webhook delivery=${delivery.id} task=${delivery.dispatchTaskId ?? '-'} attempt=${delivery.attempts} http_status=${outcome.httpStatus ?? '-'} outcome=${outcome.kind === 'delivered' ? 'delivered' : outcome.error} status=${status}`,
+          `handoff.webhook delivery=${delivery.id} task=${delivery.dispatchTaskId ?? '-'} attempt=${delivery.attempts} http_status=${outcome.httpStatus ?? '-'} outcome=${outcomeClass} status=${status}`,
         );
+        await this.emitDelivery({
+          type: 'delivery_attempted',
+          deliveryId: delivery.id,
+          workspaceId: delivery.workspaceId,
+          agentConnectionId: delivery.agentConnectionId,
+          agentProfileId: delivery.agentProfileId ?? null,
+          taskId: delivery.dispatchTaskId,
+          event: delivery.event,
+          attempt: delivery.attempts,
+          httpStatus: outcome.httpStatus,
+          outcome: outcomeClass,
+          status,
+        });
       }
       if (claimed.length < limit) break;
     }
@@ -912,8 +970,14 @@ export class HandoffService {
     } else {
       payload = buildTestPayload(this.now(), profile);
     }
-    if (!isAllowedWebhookUrl(url) || !(await this.webhookUrlPolicy(url)).ok) {
+    if (!isAllowedWebhookUrl(url)) {
       return { kind: 'permanent', httpStatus: null, error: 'url_not_allowed' };
+    }
+    const verdict = await this.webhookUrlPolicy(url);
+    if (!verdict.ok) {
+      return verdict.retryable
+        ? { kind: 'retryable', httpStatus: null, error: 'network_error' }
+        : { kind: 'permanent', httpStatus: null, error: 'url_not_allowed' };
     }
     let secret: string | undefined;
     try {

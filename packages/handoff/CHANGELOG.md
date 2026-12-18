@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Two more optional hooks for a hosted service. Local behaviour does not change:
+
+- A URL policy can answer `{ ok: false, retryable: true }` when it could not check a URL just now, for example when its host did not resolve. A result delivery is then retried with backoff (`network_error`) instead of failing for good. Saving a URL and firing still treat it as a refusal.
+- `onDeliveryAttempt`: one `delivery_attempted` event per result webhook attempt in `deliverResults`, with ids, the HTTP status, the outcome class and the delivery's new status, for structured logs. An error it throws is logged and ignored. New type `HandoffDeliveryEvent`.
+
 ## 0.3.0
 
 - No changes. Released with the other `@unisoul-ai` packages.

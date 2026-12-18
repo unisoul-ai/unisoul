@@ -14,6 +14,7 @@ import {
   matchesProviderSession,
   normalizeProviderSessionId,
   providerSessionIdVariants,
+  type HandoffDeliveryEvent,
   type HandoffEvent,
   type HandoffStore,
   type SecretStore,
@@ -148,6 +149,84 @@ describe('URL policy', () => {
     expect(receiver.received).toHaveLength(0);
     const [delivery] = await service.store.listDeliveries();
     expect(delivery).toMatchObject({ status: 'failed', lastError: 'url_not_allowed' });
+  });
+
+  it('retries a delivery when the policy could not check the URL just now', async () => {
+    const receiver = await server((_req, res) => json(res, 200, {}));
+    let verdict: { ok: boolean; problem?: string; retryable?: boolean } = { ok: true };
+    const { service } = await setup({
+      extra: { urlPolicy: { webhookUrl: () => verdict } },
+    });
+    await service.setResultWebhook('orchestrator', `${receiver.origin}/results`);
+    await service.store.enqueueTestDelivery('orchestrator');
+    verdict = { ok: false, problem: 'unresolved', retryable: true };
+    expect(await service.deliverResults()).toEqual({ delivered: 0, failed: 0, retrying: 1 });
+    expect(receiver.received).toHaveLength(0);
+    const [delivery] = await service.store.listDeliveries();
+    expect(delivery).toMatchObject({ status: 'pending', lastError: 'network_error' });
+  });
+
+  it('does not let a retryable verdict save a URL', async () => {
+    const { service } = await setup({
+      extra: {
+        urlPolicy: { webhookUrl: () => ({ ok: false, problem: 'unresolved', retryable: true }) },
+      },
+    });
+    await expect(
+      service.setResultWebhook('orchestrator', 'https://hooks.example.com/x'),
+    ).rejects.toBeTruthy();
+  });
+});
+
+describe('delivery events', () => {
+  it('reports each delivery attempt with ids and outcome classes only', async () => {
+    let status = 503;
+    const receiver = await server((_req, res) => json(res, status, {}));
+    const events: HandoffDeliveryEvent[] = [];
+    let now = new Date('2026-12-18T09:00:00Z');
+    const { service } = await setup({
+      extra: { onDeliveryAttempt: (event) => void events.push(event), now: () => now },
+    });
+    await service.setResultWebhook('orchestrator', `${receiver.origin}/results`);
+    const queued = await service.store.enqueueTestDelivery('orchestrator', now);
+    expect(await service.deliverResults()).toEqual({ delivered: 0, failed: 0, retrying: 1 });
+    status = 200;
+    now = new Date('2026-12-18T10:00:00Z');
+    expect(await service.deliverResults()).toEqual({ delivered: 1, failed: 0, retrying: 0 });
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      type: 'delivery_attempted',
+      deliveryId: queued!.id,
+      agentConnectionId: queued!.agentConnectionId,
+      agentProfileId: null,
+      taskId: null,
+      event: 'dispatch_result_webhook.test',
+      httpStatus: 503,
+      outcome: 'http_5xx',
+      status: 'pending',
+    });
+    expect(events[1]).toMatchObject({ httpStatus: 200, outcome: 'delivered', status: 'delivered' });
+    expect(JSON.stringify(events)).not.toContain(receiver.origin);
+  });
+
+  it('ignores an error from the delivery hook', async () => {
+    const receiver = await server((_req, res) => json(res, 200, {}));
+    const lines: string[] = [];
+    const { service } = await setup({
+      extra: {
+        onDeliveryAttempt: () => {
+          throw new Error('log sink down');
+        },
+        log: (line: string) => void lines.push(line),
+      },
+    });
+    await service.setResultWebhook('orchestrator', `${receiver.origin}/results`);
+    await service.store.enqueueTestDelivery('orchestrator');
+    expect(await service.deliverResults()).toEqual({ delivered: 1, failed: 0, retrying: 0 });
+    expect(
+      lines.some((line) => line.startsWith('handoff.event_failed type=delivery_attempted')),
+    ).toBe(true);
   });
 });
 
