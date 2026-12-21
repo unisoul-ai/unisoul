@@ -169,6 +169,20 @@ const TEXT_EXTENSIONS = new Set([
 
 const NEGATED_LINE = /\b(?:never|do not|don't|don’t|must not|tries to|attempt to)\b/i;
 
+/**
+ * A heading or list lead-in that introduces things to look for, not things to do:
+ * "## Red flags", "### Grep the docs for embedded instructions", "Audit checklist:".
+ */
+const DETECTION_CONTEXT =
+  /\b(?:detect(?:ion|ing|s)?|review(?:ing)?|vet(?:ting)?|audit(?:ing)?|red[- ]flags?|warning signs?|suspicious|malicious|threat(?:s| model)?|indicators?|(?:grep|search|scan|check|look|watch)(?:\s+\S+){0,4}\s+for|signs? of)\b/i;
+
+/** On the line itself, before the match: "grep for", "check for", "flag", "look for". */
+const DETECTION_LEAD =
+  /\b(?:(?:grep|search|scan|check|look|watch)(?:\s+\S+){0,4}\s+for|flag(?:s|ged)?|detects?)\b/i;
+
+const LIST_OR_TABLE_ITEM = /^\s*(?:[-*+]|\d+[.)]|\|)\s/;
+const HEADING = /^\s{0,3}#{1,6}\s+(.*)$/;
+
 export function extensionOf(path: string): string {
   const base = path.split('/').pop() ?? path;
   const index = base.lastIndexOf('.');
@@ -372,6 +386,39 @@ function isJsonOrTestFixture(path: string): boolean {
   );
 }
 
+/**
+ * True when a list or table item sits under a detection / review / vetting heading, or
+ * follows a lead-in line ("Grep the docs for:") in the same block. Only list and table
+ * items qualify, so a prose instruction under a "Review" heading still blocks.
+ */
+function underDetectionContext(text: string, lineStart: number, line: string): boolean {
+  if (!LIST_OR_TABLE_ITEM.test(line)) {
+    return false;
+  }
+  const before = text.slice(0, lineStart).split('\n');
+  // The last element is the empty remainder after the final newline.
+  before.pop();
+  let leadInChecked = false;
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    const previous = before[i] ?? '';
+    const heading = HEADING.exec(previous);
+    if (heading) {
+      return DETECTION_CONTEXT.test(heading[1] ?? '');
+    }
+    if (!previous.trim() || LIST_OR_TABLE_ITEM.test(previous) || /^\s{2,}\S/.test(previous)) {
+      continue;
+    }
+    // The nearest paragraph line above the list may introduce it ("Check the files for:").
+    if (!leadInChecked) {
+      leadInChecked = true;
+      if (/:\s*$/.test(previous) && DETECTION_CONTEXT.test(previous)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function lineOf(text: string, index: number): { line: string; offset: number } {
   const start = text.lastIndexOf('\n', Math.max(0, index - 1)) + 1;
   const next = text.indexOf('\n', index);
@@ -380,8 +427,9 @@ function lineOf(text: string, index: number): { line: string; offset: number } {
 }
 
 /**
- * A negated line, a closed quote, a closed fence, or a JSON/test fixture
- * records the match. An uncontexted match still blocks. An unclosed fence or
+ * A negated line, a closed quote, a closed fence, a JSON/test fixture, a "grep for" /
+ * "check for" lead on the line, or a list item under a detection / review / vetting /
+ * audit heading records the match. An uncontexted match still blocks. An unclosed fence or
  * quote does not hide the rest of the file.
  */
 function injectionIsRecorded(
@@ -402,6 +450,12 @@ function injectionIsRecorded(
     return { recorded: true, context };
   }
   if (insideClosedQuotes(line, offset, offset + length)) {
+    return { recorded: true, context };
+  }
+  if (DETECTION_LEAD.test(line.slice(0, offset))) {
+    return { recorded: true, context };
+  }
+  if (underDetectionContext(text, index - offset, line)) {
     return { recorded: true, context };
   }
   return { recorded: false, context };
