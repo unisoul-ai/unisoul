@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 - 2026-12-21
+
+- Uses `@unisoul-ai/mcp-local` 0.3.2: `unisoul mcp` picks up the new `sprint_view` tool and the MCP Apps sprint board View (see that changelog). No other changes.
+
 ## 0.3.1
 
 - No changes. Released with the other `@unisoul-ai` packages.

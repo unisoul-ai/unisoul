@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 - 2026-12-21
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.1
 
 Two more optional hooks for a hosted service. Local behaviour does not change:
