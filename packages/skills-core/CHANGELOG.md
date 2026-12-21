@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 - 2026-12-21
 
 - Category labels `dev-tools`, `devtools` and `robotics` now map to `engineering`.
 - Scan: an `exfiltrate` mention in a list or table item under a detection, review, vetting or audit heading or lead-in, or after "grep for" / "check for" on the same line, is recorded as non-blocking. Real imperative instructions still block.
