@@ -165,9 +165,11 @@ export interface LocalMemoryStoreOptions extends MemoryEngineOptions {
 export const DEFAULT_MEMORY_ACTOR: MemoryActor = { name: 'Agent' };
 
 /**
- * A MemoryStore on a synchronous backend. Methods are async to match the
- * interface; the work itself runs to completion before the promise settles,
- * so two writes in one process never interleave.
+ * A MemoryStore on the shared engine and any MemoryBackend. On a `serial`
+ * backend (SQLite, in-memory) the engine runs operations one at a time in call
+ * order, so two calls in one process never interleave. On a `concurrent`
+ * backend they overlap and the backend isolates each write. `close()` waits for
+ * every operation already started.
  */
 export class LocalMemoryStore implements MemoryStore {
   protected readonly engine: MemoryEngine;
@@ -186,9 +188,6 @@ export class LocalMemoryStore implements MemoryStore {
   }
 
   private ws(scope: MemoryScope | undefined): string {
-    if (this.closed) {
-      throw new Error('This memory store is closed.');
-    }
     return scope?.workspaceId === undefined
       ? this.defaultWorkspace
       : normalizeMemoryId(scope.workspaceId, 'workspaceId');
@@ -198,12 +197,12 @@ export class LocalMemoryStore implements MemoryStore {
     return normalizeActor(actor ?? this.defaultActor);
   }
 
-  private run<T>(fn: () => T): Promise<T> {
-    try {
-      return Promise.resolve(fn());
-    } catch (error) {
-      return Promise.reject(error);
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.closed) {
+      return Promise.reject(new Error('This memory store is closed.'));
     }
+    // The engine queues the operation on a serial backend.
+    return (async () => fn())();
   }
 
   commitChange(input: CommitChangeInput): Promise<CommitResult> {
@@ -353,12 +352,12 @@ export class LocalMemoryStore implements MemoryStore {
     );
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
-      this.engine.backend.close?.();
+      await this.engine.settled();
+      await this.engine.backend.close?.();
     }
-    return Promise.resolve();
   }
 }
 

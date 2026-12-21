@@ -643,6 +643,14 @@ function restrictToOwner(target: string, mode: number): void {
   }
 }
 
+/** A read-only SQLite connection could not initialize. */
+export class ReadOnlyMemoryOpenError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = 'ReadOnlyMemoryOpenError';
+  }
+}
+
 /** The SQLite storage primitives. Rules live in the engine. */
 export class SqliteBackend implements MemoryBackend {
   readonly db: DatabaseSync;
@@ -675,34 +683,57 @@ export class SqliteBackend implements MemoryBackend {
         mkdirSync(dir, { recursive: true });
       }
     }
-    this.db = new DatabaseSync(path, { readOnly: options.readOnly });
-    if (!fts5Available(this.db)) {
-      this.db.close();
-      throw new Error(
-        `SqliteMemoryStore needs SQLite with FTS5, which Node.js ${MEMORY_MIN_NODE_VERSION} and newer include. This is Node.js ${process.version}. Upgrade Node.js to ${MEMORY_MIN_NODE_VERSION} or newer.`,
-      );
-    }
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    if (!options.readOnly && path !== ':memory:') {
-      this.db.exec('PRAGMA journal_mode = WAL');
-      if (isPrivate) {
-        // The WAL and shared-memory files hold the same data as the database.
-        for (const suffix of ['', '-wal', '-shm']) {
-          if (existsSync(path + suffix)) restrictToOwner(path + suffix, 0o600);
-        }
-      }
-    }
-    this.db.exec('PRAGMA foreign_keys = ON');
-    if (options.readOnly) {
-      const { user_version: version } = this.db.prepare('PRAGMA user_version').get()!;
-      if (version !== MEMORY_SQLITE_SCHEMA_VERSION) {
-        this.db.close();
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(path, { readOnly: options.readOnly });
+      this.db = db;
+      if (!fts5Available(this.db)) {
         throw new Error(
-          'Read-only memory requires the current SQLite schema. Open it in write mode with a compatible version first.',
+          `SqliteMemoryStore needs SQLite with FTS5, which Node.js ${MEMORY_MIN_NODE_VERSION} and newer include. This is Node.js ${process.version}. Upgrade Node.js to ${MEMORY_MIN_NODE_VERSION} or newer.`,
         );
       }
-    } else {
-      this.migrate();
+      this.db.exec('PRAGMA busy_timeout = 5000');
+      if (!options.readOnly && path !== ':memory:') {
+        this.db.exec('PRAGMA journal_mode = WAL');
+        if (isPrivate) {
+          // The WAL and shared-memory files hold the same data as the database.
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (existsSync(path + suffix)) restrictToOwner(path + suffix, 0o600);
+          }
+        }
+      }
+      this.db.exec('PRAGMA foreign_keys = ON');
+      if (options.readOnly) {
+        const { user_version: version } = this.db.prepare('PRAGMA user_version').get()!;
+        if (version !== MEMORY_SQLITE_SCHEMA_VERSION) {
+          throw new Error(
+            'Read-only memory requires the current SQLite schema. Open it in write mode with a compatible version first.',
+          );
+        }
+      } else {
+        this.migrate();
+      }
+    } catch (error) {
+      try {
+        db?.close();
+      } catch {
+        // Preserve the error that caused initialization to fail.
+      }
+      const sqliteError = error as { code?: string; errcode?: number } | null;
+      // Extended SQLite result codes keep their primary result code in the low byte.
+      const SQLITE_READONLY = 8;
+      if (
+        options.readOnly &&
+        sqliteError?.code === 'ERR_SQLITE_ERROR' &&
+        typeof sqliteError.errcode === 'number' &&
+        (sqliteError.errcode & 0xff) === SQLITE_READONLY
+      ) {
+        throw new ReadOnlyMemoryOpenError(
+          'Cannot open the memory database in read-only mode. A WAL database may need readable -wal and -shm files or a directory where SQLite can create them.',
+          error,
+        );
+      }
+      throw error;
     }
   }
 
@@ -752,15 +783,16 @@ export class SqliteBackend implements MemoryBackend {
     return this.prepare(sql).all(...params) as Record<string, unknown>[];
   }
 
-  transaction<T>(fn: () => T): T {
+  async transaction<T>(_workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>): Promise<T> {
     if (this.depth > 0) {
-      return fn();
+      return fn(this);
     }
     // IMMEDIATE takes the write lock up front, so two processes on one file serialise.
+    // Within a process, the store runs one operation at a time (concurrency 'serial').
     this.db.exec('BEGIN IMMEDIATE');
     this.depth += 1;
     try {
-      const result = fn();
+      const result = await fn(this);
       this.db.exec('COMMIT');
       return result;
     } catch (error) {

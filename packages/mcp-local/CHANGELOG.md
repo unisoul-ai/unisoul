@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Tests and docs only, no change to the package: an MCP Apps host test (`tests/apps-host`) runs the built server on stdio and drives the sprint board View through the host side of `@modelcontextprotocol/ext-apps`. The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
+
+## 0.3.2 - 2026-12-21
+
+- New read-only tool `sprint_view`: a sprint as a board. Arguments: `sprint` (`active` by default, `next` or a slug), `sprint_id`, `project_id`. It returns the board as `structuredContent` (a `SprintView` v1) and a short text summary as `content`. It reads the same board as `memory` with `action=board`.
+- MCP Apps: `initialize` now also advertises `resources` and the `io.modelcontextprotocol/ui` extension. `sprint_view` points at the sprint board View with `_meta.ui.resourceUri`. New methods `resources/list`, `resources/templates/list` and `resources/read`; `resources/read` serves the View at `ui://unisoul/sprint-board-v1.html` and answers any other URI with `-32002`. Hosts that do not use MCP Apps see one more tool and nothing else changes.
+- The View and the `SprintView` mapper are inlined from `@unisoul-ai/views` at build time (`dist/views.js`). The package has no dependency on `@unisoul-ai/views`.
+- The server instructions mention `sprint_view`.
+- For embedders: new export `MCP_APPS_EXTENSION_ID`.
+
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.0
+
+- Uses `@unisoul-ai/memory` 0.3.0: the memory tools pick up its changes (see that changelog). No other changes.
+
 ## 0.2.1
 
 - Depends on `@unisoul-ai/handoff` 0.2.1, so the `dispatch_task` tool can return `retry_after_ms` when a store enforces fire caps (the local stores do not). Otherwise released unchanged with the other packages.

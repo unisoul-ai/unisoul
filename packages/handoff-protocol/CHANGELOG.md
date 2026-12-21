@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2 - 2026-12-21
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.0
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.2.1
 
 - `buildTestPayload(now, profile?)` can name the Agent profile whose webhook is being tested.

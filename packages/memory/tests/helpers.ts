@@ -14,6 +14,7 @@ import {
   type MemoryRecordType,
   type MemoryStore,
 } from '../src/index.js';
+import { AsyncTestBackend } from './async-backend.js';
 
 export const WS_A = '11111111-1111-4111-8111-111111111111';
 export const WS_B = '22222222-2222-4222-8222-222222222222';
@@ -29,9 +30,13 @@ export function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'unisoul-memory-'));
 }
 
-/** Every local backend, so each behaviour test runs against all of them. */
+/**
+ * Every backend, so each behaviour test runs against all of them: the local
+ * ones, and an async one that answers like a networked database.
+ */
 export const BACKENDS: BackendKind[] = [
   { name: 'in-memory', make: () => new InMemoryBackend() },
+  { name: 'async (in-memory)', make: () => new AsyncTestBackend(new InMemoryBackend()) },
   { name: 'sqlite :memory:', make: () => new SqliteBackend(':memory:') },
   { name: 'sqlite file', make: () => new SqliteBackend(join(tempDir(), 'memory.db')) },
 ];
@@ -60,7 +65,7 @@ export interface Harness {
     title: string,
     extra?: Partial<Extract<MemoryChange, { kind: 'create' }>>,
   ): Promise<Awaited<ReturnType<MemoryStore['commitChange']>>['record']>;
-  counts(workspaceId: string): { records: number; revisions: number; links: number };
+  counts(workspaceId: string): Promise<{ records: number; revisions: number; links: number }>;
 }
 
 export function harness(backend: MemoryBackend, options: LocalMemoryStoreOptions = {}): Harness {
@@ -74,15 +79,16 @@ export function harness(backend: MemoryBackend, options: LocalMemoryStoreOptions
     async make(fixture, type, title, extra = {}) {
       return (await commit(fixture, { kind: 'create', type, title, ...extra })).record;
     },
-    counts(workspaceId) {
-      const records = backend.listRecords(workspaceId, { includeArchived: true });
+    async counts(workspaceId) {
+      const records = await backend.listRecords(workspaceId, { includeArchived: true });
+      let revisions = 0;
+      for (const record of records) {
+        revisions += (await backend.listRevisions(workspaceId, record.id)).length;
+      }
       return {
         records: records.length,
-        revisions: records.reduce(
-          (sum, record) => sum + backend.listRevisions(workspaceId, record.id).length,
-          0,
-        ),
-        links: backend.listLinks(workspaceId, { activeOnly: false }).length,
+        revisions,
+        links: (await backend.listLinks(workspaceId, { activeOnly: false })).length,
       };
     },
   };

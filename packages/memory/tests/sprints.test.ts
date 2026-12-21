@@ -282,6 +282,7 @@ describe.each(BACKENDS)('memory sprints ($name)', (kind) => {
     expect(inSprint.items[0]!.sprint).toEqual({
       id: sp.id,
       name: 'S',
+      slug: 's',
       status: 'planned',
       label: 'Next',
       projectId: p.id,

@@ -240,16 +240,20 @@ export async function planVault(
           'Record type, ref, aliases and links are read-only; refresh a stale vault.',
         );
       const footer = linkFooter(links);
-      if (!body.endsWith(footer))
+      const hasLfFooter = body.endsWith(footer);
+      const actualFooter = hasLfFooter ? footer : footer.replace(/\n/g, '\r\n');
+      if (!body.endsWith(actualFooter))
         throw new UsageError('The generated wikilink footer is read-only.');
+      const bodyWithoutFooter = body.slice(0, body.length - actualFooter.length);
       const content = validateCreate({
         ...input,
-        body: body.slice(0, body.length - footer.length),
+        body: hasLfFooter ? bodyWithoutFooter : bodyWithoutFooter.replace(/\r\n/g, '\n'),
       });
       const patch: MemoryUpdatePatch = {};
       for (const key of ['title', 'body', 'tags', 'status'] as const) {
-        if (!isDeepStrictEqual(content[key], record[key]))
-          Object.assign(patch, { [key]: content[key] });
+        const prior =
+          key === 'body' && !hasLfFooter ? record.body.replace(/\r\n/g, '\n') : record[key];
+        if (!isDeepStrictEqual(content[key], prior)) Object.assign(patch, { [key]: content[key] });
       }
       const changedFields = new Set([
         ...Object.keys(record.fields),

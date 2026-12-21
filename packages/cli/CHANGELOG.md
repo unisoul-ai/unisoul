@@ -4,6 +4,18 @@
 
 - Adds local Markdown vault export and preview-first import for memory records.
 
+## 0.3.2 - 2026-12-21
+
+- Uses `@unisoul-ai/mcp-local` 0.3.2: `unisoul mcp` picks up the new `sprint_view` tool and the MCP Apps sprint board View (see that changelog). No other changes.
+
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.0
+
+- Uses `@unisoul-ai/memory` 0.3.0: the memory tools pick up its changes (see that changelog). No other changes.
+
 ## 0.2.1
 
 - Depends on `@unisoul-ai/handoff` 0.2.1, so the `dispatch_task` tool can return `retry_after_ms` when a store enforces fire caps (the local stores do not). Otherwise released unchanged with the other packages.

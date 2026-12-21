@@ -56,7 +56,27 @@ export {
   type ParsedSearchQuery,
   type SearchTerm,
 } from './search-query.js';
-export type { LinkQuery, MemoryBackend, RecordQuery, SprintQuery } from './backend.js';
+export type {
+  Awaitable,
+  LinkQuery,
+  MemoryBackend,
+  MemoryAssigneeUsage,
+  MemoryBackendConcurrency,
+  MemoryRecordSummary,
+  RecordQuery,
+  SprintQuery,
+} from './backend.js';
+export {
+  compareRecordSortKeys,
+  recordFilterPredicate,
+  recordPriorityRank,
+  recordSortKey,
+  recordSortOrder,
+  type RecordFilter,
+  type RecordFind,
+  type RecordSort,
+  type RecordSortKey,
+} from './record-filter.js';
 export { InMemoryBackend } from './in-memory.js';
 export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 export { normalizeNotionMarkup } from './notion.js';
@@ -64,6 +84,8 @@ export {
   CREATED_IN_PROJECT_REASON,
   MEMORY_DEFAULT_REASONS,
   MemoryEngine,
+  type MemoryAgent,
+  type MemoryDirectory,
   type MemoryMember,
   memorySnapshotSha256,
   type MemoryEngineOptions,
@@ -87,6 +109,7 @@ export {
   MEMORY_DB_FILE,
   MEMORY_MIN_NODE_VERSION,
   MEMORY_SQLITE_SCHEMA_VERSION,
+  ReadOnlyMemoryOpenError,
   SqliteBackend,
   SqliteMemoryStore,
   type SqliteMemoryStoreOptions,

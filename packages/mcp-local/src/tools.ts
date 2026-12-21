@@ -41,6 +41,7 @@ import { Args } from './args.js';
 import type { LocalMcpConfig } from './config.js';
 import { ToolError } from './errors.js';
 import { buildAdoptionReceipt } from './receipt.js';
+import { sprintViewTool } from './sprint-view.js';
 import { TOOL_NAME_PREFIX, TOOL_NAMES, type ToolKey } from './tool-names.js';
 
 export const SERVER_USER_AGENT = 'unisoul-mcp-local/0.0.0';
@@ -63,6 +64,7 @@ export interface ToolContext {
 export interface LocalTool {
   key: ToolKey;
   definition: McpToolDefinition;
+  /** Returns a payload sent as JSON text, or a `ToolOutput` with its own text and data. */
   run(args: Args, context: ToolContext): Promise<unknown>;
 }
 
@@ -884,6 +886,8 @@ for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
     },
   });
 }
+
+tools.push(sprintViewTool);
 
 // The memory package and this server agree on names, so messages that name a tool are right.
 if (memoryToolNames(TOOL_NAME_PREFIX).read !== TOOL_NAMES.memory) {

@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -40,6 +42,28 @@ function json(...args: string[]) {
 }
 
 describe('memory vault through the CLI executable', () => {
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
+    'reports a read-only WAL directory without retrying or leaving files',
+    () => {
+      json('add', 'note', 'Synthetic note');
+      const before = readFileSync(db);
+      const filesBefore = readdirSync(root);
+      chmodSync(root, 0o500);
+      try {
+        const result = run('export', '--vault', 'vault');
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr.trim().split('\n')).toEqual([
+          expect.stringContaining('Cannot open the memory database in read-only mode.'),
+        ]);
+        expect(readdirSync(root)).toEqual(filesBefore);
+        expect(readFileSync(db)).toEqual(before);
+      } finally {
+        chmodSync(root, 0o700);
+      }
+    },
+  );
+
   it('exports by project with literal content and reimports without new revisions', () => {
     const project = json('add', 'project', 'Synthetic project').record;
     const task = json(
@@ -76,6 +100,40 @@ describe('memory vault through the CLI executable', () => {
     expect(json('show', task.id, '--history')).toEqual(before);
     expect(run('export', '--vault', 'vault').stderr).toContain('empty vault');
     expect(readFileSync(file, 'utf8')).toBe(markdown);
+  });
+
+  it('previews a CRLF vault without changing unchanged records', () => {
+    const project = json('add', 'project', 'Synthetic project').record;
+    const task = json(
+      'add',
+      'task',
+      'Synthetic task',
+      '--project',
+      project.id,
+      '--body',
+      'Two lines\nwith a linked project.',
+    ).record;
+    json('export', '--vault', 'vault');
+    const name = join('project-' + project.id, task.id + '.md');
+    const file = join(root, 'vault', name);
+    const original = readFileSync(file, 'utf8');
+    expect(original).toContain('[[' + project.id + ']]');
+    writeFileSync(file, original.replace(/\n/g, '\r\n'));
+    const before = json('show', task.id, '--history');
+    expect(json('import', '--vault', 'vault')).toMatchObject({
+      applied: false,
+      create: [],
+      update: [],
+      unchanged: expect.arrayContaining([name]),
+    });
+    expect(json('show', task.id, '--history')).toEqual(before);
+    const edited = original.replace('with a linked project.', 'with an edited body.');
+    writeFileSync(file, edited.replace(/\n/g, '\r\n'));
+    expect(json('import', '--vault', 'vault')).toMatchObject({
+      applied: false,
+      update: [name],
+    });
+    expect(json('show', task.id, '--history')).toEqual(before);
   });
 
   it('previews without creating a database and skips symlinks', () => {

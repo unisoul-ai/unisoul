@@ -36,14 +36,20 @@ import { Args } from './args.js';
 import { resolveConfig, type Env, type LocalMcpConfig } from './config.js';
 import { toToolErrorBody } from './errors.js';
 import { TOOL_NAMES } from './tool-names.js';
+import { ToolOutput } from './tool-output.js';
 import { allowedArguments, findTool, LOCAL_TOOLS, type ToolContext } from './tools.js';
+import {
+  SPRINT_BOARD_VIEW_RESOURCE,
+  SPRINT_BOARD_VIEW_URI,
+  sprintBoardViewContents,
+} from './views.js';
 
 export const SERVER_NAME = 'unisoul-local';
-export const SERVER_VERSION = '0.2.1';
+export const SERVER_VERSION = '0.3.2';
 
 /**
- * Protocol revisions this server answers. It only uses the lifecycle and tools parts,
- * which are the same in all of them.
+ * Protocol revisions this server answers. It only uses the lifecycle, tools and resources
+ * parts, which are the same in all of them.
  */
 export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
   '2025-06-18',
@@ -51,12 +57,16 @@ export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
   '2024-11-05',
 ];
 
+/** The MCP Apps extension id, the key under `capabilities.extensions`. */
+export const MCP_APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
 export const SERVER_INSTRUCTIONS = [
   'Unisoul local personas. Everything here reads and writes plain files on this machine; no Unisoul account is used.',
   `Start with ${TOOL_NAMES.listPersonas}, then ${TOOL_NAMES.getPersona}. Its adoption receipt says what you received in full (the soul), what is only indexed (knowledge) and which skills are pinned or only referenced, with the next call for each. Do not say you have loaded knowledge or a skill until you have fetched it.`,
   `Knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
   `Shared memory holds projects, tasks, notes and decisions that every Agent on this machine can see. Read it with ${TOOL_NAMES.memory} at the start of a session and before planning or reporting; record progress, decisions and handoff notes with ${TOOL_NAMES.memoryWrite} without being asked. Never store secrets.`,
+  `${TOOL_NAMES.sprintView} shows a sprint as a board (the active sprint by default). It is read-only; hosts without MCP Apps get a text summary.`,
   `Agent Handoff: ${TOOL_NAMES.dispatchTask} hands one task to another Agent you are granted (for example a Claude Code routine); check it with ${TOOL_NAMES.getDispatchTask}. A woken Agent reads its task with ${TOOL_NAMES.readTask} and reports once with ${TOOL_NAMES.reportResult}. Never dispatch the same work twice: a fire_unknown task may already be running.`,
 ].join('\n');
 
@@ -102,6 +112,12 @@ export function memoryActorFromClientInfo(clientInfo: unknown): MemoryActor {
 }
 
 function toolResult(value: unknown, isError = false): McpToolCallResult {
+  if (value instanceof ToolOutput) {
+    return {
+      content: [{ type: 'text', text: value.text }],
+      structuredContent: value.structuredContent,
+    };
+  }
   return {
     content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     ...(isError ? { isError: true } : {}),
@@ -187,6 +203,19 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
     }
   }
 
+  function readResource(id: JsonRpcId, params: unknown): JsonRpcResponse {
+    const uri = (params && typeof params === 'object' ? params : {}) as { uri?: unknown };
+    if (typeof uri.uri !== 'string' || uri.uri.length === 0) {
+      return jsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'resources/read needs a uri.');
+    }
+    if (uri.uri !== SPRINT_BOARD_VIEW_URI) {
+      return jsonRpcError(id, JSON_RPC_ERRORS.RESOURCE_NOT_FOUND, 'Resource not found', {
+        uri: uri.uri,
+      });
+    }
+    return jsonRpcSuccess(id, { contents: [sprintBoardViewContents()] });
+  }
+
   return {
     config,
     async close() {
@@ -229,7 +258,13 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
               : SUPPORTED_PROTOCOL_VERSIONS[0];
           return jsonRpcSuccess(id, {
             protocolVersion,
-            capabilities: { tools: { listChanged: false } },
+            capabilities: {
+              tools: { listChanged: false },
+              resources: {},
+              // MCP Apps: this server has a View (the sprint board). Hosts that do
+              // not know the extension ignore it.
+              extensions: { [MCP_APPS_EXTENSION_ID]: {} },
+            },
             serverInfo: { name: SERVER_NAME, title: 'Unisoul (local)', version: SERVER_VERSION },
             instructions: SERVER_INSTRUCTIONS,
           });
@@ -240,6 +275,12 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
           return jsonRpcSuccess(id, { tools: LOCAL_TOOLS.map((tool) => tool.definition) });
         case 'tools/call':
           return callTool(id, request.params);
+        case 'resources/list':
+          return jsonRpcSuccess(id, { resources: [SPRINT_BOARD_VIEW_RESOURCE] });
+        case 'resources/templates/list':
+          return jsonRpcSuccess(id, { resourceTemplates: [] });
+        case 'resources/read':
+          return readResource(id, request.params);
         default:
           return jsonRpcError(
             id,

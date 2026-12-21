@@ -4,6 +4,39 @@
 
 - Adds a read-only SQLite open mode for current-schema memory databases.
 
+## 0.3.2 - 2026-12-21
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.1
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
+## 0.3.0
+
+The engine runs on async storage, so the same rules run on SQLite locally and on Postgres in the hosted service. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly; `MemoryStore` and the tools are unchanged.
+
+### Breaking: migrating from 0.2.x
+
+`MemoryStore`, `SqliteMemoryStore`, `InMemoryMemoryStore`, `LocalMemoryStore` and the `memory` / `memory_write` tools keep their API: if that is all you use, nothing changes. Two kinds of code need edits:
+
+- **Code that calls `MemoryEngine` directly:** every method now returns a promise. Add `await`. Call `await engine.settled()` before closing the backend yourself.
+- **Code that implements `MemoryBackend`:** methods may return promises, and `transaction(workspaceId, fn)` now passes `fn` a transaction handle and awaits it. Use the handle for every read and write inside the transaction, and serialize writes to one workspace (a lock or one connection). Set `concurrency: 'concurrent'` only if your backend isolates transactions itself. Then run `runMemoryBackendConformance` from `@unisoul-ai/memory/conformance` against it.
+
+### Changes
+
+- **Searches can run in the database.** Optional backend methods `findRecords`, `summarizeRecords` and `listAssigneeUsage` let a backend on a shared database filter, sort, page and count, so `search`, `summary` and `assignees` no longer load a whole workspace there. Without them the engine works as before. A text search now loads only the records that match. New exports `RecordFilter`, `RecordFind`, `RecordSort`, `RecordSortKey`, `recordFilterPredicate`, `compareRecordSortKeys`, `recordSortKey`, `recordSortOrder`, `recordPriorityRank`, `MemoryRecordSummary` and `MemoryAssigneeUsage`. The conformance suite checks the optional methods against the engine's own answers.
+- **Notion markup matches the hosted service.** `body_format: 'notion'` never changes fenced code blocks or inline code; `<br>` becomes a space (it was a newline, which split list items and table rows); `{color="..."}` block attributes are removed; `<mention-date>` becomes its dates; `<database url>` becomes a link; children indented under a toggle or callout lose one level of indent.
+- **Same behaviour as the hosted service.** These change what you see:
+  - `sprint_merge` moves the tasks of completed source sprints too (ADR 0132). Completed sources stay completed and are marked merged; planned sources are archived as merged. A merged completed sprint can be merged again; an archived one cannot. Task revisions record `sprint_merge` unless you pass a reason. Up to 50 source sprints (was 20).
+  - `board` counts the whole sprint, also when it shows one project, and orders tasks in a status by manual order, then priority, then most recent.
+  - `sprints` with `scope: 'all'` lists workspace sprints first, then each project's.
+  - Search hits' `sprint` carries `slug`.
+  - An update may give `assignee` on the change itself, as well as in `patch` (not both).
+- **Host hooks.** `members` may be a lookup per workspace, sync or async. New `agents` option (a list or a per-workspace lookup): an Agent assignee must be on it (else `validation_failed`, as for a member), takes its name from it, and the assignees list shows those Agents. New `authorizeWrite(workspaceId, actor)`: runs once at the start of each write (a batch counts as one), can refuse it by throwing, or return the actor to write as. All are optional; local memory behaves as before.
+- **Backend conformance suite.** `@unisoul-ai/memory/conformance` exports `runMemoryBackendConformance`, which checks a `MemoryBackend` (storage methods, ordering, rollback, workspace isolation, the agreed snapshot hash) and runs the engine over it end to end. The built-in backends run it in CI. `listLinks` order (oldest first) and `listRecords` (any order) are now part of the documented contract.
+- **Async storage backends.** `MemoryBackend` methods may return promises, so the engine can run on a networked database such as Postgres. `transaction(workspaceId, fn)` now passes `fn` a transaction handle and awaits it; a backend must serialize writes to one workspace. New optional `concurrency` (`serial`, the default, or `concurrent`). The SQLite and in-memory backends keep answering synchronously. The engine runs operations one at a time on a `serial` backend, as before, and lets them overlap on a `concurrent` one; `MemoryEngine.settled()` waits for every started operation, and `close()` uses it. Breaking only for code that implements `MemoryBackend` or calls `MemoryEngine` directly: `MemoryEngine` methods are now async. `MemoryStore` is unchanged.
+
 ## 0.2.1
 
 - No changes. Released with the other `@unisoul-ai` packages, which now share one version.

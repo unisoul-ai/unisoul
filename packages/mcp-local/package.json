@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/mcp-local",
-  "version": "0.2.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "Local MCP server over stdio for the Persona engine: Agents list, read, validate, create and update local personas, search and write their knowledge, pin skills from the public directory, read and write shared memory, and hand tasks to other Agents. No Unisoul account.",
   "license": "Apache-2.0",
@@ -34,7 +34,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/inline-views.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src tests",
     "test": "vitest run",
@@ -49,8 +49,15 @@
     "@unisoul-ai/persona-spec": "workspace:*"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@modelcontextprotocol/core": "catalog:",
+    "@modelcontextprotocol/ext-apps": "catalog:",
     "@types/node": "catalog:",
+    "@unisoul-ai/views": "workspace:*",
+    "esbuild": "catalog:",
+    "jsdom": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "zod": "catalog:"
   }
 }

@@ -119,13 +119,13 @@ Without a global install: `claude mcp add --scope user unisoul -- npx -y @unisou
 
 Once connected, your Agent has these tools:
 
-| Area      | Tools                                                                                                       |
-| --------- | ----------------------------------------------------------------------------------------------------------- |
-| Personas  | `list_personas`, `get_persona`, `create_persona`, `update_persona`, `validate_persona`                      |
-| Knowledge | `knowledge_search`, `knowledge_get`, `knowledge_write`                                                      |
-| Memory    | `memory` (search, history, sprints, boards and more), `memory_write` (create, update, archive, link, batch) |
-| Handoff   | `dispatch_task`, `get_dispatch_task` (sender); `read_task`, `report_result` (runner)                        |
-| Directory | `directory_list_personas`, `directory_fetch_persona`, `directory_list_skills`, `directory_pin_skill`        |
+| Area      | Tools                                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Personas  | `list_personas`, `get_persona`, `create_persona`, `update_persona`, `validate_persona`                                                           |
+| Knowledge | `knowledge_search`, `knowledge_get`, `knowledge_write`                                                                                           |
+| Memory    | `memory` (search, history, sprints, boards and more), `memory_write` (create, update, archive, link, batch), `sprint_view` (a sprint as a board) |
+| Handoff   | `dispatch_task`, `get_dispatch_task` (sender); `read_task`, `report_result` (runner)                                                             |
+| Directory | `directory_list_personas`, `directory_fetch_persona`, `directory_list_skills`, `directory_pin_skill`                                             |
 
 ## How it works
 

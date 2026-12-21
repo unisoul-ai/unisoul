@@ -252,6 +252,8 @@ export interface MemoryUpdateChange {
    * own project; null moves it to the backlog; undefined leaves it.
    */
   sprintId?: string | null;
+  /** Tasks only: same as `patch.assignee`. Pass one or the other. */
+  assignee?: MemoryAssigneeInput;
 }
 
 export interface MemoryArchiveChange {
@@ -444,6 +446,7 @@ export interface MemorySearchOptions {
 export interface MemorySprintRef {
   id: string;
   name: string;
+  slug?: string;
   status: MemorySprintStatus;
   label?: MemorySprintLabel;
   /** null for a workspace sprint. */
@@ -543,7 +546,7 @@ export const MEMORY_SPRINT_LIMITS = {
   /** Tasks returned with one sprint read. */
   sprintTasksMax: 500,
   /** Source sprints in one sprint_merge. */
-  mergeSourcesMax: 20,
+  mergeSourcesMax: 50,
 } as const;
 
 export interface MemorySprintCompletionStats {

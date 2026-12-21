@@ -1,11 +1,12 @@
 /**
  * The storage primitives the memory engine runs on. A backend only stores and
  * loads rows; every rule (validation, revisions, link rules, sprints) lives in
- * the engine so the SQLite and in-memory stores behave the same.
+ * the engine, so every backend behaves the same.
  *
- * Backends are synchronous: both local backends are, and `transaction` gives the
- * engine all-or-nothing writes. A hosted store on an async database implements
- * `MemoryStore` directly instead of this interface.
+ * A method may answer synchronously or with a promise. The SQLite and in-memory
+ * backends answer synchronously; a backend on a networked database (Postgres)
+ * returns promises. `runMemoryBackendConformance` checks a backend against
+ * this contract.
  */
 import type {
   MemoryLink,
@@ -15,6 +16,7 @@ import type {
   MemoryRevision,
   MemorySprint,
 } from './types.js';
+import type { RecordFind } from './record-filter.js';
 
 export interface RecordQuery {
   type?: MemoryRecordType;
@@ -41,46 +43,123 @@ export interface SprintQuery {
   includeArchived?: boolean;
 }
 
-export interface MemoryBackend {
-  /** Run `fn` atomically. A throw rolls back every write it made. */
-  transaction<T>(fn: () => T): T;
+export interface MemoryRecordSummary {
+  counts: Array<{ type: MemoryRecordType; status: string; count: number }>;
+  /** Unsorted. */
+  projects: Array<{
+    id: string;
+    title: string;
+    status: string;
+    archived: boolean;
+    taskCount: number;
+  }>;
+}
 
-  getRecord(workspaceId: string, id: string): MemoryRecord | null;
+export interface MemoryAssigneeUsage {
+  kind: 'member' | 'agent' | 'text';
+  /** Member or Agent connection id; absent for text. */
+  id?: string;
+  name: string;
+  openTaskCount: number;
+}
+
+/** A value, or a promise of it. */
+export type Awaitable<T> = T | Promise<T>;
+
+/**
+ * How the engine may call a backend.
+ * - `serial` (the default): one connection or one process-local state. The
+ *   store runs one operation at a time, reads included, so no read sees another
+ *   call's uncommitted writes.
+ * - `concurrent`: the backend isolates transactions itself (for example one
+ *   database connection per transaction), so operations may overlap.
+ */
+export type MemoryBackendConcurrency = 'serial' | 'concurrent';
+
+export interface MemoryBackend {
+  /** Defaults to `serial`. */
+  readonly concurrency?: MemoryBackendConcurrency;
+
+  /**
+   * Run `fn` atomically against `tx`, which the engine uses for every read and
+   * write of the change. A throw (or rejection) rolls back every write it made.
+   *
+   * On a `concurrent` backend, writes to one workspace must be serialized:
+   * while one transaction for a workspace runs, another for the same workspace
+   * waits (a write lock or a per-workspace advisory lock). The engine checks
+   * rules (expected revision, key taken, one active sprint, no depends_on
+   * cycle, record numbers) by reading then writing, which is only safe because
+   * of it. On a `serial` backend the engine never overlaps transactions.
+   */
+  transaction<T>(workspaceId: string, fn: (tx: MemoryBackend) => Promise<T>): Promise<T>;
+
+  getRecord(workspaceId: string, id: string): Awaitable<MemoryRecord | null>;
   /** The record with this workspace number, archived included. */
-  getRecordByNumber(workspaceId: string, number: number): MemoryRecord | null;
+  getRecordByNumber(workspaceId: string, number: number): Awaitable<MemoryRecord | null>;
   /**
    * The next record number for the workspace, allocated inside the current
    * write transaction so two writers never get the same one.
    */
-  allocateRecordNumber(workspaceId: string): number;
-  insertRecord(record: MemoryRecord): void;
+  allocateRecordNumber(workspaceId: string): Awaitable<number>;
+  insertRecord(record: MemoryRecord): Awaitable<void>;
   /** Replace the stored record with the same id. */
-  updateRecord(record: MemoryRecord): void;
-  listRecords(workspaceId: string, query?: RecordQuery): MemoryRecord[];
+  updateRecord(record: MemoryRecord): Awaitable<void>;
+  /** In any order: the engine sorts. */
+  listRecords(workspaceId: string, query?: RecordQuery): Awaitable<MemoryRecord[]>;
   /**
    * Full-text search over title and body. Returns record id to relevance
    * (higher is better) for every match in the workspace, archived included.
    */
-  textSearch(workspaceId: string, query: string): Map<string, number>;
+  textSearch(workspaceId: string, query: string): Awaitable<Map<string, number>>;
 
-  insertRevision(workspaceId: string, revision: MemoryRevision): void;
+  insertRevision(workspaceId: string, revision: MemoryRevision): Awaitable<void>;
   /** Revisions of one record, newest first. */
-  listRevisions(workspaceId: string, recordId: string): MemoryRevision[];
+  listRevisions(workspaceId: string, recordId: string): Awaitable<MemoryRevision[]>;
   /** Distinct Agents (connection id and latest name) that wrote a revision in the workspace. */
-  listRevisionAgents(workspaceId: string): Array<{ agentConnectionId: string; name: string }>;
+  listRevisionAgents(
+    workspaceId: string,
+  ): Awaitable<Array<{ agentConnectionId: string; name: string }>>;
 
-  insertLink(link: MemoryLink): void;
-  updateLink(link: MemoryLink): void;
-  listLinks(workspaceId: string, query?: LinkQuery): MemoryLink[];
+  insertLink(link: MemoryLink): Awaitable<void>;
+  updateLink(link: MemoryLink): Awaitable<void>;
+  /** Oldest first: creation time, then id. */
+  listLinks(workspaceId: string, query?: LinkQuery): Awaitable<MemoryLink[]>;
 
-  getSprint(workspaceId: string, id: string): MemorySprint | null;
-  insertSprint(sprint: MemorySprint): void;
-  updateSprint(sprint: MemorySprint): void;
-  /** Sprints by position, then creation time, then id. */
-  listSprints(workspaceId: string, query?: SprintQuery): MemorySprint[];
+  getSprint(workspaceId: string, id: string): Awaitable<MemorySprint | null>;
+  insertSprint(sprint: MemorySprint): Awaitable<void>;
+  updateSprint(sprint: MemorySprint): Awaitable<void>;
+  /** Sprints by position, then creation time, then id. Archived ones only with includeArchived. */
+  listSprints(workspaceId: string, query?: SprintQuery): Awaitable<MemorySprint[]>;
+
+  // Optional queries. A backend on a database implements them so reads that
+  // cover a workspace filter and count in the database; the engine falls back
+  // to the methods above when they are missing. The conformance suite checks
+  // that both give the same answers.
+
+  /**
+   * The records matching `find.filter`, in `find.sort` order, after
+   * `find.after`, at most `find.limit`. Exact: every condition applies.
+   */
+  findRecords?(workspaceId: string, find: RecordFind): Awaitable<MemoryRecord[]>;
+  /**
+   * Record counts by type and status, and each project with the number of
+   * tasks it contains (active `contains` links to tasks counted under the same
+   * archive rule). Archived records only with `includeArchived`.
+   */
+  summarizeRecords?(
+    workspaceId: string,
+    options: { includeArchived: boolean },
+  ): Awaitable<MemoryRecordSummary>;
+  /**
+   * Assignees in use on tasks that are not archived and have a text
+   * `fields.assignee`: one row per member id, per Agent id, and per lowercased
+   * name of the rest, with any one of the names in use and the number of those
+   * tasks whose status is not finished (`MEMORY_SPRINT_FINISHED_STATUSES`).
+   */
+  listAssigneeUsage?(workspaceId: string): Awaitable<MemoryAssigneeUsage[]>;
 
   /** Release resources. Optional. */
-  close?(): void;
+  close?(): Awaitable<void>;
 }
 
 export function linkMatches(link: MemoryLink, query: LinkQuery): boolean {

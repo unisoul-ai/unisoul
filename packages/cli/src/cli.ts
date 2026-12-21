@@ -25,12 +25,12 @@ import {
 } from '@unisoul-ai/engine';
 import { runStdioServer } from '@unisoul-ai/mcp-local';
 import { HandoffError } from '@unisoul-ai/handoff';
-import { MemoryError } from '@unisoul-ai/memory';
+import { MemoryError, ReadOnlyMemoryOpenError } from '@unisoul-ai/memory';
 import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
 import { UsageError } from './usage.js';
 
-export const CLI_VERSION = '0.2.1';
+export const CLI_VERSION = '0.3.2';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -508,6 +508,10 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
     error instanceof HandoffError
   ) {
     io.stderr(`Error (${error.code}): ${error.message}\n`);
+    return 1;
+  }
+  if (error instanceof ReadOnlyMemoryOpenError) {
+    io.stderr(error.message + '\n');
     return 1;
   }
   if (live && error instanceof TypeError) {

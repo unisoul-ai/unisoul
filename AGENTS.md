@@ -11,6 +11,7 @@ Unisoul's open-source packages (Apache-2.0): the Persona format and engine, shar
 - `packages/memory`: `@unisoul-ai/memory`, shared Agent memory.
 - `packages/handoff`, `handoff-protocol`: `@unisoul-ai/handoff*`, Agent Handoff and its webhook protocol.
 - `packages/mcp-local`, `cli`: local MCP server and CLI.
+- `packages/views`: `@unisoul-ai/views`, generic MCP Apps views over the memory contract (private for now, not on npm).
 
 Requires Node >= 22.16 (the SQLite store uses FTS5).
 
@@ -25,5 +26,5 @@ Rules:
 1. **Change the engine here.** Changes to memory or Handoff behaviour, fields, MCP tool actions, or the `MemoryStore` / `HandoffStore` interfaces belong in this repo. If a hosted need can't be expressed yet, add a generic, optional extension point (an interface, backend or hook) rather than hosted-specific behaviour.
 2. **Keep private material out.** Never add hosted-service code, secrets, credentials, internal hostnames, cloud resource names or OAuth client ids to this repo. When porting behaviour from the hosted service, reimplement only the public contract.
 3. **Mirroring is a temporary bridge.** The hosted service is still moving onto these packages. Until it does, a change to memory or Handoff behaviour, fields, tool actions or store interfaces should note in its PR description that the hosted service needs the same change, so maintainers can carry it across with the same field names. This step goes away as the hosted service consumes the published packages. Keep logic generic and storage-agnostic so that can happen.
-4. **UI is not here.** This repo has no web app. UI work on the hosted service does not need changes here unless it changes a memory or Handoff contract.
+4. **No web app here, but generic views are.** This repo has no web app. Generic MCP Apps views (a view's data contract, its mapper, and later its component and View bundle) live in `packages/views`, because they hold no hosted logic or secrets and sit on the public memory contract ([ADR 0001](docs/decisions/0001-generic-mcp-apps-views.md)). UI work on the hosted service still does not need changes here unless it changes a memory, Handoff or views contract.
 5. **Copy.** Say the Handoff protocol and local runtime are open source, not the hosted service.
