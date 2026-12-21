@@ -49,10 +49,15 @@
     "@unisoul-ai/persona-spec": "workspace:*"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@modelcontextprotocol/core": "catalog:",
+    "@modelcontextprotocol/ext-apps": "catalog:",
     "@types/node": "catalog:",
     "@unisoul-ai/views": "workspace:*",
     "esbuild": "catalog:",
+    "jsdom": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "zod": "catalog:"
   }
 }

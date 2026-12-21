@@ -228,6 +228,8 @@ The server supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
 
 The View renders the tool's `structuredContent`. Its Refresh button calls `sprint_view` again with the same arguments. Hosts that do not know MCP Apps ignore all of this and use the text summary.
 
+Which hosts show the board, and the automated host test that checks this server against the View, are in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
+
 The View and the `SprintView` mapper come from `@unisoul-ai/views`, which is not on npm yet. The build inlines them into `dist/views.js`, so this package does not depend on it.
 
 ### Agent Handoff
