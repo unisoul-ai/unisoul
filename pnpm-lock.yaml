@@ -236,6 +236,21 @@ importers:
         specifier: 'catalog:'
         version: 4.1.12(@types/node@22.20.8)(vite@7.3.8(@types/node@22.20.8)(yaml@2.9.1))
 
+  packages/views:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      '@unisoul-ai/memory':
+        specifier: workspace:*
+        version: link:../memory
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@22.20.8)(vite@7.3.8(@types/node@22.20.8)(yaml@2.9.1))
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.2':

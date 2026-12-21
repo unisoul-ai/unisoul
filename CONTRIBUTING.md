@@ -49,7 +49,9 @@ node packages/cli/dist/bin.js --help
 | `packages/handoff-protocol` | The handoff webhook protocol: events, headers and HMAC-SHA256 sign and verify. No dependencies.                          |
 | `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                |
 | `packages/cli`              | The `unisoul` command line.                                                                                              |
+| `packages/views`            | Generic MCP Apps views: the `SprintView` v1 contract, JSON Schema and mapper. Private for now, not on npm.               |
 | `docs/api`                  | OpenAPI description of the public directory API.                                                                         |
+| `docs/decisions`            | Architecture decision records.                                                                                           |
 
 ## Proposing a Persona spec change
 
