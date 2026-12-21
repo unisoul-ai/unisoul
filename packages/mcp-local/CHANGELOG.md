@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tests and docs only, no change to the package: an MCP Apps host test (`tests/apps-host`) runs the built server on stdio and drives the sprint board View through the host side of `@modelcontextprotocol/ext-apps`. The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
+
 ## 0.3.2 - 2026-12-21
 
 - New read-only tool `sprint_view`: a sprint as a board. Arguments: `sprint` (`active` by default, `next` or a slug), `sprint_id`, `project_id`. It returns the board as `structuredContent` (a `SprintView` v1) and a short text summary as `content`. It reads the same board as `memory` with `action=board`.

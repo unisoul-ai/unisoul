@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tests and docs only, no change to the View: it is now checked end to end against `@unisoul-ai/mcp-local` and a test MCP Apps host (`packages/mcp-local/tests/apps-host`). The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
+
 ## 0.3.2 - 2026-12-21
 
 - New package (private for now, not on npm). `SprintView` v1: the data contract for a read-only sprint board, as TypeScript types and a JSON Schema (`schema/sprint-view.v1.json`, also exported as `SPRINT_VIEW_V1_SCHEMA`).

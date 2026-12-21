@@ -154,6 +154,8 @@ What the View does:
 - Refresh calls the same tool again with the same arguments, when the host can call server tools and says which tool opened the View. If that fails, the last board stays and is marked out of date. The View makes no other call and writes nothing.
 - Task links open through the host when it can open links.
 
+The View is tested end to end against the local server and a test MCP Apps host in [`packages/mcp-local/tests/apps-host`](../mcp-local/tests/apps-host). Which hosts show the board is tracked in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
+
 What the file is:
 
 - One file. The script and the stylesheet are inlined, and it loads nothing else: no other script, stylesheet, image, font or frame, and it makes no network request. So it runs under the strict default CSP, and `SPRINT_BOARD_VIEW_META` asks for no extra domains.
