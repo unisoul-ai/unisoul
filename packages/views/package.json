@@ -3,7 +3,7 @@
   "version": "0.3.1",
   "private": true,
   "type": "module",
-  "description": "Generic MCP Apps views for Unisoul memory. First: the SprintView v1 contract (types and JSON Schema) and a pure mapper from a sprint board.",
+  "description": "Generic MCP Apps views for Unisoul memory. First: a read-only sprint board, with the SprintView v1 contract (types and JSON Schema), a pure mapper, a React component and a single-file View.",
   "license": "Apache-2.0",
   "author": "Unisoul",
   "homepage": "https://github.com/unisoul-ai/unisoul/tree/main/packages/views#readme",
@@ -26,6 +26,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
     "./schema/sprint-view.v1.json": "./schema/sprint-view.v1.json"
   },
   "files": [
@@ -37,16 +41,37 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build:view": "node scripts/build-view.mjs",
+    "build": "node scripts/build-view.mjs --report && tsc -p tsconfig.build.json",
+    "typecheck": "node scripts/build-view.mjs && tsc -p tsconfig.json --noEmit",
     "lint": "eslint src tests",
-    "test": "vitest run",
-    "clean": "rm -rf dist"
+    "test": "node scripts/build-view.mjs && vitest run",
+    "clean": "rm -rf dist src/generated"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@modelcontextprotocol/core": "catalog:",
+    "@modelcontextprotocol/ext-apps": "catalog:",
+    "@testing-library/react": "catalog:",
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "@unisoul-ai/memory": "workspace:*",
+    "axe-core": "catalog:",
+    "esbuild": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "zod": "catalog:"
   }
 }
