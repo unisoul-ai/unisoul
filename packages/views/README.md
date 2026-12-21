@@ -1,6 +1,13 @@
 # @unisoul-ai/views
 
-Generic views for Unisoul memory, made to be served as MCP Apps. This first version holds the data contract for a read-only sprint board, `SprintView` v1, and a pure mapper that builds it from a sprint board. The board component and the View bundle come later.
+Generic views for Unisoul memory, made to be served as MCP Apps. The first is a read-only sprint board, in four parts:
+
+- `SprintView` v1, the data contract (TypeScript types and a JSON Schema),
+- `toSprintView`, a pure mapper that builds it from a sprint board,
+- `SprintBoard`, a React component that renders it,
+- the sprint board View: the component bundled into one self-contained HTML file an MCP server can serve at `ui://unisoul/sprint-board-v1.html`.
+
+Serving the View from the local MCP server (`resources/read` and a `sprint_view` tool) comes next and is not in this package.
 
 Not on npm yet: the package is private until its first release. ESM only. Licensed under Apache-2.0.
 
@@ -59,3 +66,100 @@ What it does:
 - The label is the sprint's own (`Current`, `Next`, `Future` or `Done`, any case), else it follows the status: active is `current`, completed is `done`, and a planned sprint with no label is `future`.
 - It copies only the fields in the contract and does not change its input. Pass `asOf` and the result depends on the input alone.
 - It throws a `TypeError` for a sprint status other than planned, active or completed, and for an `asOf` that is not a date.
+
+`isSprintView(value)` is a structural check that a value is a `SprintView` v1. Use it on data that crossed a process boundary, such as a tool result. The View uses it before it renders anything.
+
+## Sprint board component
+
+```tsx
+import { SprintBoard, SPRINT_BOARD_CSS } from '@unisoul-ai/views/react';
+
+<>
+  <style>{SPRINT_BOARD_CSS}</style>
+  <SprintBoard view={view} onRefresh={reload} />
+</>;
+```
+
+`SprintBoard` is a React component (React 18 or 19, an optional peer dependency) with no other dependency: no Next.js, no Tailwind, and no network requests. It is read-only. The only control it can show is a Refresh button.
+
+It renders:
+
+- the sprint header: name, label (Current, Next, Future or Done), dates and goal, and the project when the board is filtered to one;
+- the number of tasks in the sprint and when the board was read (`asOf`);
+- six columns in board order, each with its label and its `count` for the whole sprint, never `tasks.length`. A column that lists fewer tasks than its count says so (`Showing 2 of 20`);
+- a card for each task: ref, title (a link when the task has an `http` or `https` `url`), priority, assignee, area and project.
+
+States:
+
+| State     | When                                                                           | What shows                                                            |
+| --------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| Loading   | `view` is `null` and there is no `error`                                       | A loading status.                                                     |
+| Error     | `view` is `null` and `error` is set                                            | The error on its own.                                                 |
+| Empty     | `emptyReason` is `no_active_sprint`, `sprint_empty` or `not_found`             | A message in place of the columns. An empty sprint keeps its header.  |
+| Truncated | `truncated` is true                                                            | A notice with how many tasks are listed out of the sprint's total.    |
+| Stale     | The board was read more than five minutes ago, or `error` is set with a `view` | A notice with the board's age. A failed refresh keeps the last board. |
+
+Props:
+
+| Prop           | Type                   | Notes                                                                                    |
+| -------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
+| `view`         | `SprintView` or `null` | The board. `null` while it loads or when it could not be read.                           |
+| `error`        | string                 | What went wrong, in words a person can read.                                             |
+| `onRefresh`    | function               | Shows the Refresh button and is called when it is pressed.                               |
+| `refreshing`   | boolean                | Disables the button and marks the board busy.                                            |
+| `onOpenLink`   | `(url) => void`        | Called with a task link instead of following it, for hosts that open links themselves.   |
+| `now`          | `Date` or number       | The time staleness is measured from. Default: now.                                       |
+| `staleAfterMs` | number or `null`       | Default `SPRINT_BOARD_STALE_AFTER_MS` (five minutes). `null` turns the stale notice off. |
+| `theme`        | `light` or `dark`      | Default: follows the reader's system setting.                                            |
+| `locale`       | BCP 47 string          | For dates and numbers.                                                                   |
+| `timeZone`     | IANA time zone         | For the `asOf` time.                                                                     |
+| `headingLevel` | 1 to 5                 | Level of the board title. Column headings are one below. Default 2.                      |
+
+Styling is plain CSS in [`src/board/sprint-board.css`](src/board/sprint-board.css), exported minified as the string `SPRINT_BOARD_CSS`. Every colour, radius and font is a `--usb-*` custom property on the board's root (`.usb`), so a page restyles the board by setting those. Each token reads the matching MCP Apps host style variable first (`--color-background-primary`, `--font-sans`, `--border-radius-md` and so on) and falls back to a built-in light or dark value. Fonts are the host's or the system's; nothing is downloaded.
+
+Accessibility: the board is a labelled region, each column is a region with its own heading, and counts, priorities and card details have text for screen readers. Errors are alerts; the stale, truncated and loading notices are statuses. Links, the Refresh button and the column strip take keyboard focus with a visible focus ring. Columns sit side by side and scroll sideways when they do not fit; in a container narrower than 40rem they stack in board order. The tests run [axe](https://github.com/dequelabs/axe-core) on every state.
+
+## Sprint board View
+
+The View is the component wired to a host through [`@modelcontextprotocol/ext-apps`](https://github.com/modelcontextprotocol/ext-apps) and built into one HTML file. The package exports it as a string, with what a server needs to serve it:
+
+| Export                        | Value                                                                             |
+| ----------------------------- | --------------------------------------------------------------------------------- |
+| `SPRINT_BOARD_VIEW_HTML`      | The HTML file as a string.                                                        |
+| `SPRINT_BOARD_VIEW_URI`       | `ui://unisoul/sprint-board-v1.html`                                               |
+| `SPRINT_BOARD_VIEW_MIME_TYPE` | `text/html;profile=mcp-app`                                                       |
+| `SPRINT_BOARD_VIEW_META`      | Resource `_meta`: `ui.csp` with empty domain lists, and `ui.prefersBorder: true`. |
+| `SPRINT_BOARD_VIEW_RESOURCE`  | The resource descriptor (`uri`, `name`, `title`, `mimeType`, `_meta`).            |
+| `sprintBoardViewContents()`   | One entry for the `contents` of a `resources/read` result.                        |
+
+A server serves it like this, and points a tool at it with `_meta.ui.resourceUri`:
+
+```ts
+import { SPRINT_BOARD_VIEW_URI, sprintBoardViewContents, toSprintView } from '@unisoul-ai/views';
+
+// resources/read for SPRINT_BOARD_VIEW_URI
+return { contents: [sprintBoardViewContents()] };
+
+// the tool: a text summary for hosts with no MCP Apps, and the SprintView for the View
+return {
+  content: [{ type: 'text', text: summary }],
+  structuredContent: toSprintView(board, { limit }),
+};
+```
+
+What the View does:
+
+- It takes the tool result's `structuredContent`, checks it with `isSprintView`, and renders it. Missing or malformed data, a failed tool call or a cancelled one shows the error state.
+- It follows the host's theme, style variables, locale, time zone and safe area insets, and reports its size so the host can fit the frame.
+- Refresh calls the same tool again with the same arguments, when the host can call server tools and says which tool opened the View. If that fails, the last board stays and is marked out of date. The View makes no other call and writes nothing.
+- Task links open through the host when it can open links.
+
+What the file is:
+
+- One file. The script and the stylesheet are inlined, and it loads nothing else: no other script, stylesheet, image, font or frame, and it makes no network request. So it runs under the strict default CSP, and `SPRINT_BOARD_VIEW_META` asks for no extra domains.
+- No data. The HTML is the same for everyone and holds no board data, secrets or tokens. The board arrives from the host after the View loads.
+- Versioned. Hosts may cache a View by its URI. A change that needs hosts to fetch a new copy gets a new URI (`sprint-board-v2.html`).
+
+### Build
+
+`pnpm build` runs [`scripts/build-view.mjs`](scripts/build-view.mjs) and then `tsc`. The script bundles `src/view/main.tsx` with esbuild (React, the View code and the ext-apps `App` in one minified ES module), minifies the stylesheet, and writes two generated modules that are not committed: `src/generated/sprint-board-html.ts` and `src/generated/sprint-board-css.ts`. `typecheck` and `test` run the script first, so they work on a fresh checkout. The View is about 460 kB, 135 kB gzipped; most of that is React DOM and the MCP client the ext-apps `App` is built on.
