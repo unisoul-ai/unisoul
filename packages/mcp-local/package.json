@@ -34,7 +34,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/inline-views.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src tests",
     "test": "vitest run",
@@ -50,6 +50,8 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@unisoul-ai/views": "workspace:*",
+    "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

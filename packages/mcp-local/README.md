@@ -110,6 +110,7 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 | `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                        |
 | `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`.                                            |
 | `memory_write`            | Write shared memory: create, update, archive and link records, plan and merge sprints, and `batch` writes. Every write is a revision. |
+| `sprint_view`             | Show a sprint as a board. Read-only. Hosts with MCP Apps show the board; every host gets a text summary.                              |
 | `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                           |
 | `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                      |
 | `read_task`               | The runner reads the task it was woken to do.                                                                                         |
@@ -191,6 +192,43 @@ Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Publi
 ### Shared memory
 
 `memory` and `memory_write` come from [`@unisoul-ai/memory`](../memory). They keep projects, tasks, notes and decisions in one SQLite file that every Agent on the machine shares, so one Agent can pick up where another stopped. Writes are recorded as the host named in `initialize` (for example `Claude Code`). Updates need the revision the Agent last read, so a stale write fails with `revision_conflict` and the current record instead of overwriting another Agent's change. The `unisoul memory` CLI commands read and write the same file.
+
+### Sprint board
+
+`sprint_view` shows a sprint as a board: its tasks in six columns by status. It reads the same board as `memory` with `action=board` and writes nothing.
+
+| Argument     | What it picks                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------- |
+| `sprint`     | `active` (the default), `next`, or a sprint slug.                                              |
+| `sprint_id`  | A sprint by id. Pass this or `sprint`, not both.                                               |
+| `project_id` | A project id or ref. The board lists only that project's tasks. Counts cover the whole sprint. |
+
+The result has two parts:
+
+- `structuredContent`: the board as a `SprintView` v1 (the contract is in [`@unisoul-ai/views`](../views#sprintview-v1)).
+- `content`: a short text summary, for hosts that do not show the board:
+
+```text
+Sprint: MVP (Current, 2026-12-14 to 2026-12-28)
+Goal: A board people can read
+3 tasks: Not started 1, In progress 1, Waiting 0, On hold 0, Done 1, Archived 0
+```
+
+When there is nothing to show, the result is not an error. The summary says why (`There is no active sprint.`, `This sprint has no tasks yet.` or that the sprint was not found) and the `SprintView` carries the same reason in `emptyReason`. A project that does not exist, and memory that cannot be opened, are tool errors as for `memory`.
+
+A board carries at most 500 tasks. When a sprint has more, `truncated` is true and the summary says how many are listed.
+
+#### The board in MCP Apps hosts
+
+The server supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). A host that does too shows the board in the conversation:
+
+- `initialize` advertises `resources` and the `io.modelcontextprotocol/ui` extension, next to `tools`.
+- `sprint_view` names its View in `_meta.ui.resourceUri` (and the older `_meta["ui/resourceUri"]`).
+- `resources/list` lists the View, and `resources/read` for `ui://unisoul/sprint-board-v1.html` returns it: one self-contained HTML file with the MIME type `text/html;profile=mcp-app`. It holds no board data and loads nothing from the network. Any other URI is the error `-32002` (Resource not found).
+
+The View renders the tool's `structuredContent`. Its Refresh button calls `sprint_view` again with the same arguments. Hosts that do not know MCP Apps ignore all of this and use the text summary.
+
+The View and the `SprintView` mapper come from `@unisoul-ai/views`, which is not on npm yet. The build inlines them into `dist/views.js`, so this package does not depend on it.
 
 ### Agent Handoff
 

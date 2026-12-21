@@ -8,6 +8,7 @@ export {
 } from './receipt.js';
 export {
   createLocalMcpServer,
+  MCP_APPS_EXTENSION_ID,
   memoryActorFromClientInfo,
   SERVER_INSTRUCTIONS,
   SERVER_NAME,
