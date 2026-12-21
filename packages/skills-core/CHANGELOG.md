@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Category labels `dev-tools`, `devtools` and `robotics` now map to `engineering`.
+- Scan: an `exfiltrate` mention in a list or table item under a detection, review, vetting or audit heading or lead-in, or after "grep for" / "check for" on the same line, is recorded as non-blocking. Real imperative instructions still block.
+
 ## 0.3.1
 
 - No changes. Released with the other `@unisoul-ai` packages.
