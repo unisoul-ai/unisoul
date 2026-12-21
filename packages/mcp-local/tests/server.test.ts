@@ -63,7 +63,7 @@ describe('protocol', () => {
       inputSchema: { type: string; additionalProperties: boolean };
     }>;
     expect(tools.map((tool) => tool.name).sort()).toEqual(Object.values(T).sort());
-    expect(tools).toHaveLength(18);
+    expect(tools).toHaveLength(19);
     for (const tool of tools) {
       expect(tool.inputSchema.type).toBe('object');
       expect(tool.inputSchema.additionalProperties).toBe(false);
@@ -89,7 +89,7 @@ describe('protocol', () => {
     expect(await session.raw('{"id":1,"method":"ping"}')).toMatchObject({
       error: { code: -32600 },
     });
-    expect((await session.request('resources/list')).error?.code).toBe(-32601);
+    expect((await session.request('prompts/list')).error?.code).toBe(-32601);
     const unknown = await session.request('tools/call', { name: 'aa__whoami', arguments: {} });
     expect(unknown.error).toMatchObject({ code: -32602, message: 'Unknown tool: aa__whoami' });
     await session.close();

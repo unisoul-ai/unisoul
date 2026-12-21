@@ -39,6 +39,8 @@ export const JSON_RPC_ERRORS = {
   METHOD_NOT_FOUND: -32601,
   INVALID_PARAMS: -32602,
   INTERNAL: -32603,
+  /** MCP: `resources/read` for a URI the server does not have. */
+  RESOURCE_NOT_FOUND: -32002,
 } as const;
 
 /** MCP protocol version this server reports on `initialize`. */
@@ -58,6 +60,8 @@ export interface McpToolDefinition {
   description?: string;
   inputSchema: Record<string, unknown>;
   annotations?: McpToolAnnotations;
+  /** Extension metadata, such as the MCP Apps View a tool opens (`ui.resourceUri`). */
+  _meta?: Record<string, unknown>;
 }
 
 export interface McpToolContent {
@@ -67,6 +71,8 @@ export interface McpToolContent {
 
 export interface McpToolCallResult {
   content: McpToolContent[];
+  /** The result as data, for hosts and Views that read it. `content` stays the fallback. */
+  structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
 

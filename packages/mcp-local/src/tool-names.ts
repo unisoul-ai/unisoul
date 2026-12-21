@@ -23,6 +23,7 @@ const BASE_TOOL_NAMES = {
   directoryPinSkill: 'directory_pin_skill',
   memory: 'memory',
   memoryWrite: 'memory_write',
+  sprintView: 'sprint_view',
   dispatchTask: 'dispatch_task',
   getDispatchTask: 'get_dispatch_task',
   readTask: 'read_task',
