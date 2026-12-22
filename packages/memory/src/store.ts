@@ -16,6 +16,12 @@ import {
   type MemoryBoard,
   type MemoryBoardInput,
   type MemoryHistoryOptions,
+  type MemoryHubAddInput,
+  type MemoryHubAddResult,
+  type MemoryHubEntry,
+  type MemoryHubListOptions,
+  type MemoryHubRemoveInput,
+  type MemoryHubRemoveResult,
   type MemoryParentProject,
   type MemoryRecordWithLinks,
   type MemoryRevision,
@@ -151,6 +157,19 @@ export interface MemoryStore {
   /** Up to 100 writes, atomic by default, with `@client_ref` ids between them. */
   commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult>;
 
+  /**
+   * The workspace's Knowledge Hubs with their records, by display order then
+   * time added. Hubs whose record is archived are hidden unless asked for.
+   */
+  listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]>;
+  /** Add a record as a Knowledge Hub, or change the slug or order of an existing hub. */
+  addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult>;
+  /** Stop a record being a Knowledge Hub. The record is untouched. */
+  removeHub(
+    input: MemoryHubRemoveInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemoryHubRemoveResult>;
+
   /** Release the store. Further calls fail. */
   close(): Promise<void>;
 }
@@ -267,6 +286,23 @@ export class LocalMemoryStore implements MemoryStore {
   commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult> {
     return this.run(() =>
       this.engine.commitBatch(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]> {
+    return this.run(() => this.engine.listHubs(this.ws(scope), options));
+  }
+
+  addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult> {
+    return this.run(() => this.engine.addHub(this.ws(context), this.actor(context?.actor), input));
+  }
+
+  removeHub(
+    input: MemoryHubRemoveInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemoryHubRemoveResult> {
+    return this.run(() =>
+      this.engine.removeHub(this.ws(context), this.actor(context?.actor), input),
     );
   }
 

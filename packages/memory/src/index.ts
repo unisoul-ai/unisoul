@@ -77,7 +77,27 @@ export {
   type RecordSort,
   type RecordSortKey,
 } from './record-filter.js';
+export { compareHubs } from './backend.js';
 export { InMemoryBackend } from './in-memory.js';
+export {
+  ADD_COMPANY_HUB_ACTION,
+  KNOWLEDGE_HUB_EXCERPT_CHARS,
+  KNOWLEDGE_HUB_LINKS_MAX,
+  REMOVE_COMPANY_HUB_ACTION,
+  WORKSPACE_CONTEXT_MIME_TYPE,
+  WORKSPACE_CONTEXT_URI,
+  knowledgeHubExcerpt,
+  knowledgeHubsEmptyHint,
+  listKnowledgeHubs,
+  normalizeHubDisplayOrder,
+  normalizeHubSlug,
+  workspaceContextMarkdown,
+  type KnowledgeHubLink,
+  type KnowledgeHubSummary,
+  type KnowledgeHubsOptions,
+  type KnowledgeHubsSummary,
+  type WorkspaceContextOptions,
+} from './hubs.js';
 export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 export { normalizeNotionMarkup } from './notion.js';
 export {
@@ -121,6 +141,7 @@ export {
   completionPreviewView,
   EXCERPT_CHARS,
   historyPageView,
+  hubView,
   linkView,
   MEMORY_ALL_STATUSES,
   memoryRecordView,

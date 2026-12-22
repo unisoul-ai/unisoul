@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs, the entry points Agents read before company, product or marketing work. A workspace can have several.
+  - `memory_write` has two new actions: `add_company_hub` (`id`, optional `slug` and `display_order`; calling it on a hub changes its slug or order) and `remove_company_hub` (`id`). Both work inside `batch`. Archived records are refused. An archived hub is hidden from lists until it is unarchived.
+  - `memory` has a new action `hubs`, and `get` now returns `is_company_hub` (and `company_hub` when it is one).
+  - `MemoryStore` has three new methods: `listHubs`, `addHub` and `removeHub`. `getRecord` returns `hub`. Code that implements `MemoryStore` itself must add them; `LocalMemoryStore` and the stores built on it have them.
+  - New exports for servers: `listKnowledgeHubs` (the `company_hubs` / `company_hub` summary, with a hint when there are none), `workspaceContextMarkdown`, `WORKSPACE_CONTEXT_URI` (`unisoul://workspace/context`), `WORKSPACE_CONTEXT_MIME_TYPE`, `knowledgeHubExcerpt`, `knowledgeHubsEmptyHint`, `normalizeHubSlug`, `normalizeHubDisplayOrder`, `hubView`, `compareHubs`, `ADD_COMPANY_HUB_ACTION`, `REMOVE_COMPANY_HUB_ACTION`, and the `MemoryHub*` and `KnowledgeHub*` types.
+  - `MemoryBackend` has four new optional methods: `getHub`, `upsertHub`, `deleteHub` and `listHubs`. A backend without them keeps working, has no hubs and refuses hub writes. `SqliteBackend` and `InMemoryBackend` implement them. The conformance suite checks them unless you pass `hubs: false`.
+  - SQLite schema 3 adds the `memory_hubs` table. Older databases upgrade in place when opened; no existing data changes. A database at schema 3 cannot be opened by an older version of this package.
+  - `MEMORY_BATCH_ACTIONS` gains `add_company_hub` and `remove_company_hub`, and `MEMORY_LIMITS` gains `hubSlugMax` (80) and `hubsMax` (50 hubs in a workspace).
+  - The `slug` argument in the `memory_write` schema now also accepts `null` (it clears a hub's slug).
+
 ## 0.3.2 - 2026-12-21
 
 - No changes. Released with the other `@unisoul-ai` packages.

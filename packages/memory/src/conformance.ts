@@ -24,6 +24,7 @@ import { LocalMemoryStore } from './store.js';
 import type { NormalizedActor } from './validate.js';
 import type {
   MemoryActor,
+  MemoryHub,
   MemoryLink,
   MemoryRecord,
   MemoryRevision,
@@ -46,6 +47,11 @@ export interface MemoryConformanceOptions {
   newWorkspace?: (backend: MemoryBackend) => Awaitable<string>;
   /** A new Agent connection id in the workspace (same idea). Defaults to a random uuid. */
   newAgent?: (backend: MemoryBackend, workspaceId: string) => Awaitable<string>;
+  /**
+   * Check Knowledge Hub storage (`getHub`, `upsertHub`, `deleteHub`,
+   * `listHubs`). Default true; pass false for a backend that has none yet.
+   */
+  hubs?: boolean;
   describe: (name: string, fn: () => void) => void;
   it: (name: string, fn: () => Promise<void>) => void;
 }
@@ -101,6 +107,10 @@ function normalizeSprint(sprint: MemorySprint | null): Record<string, unknown> |
   if (!sprint) return null;
   const { label: _label, url: _url, ...rest } = sprint;
   return { ...rest, mergedIntoSprintId: rest.mergedIntoSprintId ?? null };
+}
+
+function normalizeHub(hub: MemoryHub | null): Record<string, unknown> | null {
+  return hub ? { ...hub, addedByUserId: hub.addedByUserId ?? null } : null;
 }
 
 const OPTIONAL_QUERIES = ['findRecords', 'summarizeRecords', 'listAssigneeUsage'] as const;
@@ -963,5 +973,160 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       assert.equal(summary.projects[0]!.taskCount, 1);
       await store.close();
     });
+
+    // ----------------------------------------------------------- Knowledge Hubs
+
+    if (options.hubs !== false) {
+      const hubOf = (record: MemoryRecord, values: Partial<MemoryHub> = {}): MemoryHub => ({
+        workspaceId: record.workspaceId,
+        recordId: record.id,
+        slug: null,
+        displayOrder: 0,
+        addedAt: at(500),
+        addedByAgentConnectionId: null,
+        addedByUserId: null,
+        addedByName: 'Claude',
+        ...values,
+      });
+
+      test('stores several hubs per workspace and lists them in order', async (context) => {
+        const { backend, workspaceId, insert } = context;
+        assert.equal(typeof backend.getHub, 'function', 'the backend has no getHub');
+        assert.equal(typeof backend.upsertHub, 'function', 'the backend has no upsertHub');
+        assert.equal(typeof backend.deleteHub, 'function', 'the backend has no deleteHub');
+        assert.equal(typeof backend.listHubs, 'function', 'the backend has no listHubs');
+        assert.deepEqual(await backend.listHubs!(workspaceId), []);
+
+        const first = await insert({ title: 'Company' });
+        const second = await insert({ title: 'Product' });
+        const third = await insert({ title: 'Brand' });
+        const hubs = [
+          hubOf(first, {
+            displayOrder: 2,
+            slug: 'company',
+            addedAt: at(501),
+            addedByAgentConnectionId: context.agentId,
+          }),
+          hubOf(second, { displayOrder: 1, addedAt: at(503) }),
+          hubOf(third, { displayOrder: 1, addedAt: at(502), slug: 'brand' }),
+        ];
+        await backend.transaction(workspaceId, async (tx) => {
+          for (const hub of hubs) await tx.upsertHub!(hub);
+        });
+
+        assert.deepEqual(
+          (await backend.listHubs!(workspaceId)).map(normalizeHub),
+          [hubs[2]!, hubs[1]!, hubs[0]!].map(normalizeHub),
+        );
+        assert.deepEqual(normalizeHub(await backend.getHub!(workspaceId, first.id)), hubs[0]);
+        assert.equal(await backend.getHub!(workspaceId, randomUUID()), null);
+      });
+
+      test('replaces a hub on upsert and removes it on delete', async (context) => {
+        const { backend, workspaceId, insert } = context;
+        const record = await insert();
+        const other = await insert();
+        await backend.transaction(workspaceId, async (tx) => {
+          await tx.upsertHub!(hubOf(record, { slug: 'company', displayOrder: 3 }));
+          await tx.upsertHub!(hubOf(other, { displayOrder: 4 }));
+          await tx.upsertHub!(hubOf(record, { slug: null, displayOrder: 7, addedAt: at(600) }));
+        });
+        const stored = await backend.getHub!(workspaceId, record.id);
+        assert.equal(stored!.slug, null);
+        assert.equal(stored!.displayOrder, 7);
+        assert.equal(stored!.addedAt.getTime(), at(600).getTime());
+        assert.equal((await backend.listHubs!(workspaceId)).length, 2);
+
+        await backend.transaction(workspaceId, async (tx) => {
+          await tx.deleteHub!(workspaceId, record.id);
+          // A missing row is not an error.
+          await tx.deleteHub!(workspaceId, record.id);
+        });
+        assert.equal(await backend.getHub!(workspaceId, record.id), null);
+        assert.deepEqual(
+          (await backend.listHubs!(workspaceId)).map((hub) => hub.recordId),
+          [other.id],
+        );
+      });
+
+      test('keeps hubs inside their workspace and rolls them back with the transaction', async (context) => {
+        const { backend, workspaceId, otherWorkspaceId, insert } = context;
+        const mine = await insert();
+        const theirs = await insert({ workspaceId: otherWorkspaceId, number: 9001 });
+        await backend.transaction(workspaceId, async (tx) => {
+          await tx.upsertHub!(hubOf(mine, { slug: 'company' }));
+        });
+        await backend.transaction(otherWorkspaceId, async (tx) => {
+          // The same slug is free in another workspace.
+          await tx.upsertHub!(hubOf(theirs, { slug: 'company' }));
+        });
+        assert.deepEqual(
+          (await backend.listHubs!(workspaceId)).map((hub) => hub.recordId),
+          [mine.id],
+        );
+        assert.equal(await backend.getHub!(otherWorkspaceId, mine.id), null);
+        assert.equal(await backend.getHub!(workspaceId, theirs.id), null);
+
+        const extra = await insert();
+        await assert.rejects(
+          backend.transaction(workspaceId, async (tx) => {
+            await tx.upsertHub!(hubOf(extra));
+            await tx.deleteHub!(workspaceId, mine.id);
+            throw new Error('roll back');
+          }),
+          /roll back/,
+        );
+        assert.deepEqual(
+          (await backend.listHubs!(workspaceId)).map((hub) => hub.recordId),
+          [mine.id],
+        );
+      });
+
+      test('runs the engine hub flow: add, reorder, archive, remove', async ({
+        backend,
+        workspaceId,
+      }) => {
+        const store = new LocalMemoryStore(backend, { workspaceId });
+        const company = await store.commitChange({
+          change: { kind: 'create', type: 'note', title: 'Company', body: 'Who we are.' },
+        });
+        const product = await store.commitChange({
+          change: { kind: 'create', type: 'note', title: 'Product' },
+        });
+        assert.equal(
+          (await store.addHub({ id: company.record.id, slug: 'company' })).created,
+          true,
+        );
+        assert.equal((await store.addHub({ id: product.record.id })).hub.displayOrder, 1);
+        const moved = await store.addHub({ id: product.record.id, displayOrder: 0 });
+        assert.equal(moved.created, false);
+        await store.addHub({ id: company.record.id, displayOrder: 5 });
+        assert.deepEqual(
+          (await store.listHubs()).map((entry) => entry.record.title),
+          ['Product', 'Company'],
+        );
+        assert.equal((await store.getRecord(company.record.id)).hub?.slug, 'company');
+
+        await store.commitChange({
+          change: { kind: 'archive', id: company.record.id, reason: 'Out of date' },
+        });
+        assert.deepEqual(
+          (await store.listHubs()).map((entry) => entry.record.title),
+          ['Product'],
+        );
+        assert.equal((await store.listHubs({ includeArchived: true })).length, 2);
+        await store.commitChange({
+          change: { kind: 'unarchive', id: company.record.id, reason: 'Still right' },
+        });
+        assert.equal((await store.listHubs()).length, 2);
+
+        await store.removeHub({ id: product.record.id });
+        assert.equal((await store.getRecord(product.record.id)).hub ?? null, null);
+        assert.deepEqual(
+          (await store.listHubs()).map((entry) => entry.record.title),
+          ['Company'],
+        );
+      });
+    }
   });
 }

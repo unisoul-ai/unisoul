@@ -1,5 +1,6 @@
 /** A memory backend that keeps everything in process. For tests and short-lived embeds. */
 import {
+  compareHubs,
   compareSprints,
   linkMatches,
   recordMatches,
@@ -9,13 +10,15 @@ import {
   type SprintQuery,
 } from './backend.js';
 import { parseSearchQuery, scoreText } from './search-query.js';
-import type { MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from './types.js';
+import type { MemoryHub, MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from './types.js';
 
 interface State {
   records: Map<string, MemoryRecord & { workspaceId: string }>;
   revisions: Array<MemoryRevision & { workspaceId: string }>;
   links: Map<string, MemoryLink>;
   sprints: Map<string, MemorySprint>;
+  /** Knowledge Hubs by `<workspace id>:<record id>`. */
+  hubs: Map<string, MemoryHub>;
   /** Next record number per workspace. */
   counters: Map<string, number>;
 }
@@ -26,6 +29,7 @@ function emptyState(): State {
     revisions: [],
     links: new Map(),
     sprints: new Map(),
+    hubs: new Map(),
     counters: new Map(),
   };
 }
@@ -186,6 +190,40 @@ export class InMemoryBackend implements MemoryBackend {
           (query.includeArchived || sprint.archivedAt === null),
       )
       .sort(compareSprints)
+      .map(copy);
+  }
+
+  getHub(workspaceId: string, recordId: string): MemoryHub | null {
+    const found = this.state.hubs.get(`${workspaceId}:${recordId}`);
+    return found ? copy(found) : null;
+  }
+
+  upsertHub(hub: MemoryHub): void {
+    const record = this.state.records.get(hub.recordId);
+    if (!record || record.workspaceId !== hub.workspaceId) {
+      throw new Error(`no memory record ${hub.recordId} for this hub`);
+    }
+    for (const other of this.state.hubs.values()) {
+      if (
+        other.workspaceId === hub.workspaceId &&
+        other.recordId !== hub.recordId &&
+        hub.slug !== null &&
+        other.slug === hub.slug
+      ) {
+        throw new Error(`duplicate hub slug ${hub.slug}`);
+      }
+    }
+    this.state.hubs.set(`${hub.workspaceId}:${hub.recordId}`, copy(hub));
+  }
+
+  deleteHub(workspaceId: string, recordId: string): void {
+    this.state.hubs.delete(`${workspaceId}:${recordId}`);
+  }
+
+  listHubs(workspaceId: string): MemoryHub[] {
+    return [...this.state.hubs.values()]
+      .filter((hub) => hub.workspaceId === workspaceId)
+      .sort(compareHubs)
       .map(copy);
   }
 }

@@ -34,6 +34,7 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
 - **Sprints.** A project's tasks can be grouped into sprints: `planned`, then `active` (one per project), then `completed`. Completing a sprint moves unfinished tasks to the backlog or the next sprint without changing their status. Completed sprints are read-only; only planned sprints can be archived.
 - **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`; active sources are refused (complete them first).
 - **Sprint labels.** Stored statuses stay `planned`, `active` and `completed`. Reads add `label`: active is `Current`, the first planned sprint by position (in its project, or among workspace sprints) is `Next`, later planned sprints are `Future`, completed is `Done`. Sprint filters take `current`, `next`, `future` and `done` too.
+- **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs: the entry points Agents read before company, product or marketing work. A workspace can have several, for example one per company that shares it. `addHub({ id, slug?, displayOrder? })` adds one, or changes the slug or order of a record that already is one; `removeHub({ id })` removes the hub entry and leaves the record alone; `listHubs()` returns them by `displayOrder`, then by when they were added. A new hub goes last. Slugs are optional and unique in the workspace. Archived records are refused, and an archived hub is hidden from the list until it is unarchived. `getRecord` returns `hub` (the entry, or `null`). A hub links to projects, personas and docs with ordinary `related_to` links.
 - **Boards.** `getBoard` returns a sprint's tasks grouped by status, each with its project's id, title, key and ref.
 - **Batches.** `commitBatch` runs up to 100 operations. Atomic (the default) runs them in one transaction (SQLite) or with a snapshot and rollback (in-memory): the first failure saves nothing and its error names the operation `index`. With `atomic: false` each operation commits or fails on its own. An operation can set `clientRef` (letters, digits, `_ . : -`), and later operations use `@<clientRef>` in any id. The `batch` tool result maps each `client_ref` to its id and ref in `refs`.
 - **Notion markup.** `normalizeNotionMarkup(md)` turns Notion-flavoured markup into Markdown: `<b>`, `<i>`, `<s>` and `<code>` into emphasis, `<toggle>`/`<details>` into a heading and its content, `<callout>` into a blockquote, `<mention-*>`/`<page url>` into links; `<br>` and colour spans are dropped and unknown tags kept. It is pure and idempotent. The tools take `body_format: 'notion'` to run it before saving.
@@ -81,7 +82,7 @@ await memory.close();
 
 `InMemoryMemoryStore` has the same behaviour without a file, for tests.
 
-Opening an older database upgrades it in place (schema 2): records are numbered per workspace by creation time, projects get keys from their titles, and a task's free-text assignee is linked to an Agent when exactly one Agent that wrote to the memory has that name. The text stays.
+Opening an older database upgrades it in place. Schema 2: records are numbered per workspace by creation time, projects get keys from their titles, and a task's free-text assignee is linked to an Agent when exactly one Agent that wrote to the memory has that name. The text stays. Schema 3 adds the Knowledge Hub table and changes no existing data.
 
 Several processes can open the same file at once (for example the MCP server and the CLI). Writes take SQLite's write lock, so they never interleave, and revisions catch edits made from stale reads.
 
@@ -139,6 +140,12 @@ interface MemoryStore {
     context?: MemoryWriteContext,
   ): Promise<MemorySprintMergeResult>;
   commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult>;
+  listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]>;
+  addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult>;
+  removeHub(
+    input: MemoryHubRemoveInput,
+    context?: MemoryWriteContext,
+  ): Promise<MemoryHubRemoveResult>;
   close(): Promise<void>;
 }
 ```
@@ -158,6 +165,8 @@ const store = new LocalMemoryStore(new MyPostgresBackend(pool), { workspaceId })
 A backend method may answer directly or with a promise. `transaction(workspaceId, fn)` runs `fn` against a transaction handle and commits only if it settles without an error. Writes to one workspace must be serialized (one connection, a write lock, or a per-workspace advisory lock), because the engine checks its rules by reading, then writing. A backend that isolates its own transactions sets `concurrency: 'concurrent'`, and the store lets calls overlap; otherwise the store runs them one at a time.
 
 Searches, the summary and the assignee list cover a whole workspace. By default the engine loads the workspace's records and filters them itself, which is fine for one person's SQLite file. A backend on a shared database should also implement the optional `findRecords`, `summarizeRecords` and `listAssigneeUsage`, so the database filters, sorts, pages and counts instead. `findRecords` gets a `RecordFilter`, a sort (`recent`, `priority` or `order`), a cursor key and a limit; `recordFilterPredicate` and `compareRecordSortKeys` are the reference for what each means.
+
+Knowledge Hubs need four more backend methods: `getHub`, `upsertHub`, `deleteHub` and `listHubs`, over one row per workspace and record. They are optional as a group, so a backend written before them keeps working: it has no hubs and refuses hub writes until it implements them. The conformance suite checks them by default; pass `hubs: false` to skip those tests for a backend that has none yet.
 
 Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, checks that any optional queries give the same answers as the engine's own, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
 
@@ -195,10 +204,10 @@ if (result.ok) {
 }
 ```
 
-| Tool           | Actions                                                                                                                                                                                       |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`                                                                                                                         |
-| `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `batch` |
+| Tool           | Actions                                                                                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`                                                                                                                                                          |
+| `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `add_company_hub`, `remove_company_hub`, `batch` |
 
 Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them, and a call missing required arguments gets one error naming all of them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
 
@@ -218,11 +227,29 @@ Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool desc
 | `sprint_complete`      | `sprint_id`, `reason` (not with `dry_run: true`)                           |
 | `sprint_archive`       | `sprint_id`, `reason`                                                      |
 | `sprint_merge`         | `source_sprint_ids`, `target_sprint_id`                                    |
+| `add_company_hub`      | `id` (optional `slug`, `display_order`)                                    |
+| `remove_company_hub`   | `id`                                                                       |
 | `batch`                | `operations` (each `{ action, client_ref?, ...its arguments }`), `atomic`? |
 
 `reason` is optional for `link`, `sprint_create`, `sprint_start`, `sprint_assign` and `sprint_merge`; the stored reason is then the action name.
 
 New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority` and `priority: none` on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
+
+### Knowledge Hubs
+
+`memory_write` with `action: 'add_company_hub'` makes a record a Knowledge Hub (`id`, and optionally `slug` and `display_order`); calling it again on a hub changes its slug or order. `remove_company_hub` takes `id`. Both work inside `batch`, and neither takes a `reason`. `memory` with `action: 'hubs'` lists the hubs, and `get` returns `is_company_hub` (with `company_hub`: slug, order and when it was added, when it is one).
+
+Servers get the same summary from `listKnowledgeHubs(store, options?)`, for example to put it in a whoami result:
+
+```ts
+import { listKnowledgeHubs, workspaceContextMarkdown } from '@unisoul-ai/memory';
+
+const { company_hubs, company_hub, hint } = await listKnowledgeHubs(store, { workspaceId });
+```
+
+`company_hubs` lists every hub in display order as `{ ref, id, title, slug?, excerpt, url, links }`: `excerpt` is the start of the body as plain text (about 400 characters), `url` is `null` without `webBaseUrl`, and `links` holds up to 15 directly linked records as `{ ref, type, title }` (`links_truncated: true` when there are more; archived records are left out). `company_hub` is the first hub or `null`, for callers that read one. `hint` is only present when there are no hubs and says how to add one. The summary carries no Agent or user ids.
+
+`workspaceContextMarkdown(store, options?)` returns the same hubs as one Markdown document, for a server to serve as the resource `WORKSPACE_CONTEXT_URI` (`unisoul://workspace/context`, `text/markdown`). With one hub it includes the hub's full body; with several it gives each hub's excerpt and the call that reads the rest; with none it explains `add_company_hub`. Pass `readTool` and `writeTool` when your server prefixes its tool names.
 
 ## Licence
 

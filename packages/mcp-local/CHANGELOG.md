@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Knowledge Hubs.** `memory_write` takes `add_company_hub` and `remove_company_hub` (also inside `batch`), `memory` takes `action=hubs`, and `get` returns `is_company_hub`. These come from `@unisoul-ai/memory`; see that changelog.
+- New resource `unisoul://workspace/context` (`text/markdown`): the workspace's Knowledge Hubs with a summary and the linked records of each. With one hub it includes the hub's full text; with none it explains how to add one. `resources/list` now lists it after the sprint board View, and `resources/read` serves it. Any other URI is still `-32002`.
+- The server instructions tell Agents to read the Knowledge Hubs before company, product or marketing work.
+- Opening `memory.db` upgrades it to schema 3 (see the memory changelog). An older version of this server cannot open the file afterwards.
+- For embedders: new exports `WORKSPACE_CONTEXT_URI`, `WORKSPACE_CONTEXT_MIME_TYPE` and `WORKSPACE_CONTEXT_RESOURCE`.
+
 - Tests and docs only, no change to the package: an MCP Apps host test (`tests/apps-host`) runs the built server on stdio and drives the sprint board View through the host side of `@modelcontextprotocol/ext-apps`. The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
 
 ## 0.3.2 - 2026-12-21

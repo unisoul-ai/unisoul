@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type * as NodeSqlite from 'node:sqlite';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
+  compareHubs,
   compareSprints,
   type LinkQuery,
   type MemoryBackend,
@@ -20,6 +21,7 @@ import { parseSearchQuery, toFts5Query } from './search-query.js';
 import { LocalMemoryStore, type LocalMemoryStoreOptions } from './store.js';
 import { dedupeProjectKey, deriveProjectKey } from './validate.js';
 import type {
+  MemoryHub,
   MemoryLink,
   MemoryLinkType,
   MemoryRecord,
@@ -39,8 +41,9 @@ export const MEMORY_DB_FILE = 'memory.db';
  * Schema version stored in `PRAGMA user_version`.
  * 1: records, revisions, links, project sprints, FTS.
  * 2: record numbers and project keys, linked assignees, workspace sprints, sprint merge.
+ * 3: Knowledge Hubs.
  */
-export const MEMORY_SQLITE_SCHEMA_VERSION = 2;
+export const MEMORY_SQLITE_SCHEMA_VERSION = 3;
 
 /**
  * The default database path: `$UNISOUL_MEMORY_DB`, else `memory.db` inside
@@ -329,6 +332,29 @@ function memoryV2Backfill(db: DatabaseSync): void {
   }
 }
 
+/**
+ * Version 3, additive: Knowledge Hubs. One row per (workspace, record); a
+ * workspace can have several. Safe to run again.
+ */
+const SCHEMA_V3 = `
+CREATE TABLE IF NOT EXISTS memory_hubs (
+  workspace_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  slug TEXT,
+  display_order INTEGER NOT NULL DEFAULT 0 CHECK (display_order >= 0),
+  added_at TEXT NOT NULL,
+  added_by_agent_connection_id TEXT,
+  added_by_user_id TEXT,
+  added_by_name TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, record_id),
+  FOREIGN KEY (record_id, workspace_id) REFERENCES memory_records (id, workspace_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS memory_hubs_slug_uniq
+  ON memory_hubs (workspace_id, slug) WHERE slug IS NOT NULL;
+CREATE INDEX IF NOT EXISTS memory_hubs_list_idx
+  ON memory_hubs (workspace_id, display_order, added_at);
+`;
+
 type Row = Record<string, SQLInputValue>;
 
 const RECORD_COLUMNS = [
@@ -563,6 +589,19 @@ function toSprint(row: Record<string, unknown>): MemorySprint {
   };
 }
 
+function toHub(row: Record<string, unknown>): MemoryHub {
+  return {
+    workspaceId: row.workspace_id as string,
+    recordId: row.record_id as string,
+    slug: text(row.slug),
+    displayOrder: Number(row.display_order),
+    addedAt: date(row.added_at)!,
+    addedByAgentConnectionId: text(row.added_by_agent_connection_id),
+    addedByUserId: text(row.added_by_user_id),
+    addedByName: row.added_by_name as string,
+  };
+}
+
 /** Named parameters with their `:` prefix, which every node:sqlite version accepts. */
 function named(row: Row): Row {
   return Object.fromEntries(Object.entries(row).map(([key, value]) => [`:${key}`, value]));
@@ -719,6 +758,9 @@ export class SqliteBackend implements MemoryBackend {
           this.db.exec(SCHEMA_V2_COLUMNS);
           memoryV2Backfill(this.db);
           this.db.exec(SCHEMA_V2_INDEXES);
+        }
+        if (current < 3) {
+          this.db.exec(SCHEMA_V3);
         }
         this.db.exec(`PRAGMA user_version = ${MEMORY_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
@@ -960,6 +1002,51 @@ export class SqliteBackend implements MemoryBackend {
     return this.all(`SELECT * FROM memory_project_sprints WHERE ${where.join(' AND ')}`, ...params)
       .map(toSprint)
       .sort(compareSprints);
+  }
+
+  getHub(workspaceId: string, recordId: string): MemoryHub | null {
+    const row = this.prepare(
+      'SELECT * FROM memory_hubs WHERE workspace_id = ? AND record_id = ?',
+    ).get(workspaceId, recordId);
+    return row ? toHub(row) : null;
+  }
+
+  upsertHub(hub: MemoryHub): void {
+    this.prepare(
+      `INSERT INTO memory_hubs
+         (workspace_id, record_id, slug, display_order, added_at,
+          added_by_agent_connection_id, added_by_user_id, added_by_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (workspace_id, record_id) DO UPDATE SET
+         slug = excluded.slug,
+         display_order = excluded.display_order,
+         added_at = excluded.added_at,
+         added_by_agent_connection_id = excluded.added_by_agent_connection_id,
+         added_by_user_id = excluded.added_by_user_id,
+         added_by_name = excluded.added_by_name`,
+    ).run(
+      hub.workspaceId,
+      hub.recordId,
+      hub.slug,
+      hub.displayOrder,
+      hub.addedAt.toISOString(),
+      hub.addedByAgentConnectionId,
+      hub.addedByUserId ?? null,
+      hub.addedByName,
+    );
+  }
+
+  deleteHub(workspaceId: string, recordId: string): void {
+    this.prepare('DELETE FROM memory_hubs WHERE workspace_id = ? AND record_id = ?').run(
+      workspaceId,
+      recordId,
+    );
+  }
+
+  listHubs(workspaceId: string): MemoryHub[] {
+    return this.all('SELECT * FROM memory_hubs WHERE workspace_id = ?', workspaceId)
+      .map(toHub)
+      .sort(compareHubs);
   }
 
   close(): void {
