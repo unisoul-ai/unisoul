@@ -30,7 +30,7 @@ import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
 import { UsageError } from './usage.js';
 
-export const CLI_VERSION = '0.3.2';
+export const CLI_VERSION = '0.3.3';
 
 export interface CliIo {
   stdout: (text: string) => void;

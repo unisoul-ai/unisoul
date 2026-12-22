@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 - 2026-12-22
 
 - **Knowledge Hubs.** `memory_write` takes `add_company_hub` and `remove_company_hub` (also inside `batch`), `memory` takes `action=hubs`, and `get` returns `is_company_hub`. These come from `@unisoul-ai/memory`; see that changelog.
 - New resource `unisoul://workspace/context` (`text/markdown`): the workspace's Knowledge Hubs with a summary and the linked records of each. With one hub it includes the hub's full text; with none it explains how to add one. `resources/list` now lists it after the sprint board View, and `resources/read` serves it. Any other URI is still `-32002`.
