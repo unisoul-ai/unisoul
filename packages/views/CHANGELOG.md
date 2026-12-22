@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 - 2026-12-22
 
 - Tests and docs only, no change to the View: it is now checked end to end against `@unisoul-ai/mcp-local` and a test MCP Apps host (`packages/mcp-local/tests/apps-host`). The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
 

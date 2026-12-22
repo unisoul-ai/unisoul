@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 - 2026-12-22
 
 - **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs, the entry points Agents read before company, product or marketing work. A workspace can have several.
   - `memory_write` has two new actions: `add_company_hub` (`id`, optional `slug` and `display_order`; calling it on a hub changes its slug or order) and `remove_company_hub` (`id`). Both work inside `batch`. Archived records are refused. An archived hub is hidden from lists until it is unarchived.

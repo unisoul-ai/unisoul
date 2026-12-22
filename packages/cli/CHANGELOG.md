@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3 - 2026-12-22
+
+- Uses `@unisoul-ai/mcp-local` 0.3.3: `unisoul mcp` picks up Knowledge Hubs (the `add_company_hub`, `remove_company_hub` and `hubs` actions) and the `unisoul://workspace/context` resource (see that changelog and the `@unisoul-ai/memory` one). Opening `memory.db` upgrades it to schema 3. No other changes.
+
 ## 0.3.2 - 2026-12-21
 
 - Uses `@unisoul-ai/mcp-local` 0.3.2: `unisoul mcp` picks up the new `sprint_view` tool and the MCP Apps sprint board View (see that changelog). No other changes.
