@@ -23,7 +23,13 @@ import {
   type SprintQuery,
 } from '../src/index.js';
 import { isFinishedTaskStatus } from '../src/sprints.js';
-import type { MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from '../src/index.js';
+import type {
+  MemoryHub,
+  MemoryLink,
+  MemoryRecord,
+  MemoryRevision,
+  MemorySprint,
+} from '../src/index.js';
 
 const delayed = <T>(value: () => T | Promise<T>): Promise<T> =>
   new Promise((resolve, reject) => {
@@ -205,6 +211,19 @@ export class AsyncTestBackend implements MemoryBackend {
       }
       return rows;
     });
+  }
+
+  getHub(workspaceId: string, recordId: string): Promise<MemoryHub | null> {
+    return this.later(() => this.inner.getHub!(workspaceId, recordId));
+  }
+  upsertHub(hub: MemoryHub): Promise<void> {
+    return this.later(() => this.inner.upsertHub!(hub));
+  }
+  deleteHub(workspaceId: string, recordId: string): Promise<void> {
+    return this.later(() => this.inner.deleteHub!(workspaceId, recordId));
+  }
+  listHubs(workspaceId: string): Promise<MemoryHub[]> {
+    return this.later(() => this.inner.listHubs!(workspaceId));
   }
 
   private later<T>(value: () => T | Promise<T>): Promise<T> {

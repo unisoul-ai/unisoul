@@ -11,6 +11,7 @@ import {
   type MemoryAssignee,
   type MemoryAssigneeOption,
   type MemoryBoard,
+  type MemoryHub,
   type MemoryLink,
   type MemoryLinkView,
   type MemoryRecord,
@@ -230,6 +231,17 @@ export function linkView(link: MemoryLinkView): Record<string, unknown> {
     created_by_name: link.createdByName,
     created_by_user_id: link.createdByUserId ?? null,
     other: link.other,
+  };
+}
+
+/** A Knowledge Hub entry: slug, order and who added it. */
+export function hubView(hub: MemoryHub): Record<string, unknown> {
+  return {
+    record_id: hub.recordId,
+    slug: hub.slug,
+    display_order: hub.displayOrder,
+    added_at: iso(hub.addedAt),
+    added_by_name: hub.addedByName,
   };
 }
 

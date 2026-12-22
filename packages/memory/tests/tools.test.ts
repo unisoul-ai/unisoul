@@ -74,6 +74,9 @@ function mockStore(overrides: Partial<MemoryStore> = {}) {
     listAssignees: vi.fn<MemoryStore['listAssignees']>(async () => []),
     mergeSprints: vi.fn<MemoryStore['mergeSprints']>(),
     commitBatch: vi.fn<MemoryStore['commitBatch']>(),
+    listHubs: vi.fn<MemoryStore['listHubs']>(async () => []),
+    addHub: vi.fn<MemoryStore['addHub']>(),
+    removeHub: vi.fn<MemoryStore['removeHub']>(),
     close: vi.fn<MemoryStore['close']>(async () => undefined),
   };
   if (overrides.commitChange) store.commitChange.mockImplementation(overrides.commitChange);

@@ -9,6 +9,7 @@
  * this contract.
  */
 import type {
+  MemoryHub,
   MemoryLink,
   MemoryLinkType,
   MemoryRecord,
@@ -158,8 +159,32 @@ export interface MemoryBackend {
    */
   listAssigneeUsage?(workspaceId: string): Awaitable<MemoryAssigneeUsage[]>;
 
+  // Knowledge Hubs. Optional as a group: a backend implements all four or
+  // none. Without them the workspace has no hubs and hub writes are refused.
+  // The conformance suite checks them unless it is told the backend has none.
+
+  /** The hub row for this record, or null. */
+  getHub?(workspaceId: string, recordId: string): Awaitable<MemoryHub | null>;
+  /** Insert the hub, or replace the stored one with the same workspace and record. */
+  upsertHub?(hub: MemoryHub): Awaitable<void>;
+  /** Remove the hub row. A missing row is not an error. */
+  deleteHub?(workspaceId: string, recordId: string): Awaitable<void>;
+  /**
+   * Every hub of the workspace, by display order, then time added, then record
+   * id. Hubs whose record is archived are included; the engine hides them.
+   */
+  listHubs?(workspaceId: string): Awaitable<MemoryHub[]>;
+
   /** Release resources. Optional. */
   close?(): Awaitable<void>;
+}
+
+/** The order hubs list in: display order, then time added, then record id. */
+export function compareHubs(left: MemoryHub, right: MemoryHub): number {
+  if (left.displayOrder !== right.displayOrder) return left.displayOrder - right.displayOrder;
+  const added = left.addedAt.getTime() - right.addedAt.getTime();
+  if (added !== 0) return added;
+  return left.recordId < right.recordId ? -1 : left.recordId > right.recordId ? 1 : 0;
 }
 
 export function linkMatches(link: MemoryLink, query: LinkQuery): boolean {

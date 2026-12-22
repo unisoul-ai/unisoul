@@ -86,6 +86,10 @@ export const MEMORY_LIMITS = {
   clientRefMax: 80,
   /** Local Agent ids that are not uuids (assignees). */
   agentIdMax: 120,
+  /** Knowledge Hub slugs. */
+  hubSlugMax: 80,
+  /** Knowledge Hubs in one workspace. */
+  hubsMax: 50,
 } as const;
 
 /** Project keys: an upper-case letter, then 1 to 5 upper-case letters or digits (DEV, WEB2). */
@@ -405,6 +409,12 @@ export interface MemoryRecordWithLinks {
   record: MemoryRecord;
   linksOut: MemoryLinkView[];
   linksIn: MemoryLinkView[];
+  /**
+   * The record's Knowledge Hub entry, or null when it is not a hub. Set by
+   * stores that support Knowledge Hubs. An archived record keeps its entry
+   * (unarchive brings the hub back) but is left out of hub lists.
+   */
+  hub?: MemoryHub | null;
 }
 
 export interface MemorySearchOptions {
@@ -704,6 +714,60 @@ export interface MemoryBoard {
   tasksTruncated: boolean;
 }
 
+// --------------------------------------------------------- Knowledge Hubs
+
+/**
+ * A Knowledge Hub: a record (normally a note) the workspace added as an entry
+ * point to what it knows. A workspace can have several. The hub links out to
+ * projects, messaging, personas and docs with ordinary `related_to` links.
+ * One row per (workspaceId, recordId).
+ */
+export interface MemoryHub {
+  workspaceId: string;
+  recordId: string;
+  /** Optional short name, unique among the workspace's hubs. */
+  slug: string | null;
+  /** Hubs list by this, lowest first, then by when they were added. */
+  displayOrder: number;
+  addedAt: Date;
+  addedByAgentConnectionId: string | null;
+  addedByUserId?: string | null;
+  addedByName: string;
+}
+
+export interface MemoryHubAddInput {
+  /** The record: a uuid, a ref (DEV-12, #12) or a number. */
+  id: string;
+  /** Omit to keep the current slug; null clears it. */
+  slug?: string | null;
+  /** Omit to keep the current order; a new hub goes last. */
+  displayOrder?: number;
+}
+
+export interface MemoryHubRemoveInput {
+  id: string;
+}
+
+/** A hub with its record, as reads return it. */
+export interface MemoryHubEntry {
+  hub: MemoryHub;
+  record: MemoryRecord;
+}
+
+export interface MemoryHubAddResult extends MemoryHubEntry {
+  /** False when the record was already a hub and only its slug or order changed. */
+  created: boolean;
+}
+
+export interface MemoryHubRemoveResult extends MemoryHubEntry {
+  removed: true;
+}
+
+export interface MemoryHubListOptions {
+  /** Also list hubs whose record is archived. Default false. */
+  includeArchived?: boolean;
+}
+
 // ------------------------------------------------------------------ batch
 
 /** Write actions a batch can run. */
@@ -721,6 +785,8 @@ export const MEMORY_BATCH_ACTIONS = [
   'sprint_complete',
   'sprint_archive',
   'sprint_merge',
+  'add_company_hub',
+  'remove_company_hub',
 ] as const;
 export type MemoryBatchAction = (typeof MEMORY_BATCH_ACTIONS)[number];
 
@@ -751,6 +817,8 @@ export type MemoryBatchOperation = { clientRef?: string } & (
   | { action: 'sprint_complete'; input: MemorySprintCompleteInput }
   | { action: 'sprint_archive'; input: { sprintId: string; reason: string } }
   | { action: 'sprint_merge'; input: MemorySprintMergeInput }
+  | { action: 'add_company_hub'; input: MemoryHubAddInput }
+  | { action: 'remove_company_hub'; input: MemoryHubRemoveInput }
 );
 
 export interface MemoryBatchInput {
@@ -765,7 +833,9 @@ export type MemoryBatchOperationResult =
   | MemorySprintAssignResult
   | MemorySprintCompleteResult
   | MemorySprintArchiveResult
-  | MemorySprintMergeResult;
+  | MemorySprintMergeResult
+  | MemoryHubAddResult
+  | MemoryHubRemoveResult;
 
 export type MemoryBatchItem =
   | { index: number; action: MemoryBatchAction; ok: true; result: MemoryBatchOperationResult }

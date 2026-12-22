@@ -3,6 +3,7 @@
  * A server lists `memoryToolDefinitions()` and answers calls with
  * `callMemoryTool()`; the result is a plain JSON payload or a typed error.
  */
+import { listKnowledgeHubs } from './hubs.js';
 import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
@@ -25,6 +26,8 @@ import {
   type MemoryBatchOperationResult,
   type MemoryChange,
   type MemoryErrorCode,
+  type MemoryHubAddResult,
+  type MemoryHubRemoveResult,
   type MemoryRecord,
   type MemoryRecordType,
   type MemorySprint,
@@ -41,6 +44,7 @@ import {
   completionPreviewView,
   mergeResultView,
   historyPageView,
+  hubView,
   linkView,
   memoryRecordView,
   optionalBoolean,
@@ -86,6 +90,7 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
   sprint: ['sprint_id', 'project_id', 'slug'],
   board: ['sprint_id', 'sprint', 'project_id'],
   assignees: [],
+  hubs: [],
 };
 
 export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]>> = {
@@ -141,6 +146,8 @@ export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]
   sprint_assign: ['task_ids', 'sprint_id', 'backlog', 'reason'],
   sprint_archive: ['sprint_id', 'reason'],
   sprint_merge: ['source_sprint_ids', 'target_sprint_id', 'reason'],
+  add_company_hub: ['id', 'slug', 'display_order'],
+  remove_company_hub: ['id'],
   batch: ['operations', 'atomic'],
 };
 
@@ -164,6 +171,8 @@ export const MEMORY_WRITE_REQUIRED_ARGS: Readonly<Record<string, readonly string
   sprint_complete: ['sprint_id', 'reason'],
   sprint_archive: ['sprint_id', 'reason'],
   sprint_merge: ['source_sprint_ids', 'target_sprint_id'],
+  add_company_hub: ['id'],
+  remove_company_hub: ['id'],
   batch: ['operations'],
 };
 
@@ -206,7 +215,8 @@ function readDescription(names: MemoryToolNames): string {
     'Records have a workspace number and a readable ref: <project key>-<number> inside a project (DEV-12), else #<number>. Any id argument takes a uuid, KEY-n, #n or n, and a project also resolves by its key; a search query that is exactly a ref returns that record first.',
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
-    `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to. Write with ${names.write}.`,
+    `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to.`,
+    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records; read them before company, product or marketing work. get returns is_company_hub. Write with ${names.write}.`,
   ].join(' ');
 }
 
@@ -216,7 +226,7 @@ export function memoryWriteRequiredArgsText(): string {
     .map(([action, args]) => `${action}: ${args.join(', ')}`)
     .join(
       '; ',
-    )}. reason is optional everywhere else (link, sprint_create, sprint_start, sprint_assign, sprint_merge) and defaults to the action name; sprint_complete with dry_run needs no reason.`;
+    )}. reason is optional for link, sprint_create, sprint_start, sprint_assign and sprint_merge, where it defaults to the action name; add_company_hub and remove_company_hub take no reason; sprint_complete with dry_run needs no reason.`;
 }
 
 function writeDescription(names: MemoryToolNames): string {
@@ -234,6 +244,7 @@ function writeDescription(names: MemoryToolNames): string {
     'Task create and update take assignee: {user_id} (a member), {agent_connection_id, name} (an Agent), text, or null to clear; fields.assignee mirrors the name. A task with no priority has none (fields.priority null clears it).',
     'create and update take body_format=notion to turn Notion markup (<b>, <toggle>, <callout>, <mention-page>) into Markdown before saving.',
     `batch runs up to ${MEMORY_LIMITS.batchMax} operations (each {action, client_ref?, ...its args}); atomic (default true) saves all or none and names the failing index; later operations use "@<client_ref>" in any id argument; the result maps each client_ref to its id and ref in refs.`,
+    "Knowledge Hubs: add_company_hub makes a record (normally a note) one of the workspace's Knowledge Hubs, the entry points Agents read before company, product or marketing work; a workspace can have several. It takes id and optionally slug and display_order (lower lists first; a new hub goes last); calling it again on a hub changes its slug or order. Archived records are refused, and an archived hub is hidden until it is unarchived. remove_company_hub (id) only removes the hub entry, never the record. Link a hub to projects, personas and docs with related_to.",
     memoryWriteRequiredArgsText(),
     'Never store secrets or credentials; writes that contain one are refused.',
   ].join(' ');
@@ -404,7 +415,17 @@ const MEMORY_WRITE_SCHEMA = {
       description: 'true moves the task(s) to the backlog (no sprint).',
     },
     name: { type: 'string', maxLength: MEMORY_SPRINT_LIMITS.nameMax },
-    slug: { type: 'string', description: 'Lowercase, hyphens. Derived from name when omitted.' },
+    slug: {
+      type: ['string', 'null'],
+      description:
+        'Lowercase, hyphens. sprint_create: derived from name when omitted. add_company_hub: optional short name for the Knowledge Hub, unique in the workspace; null clears it.',
+    },
+    display_order: {
+      type: 'integer',
+      minimum: 0,
+      description:
+        'add_company_hub: where the Knowledge Hub lists, lowest first. A new hub goes last.',
+    },
     goal: { type: 'string', maxLength: MEMORY_SPRINT_LIMITS.goalMax },
     starts_on: { type: 'string', description: 'YYYY-MM-DD' },
     ends_on: { type: 'string', description: 'YYYY-MM-DD, on or after starts_on.' },
@@ -588,6 +609,19 @@ function commitView(action: string, result: CommitResult): Record<string, unknow
   };
 }
 
+/** The record behind a hub write, without its body. */
+function hubRecordView(record: MemoryRecord): Record<string, unknown> {
+  return {
+    id: record.id,
+    number: record.number ?? null,
+    ref: record.ref ?? null,
+    type: record.type,
+    title: record.title,
+    archived: record.archivedAt !== null,
+    ...(record.url ? { url: record.url } : {}),
+  };
+}
+
 /** Missing required arguments, all of them, in one error. */
 function missingArgsError(
   tool: string,
@@ -644,6 +678,8 @@ async function runRead(
         record: memoryRecordView(found.record),
         links_out: found.linksOut.map(linkView),
         links_in: found.linksIn.map(linkView),
+        is_company_hub: Boolean(found.hub),
+        ...(found.hub ? { company_hub: hubView(found.hub) } : {}),
       };
     }
     case 'history': {
@@ -704,6 +740,14 @@ async function runRead(
       const options = await store.listAssignees(scope);
       return { action, assignees: options.map(assigneeOptionView) };
     }
+    case 'hubs':
+      return {
+        action,
+        ...(await listKnowledgeHubs(store, {
+          ...(scope ?? {}),
+          writeTool: (context.names ?? memoryToolNames()).write,
+        })),
+      };
     default: {
       const sprintId = optionalString(args, 'sprint_id');
       const projectId = optionalId(args, 'project_id');
@@ -933,6 +977,19 @@ export function memoryOperationFromArgs(
         action,
         input: { sprintId: requiredString(args, 'sprint_id'), reason: args.reason as string },
       };
+    case 'add_company_hub':
+      return {
+        action,
+        input: {
+          id: idArg(args, 'id'),
+          ...(args.slug !== undefined ? { slug: args.slug as string | null } : {}),
+          ...(args.display_order !== undefined
+            ? { displayOrder: args.display_order as number }
+            : {}),
+        },
+      };
+    case 'remove_company_hub':
+      return { action, input: { id: idArg(args, 'id') } };
     default:
       return {
         action: 'sprint_merge',
@@ -971,6 +1028,10 @@ async function runOperation(
       return store.completeSprint(operation.input, context);
     case 'sprint_archive':
       return store.archiveSprint(operation.input, context);
+    case 'add_company_hub':
+      return store.addHub(operation.input, context);
+    case 'remove_company_hub':
+      return store.removeHub(operation.input, context);
     default:
       return store.mergeSprints(operation.input, context);
   }
@@ -1033,6 +1094,19 @@ export function memoryWriteResultView(
     case 'sprint_archive': {
       const archived = result as MemorySprintArchiveResult;
       return { action, sprint: sprintView(archived.sprint), moved_task_ids: archived.movedTaskIds };
+    }
+    case 'add_company_hub': {
+      const added = result as MemoryHubAddResult;
+      return {
+        action,
+        created: added.created,
+        company_hub: hubView(added.hub),
+        record: hubRecordView(added.record),
+      };
+    }
+    case 'remove_company_hub': {
+      const removed = result as MemoryHubRemoveResult;
+      return { action, removed: true, record: hubRecordView(removed.record) };
     }
     default:
       return { action, ...mergeResultView(result as MemorySprintMergeResult) };

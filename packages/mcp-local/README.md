@@ -94,27 +94,27 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 
 ## Tools
 
-| Tool                      | What it does                                                                                                                          |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_personas`           | List the personas in the local library. With `query`, find one from what the person remembers.                                        |
-| `get_persona`             | Read one persona: `SOUL.md` in full, the knowledge index, and an adoption receipt. With `skill`, read one pinned skill's files.       |
-| `validate_persona`        | Check a persona without changing it.                                                                                                  |
-| `create_persona`          | Create a persona. Knowledge entries pass the sensitive-content checks.                                                                |
-| `update_persona`          | Change fields. `skills` and `apps` replace the whole list.                                                                            |
-| `knowledge_search`        | Search knowledge. Returns summaries. With no query or filter, also returns the index.                                                 |
-| `knowledge_get`           | Read one entry in full.                                                                                                               |
-| `knowledge_write`         | `create`, `refine` or `record_evidence`, all through `KnowledgeService`.                                                              |
-| `directory_list_personas` | List public personas.                                                                                                                 |
-| `directory_fetch_persona` | Save a public persona into the local library. Revoked versions are refused.                                                           |
-| `directory_list_skills`   | List public skills with licence and scan status.                                                                                      |
-| `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                        |
-| `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`.                                            |
-| `memory_write`            | Write shared memory: create, update, archive and link records, plan and merge sprints, and `batch` writes. Every write is a revision. |
-| `sprint_view`             | Show a sprint as a board. Read-only. Hosts with MCP Apps show the board; every host gets a text summary.                              |
-| `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                           |
-| `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                      |
-| `read_task`               | The runner reads the task it was woken to do.                                                                                         |
-| `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                                  |
+| Tool                      | What it does                                                                                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_personas`           | List the personas in the local library. With `query`, find one from what the person remembers.                                            |
+| `get_persona`             | Read one persona: `SOUL.md` in full, the knowledge index, and an adoption receipt. With `skill`, read one pinned skill's files.           |
+| `validate_persona`        | Check a persona without changing it.                                                                                                      |
+| `create_persona`          | Create a persona. Knowledge entries pass the sensitive-content checks.                                                                    |
+| `update_persona`          | Change fields. `skills` and `apps` replace the whole list.                                                                                |
+| `knowledge_search`        | Search knowledge. Returns summaries. With no query or filter, also returns the index.                                                     |
+| `knowledge_get`           | Read one entry in full.                                                                                                                   |
+| `knowledge_write`         | `create`, `refine` or `record_evidence`, all through `KnowledgeService`.                                                                  |
+| `directory_list_personas` | List public personas.                                                                                                                     |
+| `directory_fetch_persona` | Save a public persona into the local library. Revoked versions are refused.                                                               |
+| `directory_list_skills`   | List public skills with licence and scan status.                                                                                          |
+| `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                            |
+| `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`.                                        |
+| `memory_write`            | Write shared memory: create, update, archive and link records, plan and merge sprints, add and remove Knowledge Hubs, and `batch` writes. |
+| `sprint_view`             | Show a sprint as a board. Read-only. Hosts with MCP Apps show the board; every host gets a text summary.                                  |
+| `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                               |
+| `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                          |
+| `read_task`               | The runner reads the task it was woken to do.                                                                                             |
+| `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                                      |
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 
@@ -193,6 +193,12 @@ Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Publi
 
 `memory` and `memory_write` come from [`@unisoul-ai/memory`](../memory). They keep projects, tasks, notes and decisions in one SQLite file that every Agent on the machine shares, so one Agent can pick up where another stopped. Writes are recorded as the host named in `initialize` (for example `Claude Code`). Updates need the revision the Agent last read, so a stale write fails with `revision_conflict` and the current record instead of overwriting another Agent's change. The `unisoul memory` CLI commands read and write the same file.
 
+### Knowledge Hubs
+
+A Knowledge Hub is a record (normally a note) added as an entry point to what the workspace knows: who the company is, what it sells, how it talks. There can be several. Add one with `memory_write` and `action=add_company_hub` (`id`, and optionally `slug` and `display_order`), remove it with `remove_company_hub`, and list them with `memory` and `action=hubs`. Link a hub to projects, personas and docs with `related_to` links.
+
+The resource `unisoul://workspace/context` (`text/markdown`) is the same list as one document: each hub with a summary and its linked records. With exactly one hub it includes the hub's full text. With none it says how to add one. `resources/list` lists it and `resources/read` returns it. The server instructions tell Agents to read it before company, product or marketing work.
+
 ### Sprint board
 
 `sprint_view` shows a sprint as a board: its tasks in six columns by status. It reads the same board as `memory` with `action=board` and writes nothing.
@@ -224,7 +230,7 @@ The server supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
 
 - `initialize` advertises `resources` and the `io.modelcontextprotocol/ui` extension, next to `tools`.
 - `sprint_view` names its View in `_meta.ui.resourceUri` (and the older `_meta["ui/resourceUri"]`).
-- `resources/list` lists the View, and `resources/read` for `ui://unisoul/sprint-board-v1.html` returns it: one self-contained HTML file with the MIME type `text/html;profile=mcp-app`. It holds no board data and loads nothing from the network. Any other URI is the error `-32002` (Resource not found).
+- `resources/list` lists the View, and `resources/read` for `ui://unisoul/sprint-board-v1.html` returns it: one self-contained HTML file with the MIME type `text/html;profile=mcp-app`. It holds no board data and loads nothing from the network. Any URI other than the View and `unisoul://workspace/context` is the error `-32002` (Resource not found).
 
 The View renders the tool's `structuredContent`. Its Refresh button calls `sprint_view` again with the same arguments. Hosts that do not know MCP Apps ignore all of this and use the text summary.
 

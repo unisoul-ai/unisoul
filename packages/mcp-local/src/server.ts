@@ -43,6 +43,11 @@ import {
   SPRINT_BOARD_VIEW_URI,
   sprintBoardViewContents,
 } from './views.js';
+import {
+  WORKSPACE_CONTEXT_RESOURCE,
+  WORKSPACE_CONTEXT_URI,
+  workspaceContextContents,
+} from './workspace-context.js';
 
 export const SERVER_NAME = 'unisoul-local';
 export const SERVER_VERSION = '0.3.2';
@@ -66,6 +71,7 @@ export const SERVER_INSTRUCTIONS = [
   `Knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
   `Shared memory holds projects, tasks, notes and decisions that every Agent on this machine can see. Read it with ${TOOL_NAMES.memory} at the start of a session and before planning or reporting; record progress, decisions and handoff notes with ${TOOL_NAMES.memoryWrite} without being asked. Never store secrets.`,
+  `Before company, product or marketing work, read the workspace's Knowledge Hubs: the resource ${WORKSPACE_CONTEXT_URI}, or ${TOOL_NAMES.memory} with action=hubs.`,
   `${TOOL_NAMES.sprintView} shows a sprint as a board (the active sprint by default). It is read-only; hosts without MCP Apps get a text summary.`,
   `Agent Handoff: ${TOOL_NAMES.dispatchTask} hands one task to another Agent you are granted (for example a Claude Code routine); check it with ${TOOL_NAMES.getDispatchTask}. A woken Agent reads its task with ${TOOL_NAMES.readTask} and reports once with ${TOOL_NAMES.reportResult}. Never dispatch the same work twice: a fire_unknown task may already be running.`,
 ].join('\n');
@@ -203,10 +209,21 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
     }
   }
 
-  function readResource(id: JsonRpcId, params: unknown): JsonRpcResponse {
+  async function readResource(id: JsonRpcId, params: unknown): Promise<JsonRpcResponse> {
     const uri = (params && typeof params === 'object' ? params : {}) as { uri?: unknown };
     if (typeof uri.uri !== 'string' || uri.uri.length === 0) {
       return jsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'resources/read needs a uri.');
+    }
+    if (uri.uri === WORKSPACE_CONTEXT_URI) {
+      try {
+        return jsonRpcSuccess(id, {
+          contents: [await workspaceContextContents(context.memory())],
+        });
+      } catch (error) {
+        // Codes only, like tool failures.
+        log(`resources/read failed: ${toToolErrorBody(error).code}`);
+        return jsonRpcError(id, JSON_RPC_ERRORS.INTERNAL, 'Could not read the workspace context.');
+      }
     }
     if (uri.uri !== SPRINT_BOARD_VIEW_URI) {
       return jsonRpcError(id, JSON_RPC_ERRORS.RESOURCE_NOT_FOUND, 'Resource not found', {
@@ -276,7 +293,9 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
         case 'tools/call':
           return callTool(id, request.params);
         case 'resources/list':
-          return jsonRpcSuccess(id, { resources: [SPRINT_BOARD_VIEW_RESOURCE] });
+          return jsonRpcSuccess(id, {
+            resources: [SPRINT_BOARD_VIEW_RESOURCE, WORKSPACE_CONTEXT_RESOURCE],
+          });
         case 'resources/templates/list':
           return jsonRpcSuccess(id, { resourceTemplates: [] });
         case 'resources/read':

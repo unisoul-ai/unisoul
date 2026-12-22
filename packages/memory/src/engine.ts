@@ -7,6 +7,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  compareHubs,
   compareSprints,
   type MemoryAssigneeUsage,
   type MemoryBackend,
@@ -36,6 +37,7 @@ import {
   sprintMatchesStatusFilter,
   sprintSlugFromName,
 } from './sprints.js';
+import { normalizeHubDisplayOrder, normalizeHubSlug } from './hubs.js';
 import { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 import {
   MEMORY_ARCHIVED_STATUS,
@@ -101,6 +103,13 @@ import {
   type MemoryUnlinkChange,
   type MemoryUpdateChange,
   type MemoryUpdatePatch,
+  type MemoryHub,
+  type MemoryHubAddInput,
+  type MemoryHubAddResult,
+  type MemoryHubEntry,
+  type MemoryHubListOptions,
+  type MemoryHubRemoveInput,
+  type MemoryHubRemoveResult,
 } from './types.js';
 import {
   applyUpdatePatch,
@@ -1441,7 +1450,160 @@ export class MemoryEngine {
           linksIn.push(view(IN_LABELS[link.linkType]));
         }
       }
-      return { record: await this.present(workspaceId, record), linksOut, linksIn };
+      return {
+        record: await this.present(workspaceId, record),
+        linksOut,
+        linksIn,
+        hub: this.db.getHub ? await this.db.getHub(workspaceId, id) : null,
+      };
+    });
+  }
+
+  // ------------------------------------------------------------ Knowledge Hubs
+
+  /** The backend's hub methods, or a refusal when it has none. */
+  private hubStorage(): Required<
+    Pick<MemoryBackend, 'getHub' | 'upsertHub' | 'deleteHub' | 'listHubs'>
+  > {
+    const db = this.db;
+    if (!db.getHub || !db.upsertHub || !db.deleteHub || !db.listHubs) {
+      throw new MemoryError(
+        'validation_failed',
+        'This store does not support Knowledge Hubs yet.',
+        { field: 'action' },
+      );
+    }
+    return {
+      getHub: db.getHub.bind(db),
+      upsertHub: db.upsertHub.bind(db),
+      deleteHub: db.deleteHub.bind(db),
+      listHubs: db.listHubs.bind(db),
+    };
+  }
+
+  /**
+   * The workspace's Knowledge Hubs with their records, by display order then
+   * time added. Hubs whose record is archived are left out unless asked for.
+   * A backend without hub storage has none.
+   */
+  async listHubs(
+    workspaceId: string,
+    options: MemoryHubListOptions = {},
+  ): Promise<MemoryHubEntry[]> {
+    return this.op(async () => {
+      if (options?.includeArchived !== undefined && typeof options.includeArchived !== 'boolean') {
+        throw new MemoryError('validation_failed', 'include_archived must be true or false.', {
+          field: 'include_archived',
+        });
+      }
+      if (!this.db.listHubs) return [];
+      const hubs = [...(await this.db.listHubs(workspaceId))].sort(compareHubs);
+      if (hubs.length === 0) return [];
+      const records = new Map(
+        (
+          await this.db.listRecords(workspaceId, {
+            ids: hubs.map((hub) => hub.recordId),
+            includeArchived: true,
+          })
+        ).map((record) => [record.id, record]),
+      );
+      const out: MemoryHubEntry[] = [];
+      for (const hub of hubs) {
+        const record = records.get(hub.recordId);
+        if (!record || (record.archivedAt && !options?.includeArchived)) continue;
+        out.push({ hub, record: await this.present(workspaceId, record) });
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Add a record as a Knowledge Hub, or change the slug or order of one that
+   * already is. Archived records are refused. A new hub goes last unless
+   * `displayOrder` says otherwise.
+   */
+  async addHub(
+    workspaceId: string,
+    actor: Actor,
+    input: MemoryHubAddInput,
+  ): Promise<MemoryHubAddResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      const id = await this.recordId(workspaceId, input?.id, 'id');
+      const slugArg =
+        input.slug === undefined || input.slug === null ? input.slug : normalizeHubSlug(input.slug);
+      const orderArg =
+        input.displayOrder === undefined || input.displayOrder === null
+          ? undefined
+          : normalizeHubDisplayOrder(input.displayOrder);
+      const result = await this.write(workspaceId, async (now) => {
+        const storage = this.hubStorage();
+        const record = await this.loadRecord(workspaceId, id);
+        this.assertNotArchived(record);
+        const existing = await storage.getHub(workspaceId, id);
+        const others = (await storage.listHubs(workspaceId)).filter((hub) => hub.recordId !== id);
+        if (!existing && others.length >= MEMORY_LIMITS.hubsMax) {
+          throw new MemoryError(
+            'validation_failed',
+            `A workspace can have at most ${MEMORY_LIMITS.hubsMax} Knowledge Hubs. Remove one first.`,
+            { field: 'id' },
+          );
+        }
+        const slug = slugArg === undefined ? (existing?.slug ?? null) : slugArg;
+        if (slug !== null && others.some((hub) => hub.slug === slug)) {
+          throw new MemoryError(
+            'validation_failed',
+            `Another Knowledge Hub already uses the slug "${slug}". Slugs are unique in a workspace.`,
+            { field: 'slug' },
+          );
+        }
+        const displayOrder =
+          orderArg ??
+          existing?.displayOrder ??
+          (others.length === 0 ? 0 : Math.max(...others.map((hub) => hub.displayOrder)) + 1);
+        const hub: MemoryHub = existing
+          ? { ...existing, slug, displayOrder }
+          : {
+              workspaceId,
+              recordId: id,
+              slug,
+              displayOrder,
+              addedAt: now,
+              addedByAgentConnectionId: actor.agentConnectionId,
+              addedByUserId: actor.userId,
+              addedByName: actor.name,
+            };
+        await storage.upsertHub(hub);
+        return { hub, record, created: !existing };
+      });
+      return { ...result, record: await this.present(workspaceId, result.record) };
+    });
+  }
+
+  /** Stop a record being a Knowledge Hub. The record itself is untouched. */
+  async removeHub(
+    workspaceId: string,
+    actor: Actor,
+    input: MemoryHubRemoveInput,
+  ): Promise<MemoryHubRemoveResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      const id = await this.recordId(workspaceId, input?.id, 'id');
+      const result = await this.write(workspaceId, async () => {
+        const storage = this.hubStorage();
+        const record = await this.loadRecord(workspaceId, id);
+        const hub = await storage.getHub(workspaceId, id);
+        if (!hub) {
+          throw new MemoryError(
+            'validation_failed',
+            `The ${record.type} "${record.title}" is not a Knowledge Hub.`,
+            { field: 'id' },
+          );
+        }
+        await storage.deleteHub(workspaceId, id);
+        return { hub, record, removed: true as const };
+      });
+      return { ...result, record: await this.present(workspaceId, result.record) };
     });
   }
 
@@ -3260,6 +3422,10 @@ export class MemoryEngine {
           operation.input?.sprintId,
           operation.input?.reason,
         );
+      case 'add_company_hub':
+        return await this.addHub(workspaceId, actor, operation.input);
+      case 'remove_company_hub':
+        return await this.removeHub(workspaceId, actor, operation.input);
       default:
         return await this.mergeSprints(workspaceId, actor, operation.input);
     }

@@ -121,6 +121,7 @@ describe('MCP Apps: capabilities and the sprint board resource', () => {
           },
         },
       }),
+      expect.objectContaining({ uri: 'unisoul://workspace/context' }),
     ]);
     const templates = await session.request('resources/templates/list');
     expect(templates.result).toEqual({ resourceTemplates: [] });

@@ -21,3 +21,8 @@ export {
 export { runStdioServer, serveStreams, type RunStdioOptions } from './stdio.js';
 export { TOOL_KEYS, TOOL_NAME_PREFIX, TOOL_NAMES, type ToolKey } from './tool-names.js';
 export { LOCAL_TOOLS, type LocalTool } from './tools.js';
+export {
+  WORKSPACE_CONTEXT_MIME_TYPE,
+  WORKSPACE_CONTEXT_RESOURCE,
+  WORKSPACE_CONTEXT_URI,
+} from './workspace-context.js';

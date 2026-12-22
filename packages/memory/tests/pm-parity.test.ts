@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   LocalMemoryStore,
+  MEMORY_SQLITE_SCHEMA_VERSION,
   SqliteMemoryStore,
   deriveProjectKey,
   dedupeProjectKey,
@@ -801,7 +802,7 @@ describe('sqlite: version 1 databases upgrade in place', () => {
     const check = new DatabaseSync(path);
     expect(
       (check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    ).toBe(2);
+    ).toBe(MEMORY_SQLITE_SCHEMA_VERSION);
     check.close();
   });
 });

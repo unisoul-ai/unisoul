@@ -203,6 +203,7 @@ describe('the server, as a host connects to it over stdio', () => {
     const list = await server.client.listResources();
     expect(list.resources).toEqual([
       expect.objectContaining({ uri: VIEW_URI, mimeType: VIEW_MIME_TYPE }),
+      expect.objectContaining({ uri: 'unisoul://workspace/context', mimeType: 'text/markdown' }),
     ]);
     const read = await server.client.readResource({ uri: VIEW_URI });
     expect(read.contents).toHaveLength(1);
