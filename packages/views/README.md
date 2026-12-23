@@ -1,17 +1,38 @@
 # @unisoul-ai/views
 
-Generic views for Unisoul memory, made to be served as MCP Apps. The first is a read-only sprint board, in four parts:
+Generic views for Unisoul memory, for MCP Apps chat hosts and web pages. The first is a read-only sprint board, in four parts:
 
 - `SprintView` v1, the data contract (TypeScript types and a JSON Schema),
 - `toSprintView`, a pure mapper that builds it from a sprint board,
 - `SprintBoard`, a React component that renders it,
 - the sprint board View: the component bundled into one self-contained HTML file an MCP server can serve at `ui://unisoul/sprint-board-v1.html`.
 
+The board is built from shared [visual tokens](#visual-tokens) and [primitives](#primitives), which a web page can use directly through the [web host adapter](#web-host-adapter).
+
 Serving the View from the local MCP server (`resources/read` and a `sprint_view` tool) comes next and is not in this package.
 
 Not on npm yet: the package is private until its first release. ESM only. Licensed under Apache-2.0.
 
 Why views live in this repo: [ADR 0001](../../docs/decisions/0001-generic-mcp-apps-views.md).
+
+## Exports
+
+| Import                         | What it holds                                                                                                                                                  | Needs React |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `@unisoul-ai/views`            | The `SprintView` v1 contract, `toSprintView`, `isSprintView`, `SPRINT_VIEW_V1_SCHEMA` and the View resource.                                                   | No          |
+| `@unisoul-ai/views/react`      | `SprintBoard`, the primitives, `WebViewHost`, `ViewHostProvider`, `useViewHost`, `ViewLink`, and the stylesheet as a string (`VIEWS_CSS`, `SPRINT_BOARD_CSS`). | Yes         |
+| `@unisoul-ai/views/tokens`     | `USB_TOKENS`, `usbTokenStyle`, `usbTokensCss` and the `UsbTokenName` and `UsbTokenOverrides` types.                                                            | No          |
+| `@unisoul-ai/views/fixtures`   | `SPRINT_VIEW_V1_FIXTURES`: example boards for tests, docs and previews.                                                                                        | No          |
+| `@unisoul-ai/views/styles.css` | The whole stylesheet: tokens, primitives and the sprint board.                                                                                                 | No          |
+| `@unisoul-ai/views/tokens.css` | The tokens alone. `styles.css` already has them.                                                                                                               | No          |
+
+`@unisoul-ai/views/schema/sprint-view.v1.json` is the JSON Schema.
+
+The source keeps three layers apart:
+
+- **Data:** `contract.ts`, `schema.ts`, `mapper.ts`, `validate.ts` and `fixtures.ts`. No React and no CSS.
+- **Presentation:** `tokens.ts`, `primitives/`, `styles/` and `board/`. It takes data as props and reads what the host gives it from `useViewHost()`. It never knows which host it is in.
+- **Host adapters:** `adapters/mcp-app/` (the chat View) and `adapters/web/` (`WebViewHost`). Each one fills in the same `ViewHost`: theme, token values, locale, time zone and what a link click does.
 
 ## SprintView v1
 
@@ -69,6 +90,16 @@ What it does:
 
 `isSprintView(value)` is a structural check that a value is a `SprintView` v1. Use it on data that crossed a process boundary, such as a tool result. The View uses it before it renders anything.
 
+### Fixtures
+
+`SPRINT_VIEW_V1_FIXTURES` has a board for each thing a view can show: `full`, `truncated` (also filtered to one project), `sprintEmpty`, `noActiveSprint` and `notFound`. They were all read at `SPRINT_VIEW_V1_FIXTURE_AS_OF`; pass that as `now` to show a fresh board.
+
+```tsx
+import { SPRINT_VIEW_V1_FIXTURES, SPRINT_VIEW_V1_FIXTURE_AS_OF } from '@unisoul-ai/views/fixtures';
+
+<SprintBoard view={SPRINT_VIEW_V1_FIXTURES.full} now={new Date(SPRINT_VIEW_V1_FIXTURE_AS_OF)} />;
+```
+
 ## Sprint board component
 
 ```tsx
@@ -107,17 +138,98 @@ Props:
 | `error`        | string                 | What went wrong, in words a person can read.                                             |
 | `onRefresh`    | function               | Shows the Refresh button and is called when it is pressed.                               |
 | `refreshing`   | boolean                | Disables the button and marks the board busy.                                            |
-| `onOpenLink`   | `(url) => void`        | Called with a task link instead of following it, for hosts that open links themselves.   |
+| `onOpenLink`   | `(url) => void`        | Called with a task link instead of following it. Default: the host's link handling.      |
 | `now`          | `Date` or number       | The time staleness is measured from. Default: now.                                       |
 | `staleAfterMs` | number or `null`       | Default `SPRINT_BOARD_STALE_AFTER_MS` (five minutes). `null` turns the stale notice off. |
-| `theme`        | `light` or `dark`      | Default: follows the reader's system setting.                                            |
-| `locale`       | BCP 47 string          | For dates and numbers.                                                                   |
-| `timeZone`     | IANA time zone         | For the `asOf` time.                                                                     |
+| `theme`        | `light` or `dark`      | Default: the host's, else the reader's system setting.                                   |
+| `locale`       | BCP 47 string          | For dates and numbers. Default: the host's.                                              |
+| `timeZone`     | IANA time zone         | For the `asOf` time. Default: the host's.                                                |
 | `headingLevel` | 1 to 5                 | Level of the board title. Column headings are one below. Default 2.                      |
 
-Styling is plain CSS in [`src/board/sprint-board.css`](src/board/sprint-board.css), exported minified as the string `SPRINT_BOARD_CSS`. Every colour, radius and font is a `--usb-*` custom property on the board's root (`.usb`), so a page restyles the board by setting those. Each token reads the matching MCP Apps host style variable first (`--color-background-primary`, `--font-sans`, `--border-radius-md` and so on) and falls back to a built-in light or dark value. Fonts are the host's or the system's; nothing is downloaded.
+Styling is plain CSS that reads the shared [visual tokens](#visual-tokens).
 
 Accessibility: the board is a labelled region, each column is a region with its own heading, and counts, priorities and card details have text for screen readers. Errors are alerts; the stale, truncated and loading notices are statuses. Links, the Refresh button and the column strip take keyboard focus with a visible focus ring. Columns sit side by side and scroll sideways when they do not fit; in a container narrower than 40rem they stack in board order. The tests run [axe](https://github.com/dequelabs/axe-core) on every state.
+
+## Visual tokens
+
+Every colour, font, space and radius is a `--usb-*` custom property, defined once in [`src/tokens.ts`](src/tokens.ts). The build writes the token stylesheet from that list.
+
+| Group      | Tokens                                                                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Typography | `--usb-font`, `--usb-font-mono`, `--usb-text-size`, `--usb-small-size`, `--usb-title-size`, `--usb-line-height`, `--usb-weight-medium`, `--usb-weight-strong` |
+| Surfaces   | `--usb-bg`, `--usb-surface`, `--usb-card`, `--usb-shadow`                                                                                                     |
+| Colours    | `--usb-text`, `--usb-muted`, `--usb-link`, `--usb-accent`                                                                                                     |
+| Borders    | `--usb-border`, `--usb-ring`                                                                                                                                  |
+| Spacing    | `--usb-space-xs`, `-sm`, `-md`, `-lg`, `-xl`, `--usb-gap`, `--usb-column-width`                                                                               |
+| Radii      | `--usb-radius`, `--usb-radius-small`, `--usb-radius-full`                                                                                                     |
+| Semantic   | `--usb-info-bg` and `--usb-info-text`, and the same pair for `success`, `warning` and `danger`                                                                |
+| Status     | `--usb-status-not-started`, `-in-progress`, `-waiting`, `-on-hold`, `-done`, `-archived`                                                                      |
+| Priority   | `--usb-priority-urgent`, `-high`, `-medium`, `-low`                                                                                                           |
+
+A token takes the first of these that is set:
+
+1. the page's own value for the token,
+2. the matching MCP Apps host style variable (`--color-background-primary`, `--font-sans`, `--border-radius-md` and so on), for tokens that have one,
+3. the built-in light or dark value.
+
+A page sets its own values with the `tokens` prop of `WebViewHost`, or in CSS on `.usb`:
+
+```css
+.usb {
+  --usb-bg: var(--paper);
+  --usb-text: var(--ink);
+}
+```
+
+Set them on `.usb`, not on `:root`: the stylesheet gives `.usb` a value for every token, so an inherited one is not seen. The token selectors have no specificity, so this rule wins in any order, in light and dark, as long as it is not inside a cascade layer (`@layer`). Nothing here needs Tailwind, and nothing is downloaded.
+
+## Primitives
+
+Small, read-only React components on the shared tokens. They must sit inside an element with the class `usb`, which `WebViewHost` provides.
+
+| Component                                  | What it shows                                                                                                                |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `StatusBadge`                              | A task status: a coloured dot and its label.                                                                                 |
+| `PriorityLabel`                            | A task priority: a coloured dot and its label.                                                                               |
+| `Badge`                                    | A small label with a `tone`: `neutral`, `info`, `success`, `warning` or `danger`.                                            |
+| `Card`                                     | A reference line, a title and a line of named details. `as` picks the element (`div`, `li` or `article`).                    |
+| `Table`                                    | Rows under typed `columns`, with a required `caption`. It scrolls sideways when it does not fit.                             |
+| `Progress`                                 | `3 of 8`, with a bar or, with `variant="counts"`, without one.                                                               |
+| `EmptyState`, `ErrorState`, `LoadingState` | A title, a sentence and an optional `action`. An error is an alert and loading is a status; an empty state is not announced. |
+| `ViewLink`                                 | A link that opens the way the host wants. Only absolute `http` and `https` urls become links; anything else is text.         |
+
+Colour never carries meaning alone: every status, priority and tone has text. The tests run axe on each primitive and check the contrast of the built-in colours.
+
+## Web host adapter
+
+`WebViewHost` lets a web page show the board and the primitives directly, with its own theme and router:
+
+```tsx
+'use client';
+
+import '@unisoul-ai/views/styles.css';
+import { Progress, SprintBoard, WebViewHost } from '@unisoul-ai/views/react';
+
+const TOKENS = { '--usb-bg': 'var(--paper)', '--usb-text': 'var(--ink)' } as const;
+
+<WebViewHost theme="light" tokens={TOKENS} locale="en-AU" onNavigate={openInApp}>
+  <SprintBoard view={view} />
+  <Progress label="Tasks done" value={view.totals.byStatus.done} max={view.totals.all} />
+</WebViewHost>;
+```
+
+| Prop                    | Notes                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `theme`                 | `light` or `dark`. Default: the reader's system setting, so a page with one theme should set it.                                                                                  |
+| `tokens`                | Values for the tokens, typed as `UsbTokenOverrides`. Used in light and dark.                                                                                                      |
+| `locale`, `timeZone`    | For dates and numbers in views.                                                                                                                                                   |
+| `onNavigate`            | `(url) => boolean or void`. Called on a plain click on a link. Return `false` to let the browser follow it. Clicks that ask for a new tab or window always stay with the browser. |
+| `linkTarget`            | `_blank` (default) or `_self`, for links the browser follows.                                                                                                                     |
+| `maxWidth`, `className` | For the container, which stacks its children and is as wide as its parent.                                                                                                        |
+
+A view's own props win over the adapter. When rendering on a server, pass `now` to `SprintBoard` and set `locale` and `timeZone`, so the server and the browser write the same text. The components that use React context or hooks carry `'use client'`.
+
+Another kind of host can fill in a `ViewHost` with `ViewHostProvider`, as the chat adapter does.
 
 ## Sprint board View
 
@@ -164,4 +276,4 @@ What the file is:
 
 ### Build
 
-`pnpm build` runs [`scripts/build-view.mjs`](scripts/build-view.mjs) and then `tsc`. The script bundles `src/view/main.tsx` with esbuild (React, the View code and the ext-apps `App` in one minified ES module), minifies the stylesheet, and writes two generated modules that are not committed: `src/generated/sprint-board-html.ts` and `src/generated/sprint-board-css.ts`. `typecheck` and `test` run the script first, so they work on a fresh checkout. The View is about 460 kB, 135 kB gzipped; most of that is React DOM and the MCP client the ext-apps `App` is built on.
+`pnpm build` runs [`scripts/build-view.mjs`](scripts/build-view.mjs) and then `tsc`. The script bundles `src/adapters/mcp-app/main.tsx` with esbuild (React, the View code and the ext-apps `App` in one minified ES module), builds the stylesheet from `src/tokens.ts`, `src/styles/primitives.css` and `src/board/sprint-board.css`, and writes two generated modules that are not committed: `src/generated/sprint-board-html.ts` and `src/generated/views-css.ts`. `typecheck` and `test` run the script first, so they work on a fresh checkout. `build` also writes `dist/styles.css` and `dist/tokens.css`. The View is about 470 kB, 137 kB gzipped; most of that is React DOM and the MCP client the ext-apps `App` is built on.

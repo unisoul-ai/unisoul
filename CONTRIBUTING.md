@@ -37,21 +37,21 @@ node packages/cli/dist/bin.js --help
 
 ## Repository layout
 
-| Path                        | Contents                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `packages/persona-spec`     | The portable Persona format: [`SPEC.md`](packages/persona-spec/SPEC.md), JSON Schemas, parsers, validators and fixtures. |
-| `packages/skills-core`      | Skill parsing, bundling and verification.                                                                                |
-| `packages/knowledge`        | Knowledge files for a Persona, with secret detection.                                                                    |
-| `packages/directory-client` | Read-only client for the public Unisoul directory API (`https://api.unisoul.ai/public/v1`).                              |
-| `packages/engine`           | Create, read, update, validate and pin skills for local Personas.                                                        |
-| `packages/memory`           | Shared Agent memory: records, revisions, links, sprints, search, a SQLite store and the memory tools.                    |
-| `packages/handoff`          | Agent Handoff: targets, grants, the task lifecycle, providers, a SQLite store, the local runner and the handoff tools.   |
-| `packages/handoff-protocol` | The handoff webhook protocol: events, headers and HMAC-SHA256 sign and verify. No dependencies.                          |
-| `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                |
-| `packages/cli`              | The `unisoul` command line.                                                                                              |
-| `packages/views`            | Generic MCP Apps views: the sprint board contract, mapper, React component and View bundle. Private for now, not on npm. |
-| `docs/api`                  | OpenAPI description of the public directory API.                                                                         |
-| `docs/decisions`            | Architecture decision records.                                                                                           |
+| Path                        | Contents                                                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/persona-spec`     | The portable Persona format: [`SPEC.md`](packages/persona-spec/SPEC.md), JSON Schemas, parsers, validators and fixtures.            |
+| `packages/skills-core`      | Skill parsing, bundling and verification.                                                                                           |
+| `packages/knowledge`        | Knowledge files for a Persona, with secret detection.                                                                               |
+| `packages/directory-client` | Read-only client for the public Unisoul directory API (`https://api.unisoul.ai/public/v1`).                                         |
+| `packages/engine`           | Create, read, update, validate and pin skills for local Personas.                                                                   |
+| `packages/memory`           | Shared Agent memory: records, revisions, links, sprints, search, a SQLite store and the memory tools.                               |
+| `packages/handoff`          | Agent Handoff: targets, grants, the task lifecycle, providers, a SQLite store, the local runner and the handoff tools.              |
+| `packages/handoff-protocol` | The handoff webhook protocol: events, headers and HMAC-SHA256 sign and verify. No dependencies.                                     |
+| `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                           |
+| `packages/cli`              | The `unisoul` command line.                                                                                                         |
+| `packages/views`            | Generic MCP Apps views: the sprint board, shared tokens and primitives, host adapters and View bundle. Private for now, not on npm. |
+| `docs/api`                  | OpenAPI description of the public directory API.                                                                                    |
+| `docs/decisions`            | Architecture decision records.                                                                                                      |
 
 ## Proposing a Persona spec change
 

@@ -5,8 +5,8 @@ import type {
   McpUiStyles,
   McpUiTheme,
 } from '@modelcontextprotocol/ext-apps';
-import type { SprintView } from '../contract.js';
-import { isSprintView } from '../validate.js';
+import type { SprintView } from '../../contract.js';
+import { isSprintView } from '../../validate.js';
 
 /** The part of the ext-apps `App` the View uses. Tests pass a fake. */
 export type SprintBoardBridge = Pick<
