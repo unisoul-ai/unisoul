@@ -1,0 +1,386 @@
+/*
+ * The shared base and primitives. Everything here reads the --usb-* tokens and
+ * works inside any element with the class `usb`.
+ */
+
+.usb {
+  container-type: inline-size;
+  box-sizing: border-box;
+  padding: var(--usb-gap);
+  background: var(--usb-bg);
+  color: var(--usb-text);
+  font-family: var(--usb-font);
+  font-size: var(--usb-text-size);
+  line-height: var(--usb-line-height);
+  text-align: start;
+}
+
+.usb *,
+.usb *::before,
+.usb *::after {
+  box-sizing: border-box;
+}
+
+/* :where() keeps this reset from outranking the rules below. */
+.usb :where(p, ul, dl, dd, h1, h2, h3, h4, h5, h6) {
+  margin: 0;
+  padding: 0;
+}
+
+/* Read by screen readers, not shown. */
+.usb-vh,
+.usb-card-meta dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.usb :focus-visible {
+  outline: 2px solid var(--usb-ring);
+  outline-offset: 2px;
+  border-radius: var(--usb-radius-small);
+}
+
+.usb-muted {
+  color: var(--usb-muted);
+}
+
+/* Badges */
+
+.usb-badge {
+  padding: 0.0625rem var(--usb-space-sm);
+  border: 1px solid var(--usb-border);
+  border-radius: var(--usb-radius-full);
+  background: var(--usb-surface);
+  color: var(--usb-text);
+  font-size: var(--usb-small-size);
+  font-weight: var(--usb-weight-medium);
+}
+
+.usb-badge[data-tone='info'] {
+  border-color: transparent;
+  background: var(--usb-info-bg);
+  color: var(--usb-info-text);
+}
+
+.usb-badge[data-tone='success'] {
+  border-color: transparent;
+  background: var(--usb-success-bg);
+  color: var(--usb-success-text);
+}
+
+.usb-badge[data-tone='warning'] {
+  border-color: transparent;
+  background: var(--usb-warning-bg);
+  color: var(--usb-warning-text);
+}
+
+.usb-badge[data-tone='danger'] {
+  border-color: transparent;
+  background: var(--usb-danger-bg);
+  color: var(--usb-danger-text);
+}
+
+.usb-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+}
+
+.usb-status::before {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--usb-status-not-started);
+  content: '';
+}
+
+.usb-status[data-status='in_progress']::before {
+  background: var(--usb-status-in-progress);
+}
+
+.usb-status[data-status='waiting']::before {
+  background: var(--usb-status-waiting);
+}
+
+.usb-status[data-status='on_hold']::before {
+  background: var(--usb-status-on-hold);
+}
+
+.usb-status[data-status='done']::before {
+  background: var(--usb-status-done);
+}
+
+.usb-status[data-status='archived']::before {
+  background: var(--usb-status-archived);
+}
+
+/* Button */
+
+.usb-button {
+  min-height: 2rem;
+  padding: var(--usb-space-xs) var(--usb-space-md);
+  border: 1px solid var(--usb-border);
+  border-radius: var(--usb-radius);
+  background: var(--usb-card);
+  color: var(--usb-text);
+  font: inherit;
+  font-weight: var(--usb-weight-medium);
+  cursor: pointer;
+}
+
+.usb-button:hover:not(:disabled) {
+  background: var(--usb-surface);
+}
+
+.usb-button:disabled {
+  color: var(--usb-muted);
+  cursor: progress;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .usb-button {
+    transition: background-color 120ms ease;
+  }
+}
+
+/* Empty, error and loading states */
+
+.usb-state {
+  display: grid;
+  gap: var(--usb-space-xs);
+  padding: var(--usb-space-xl) var(--usb-space-lg);
+  border: 1px dashed var(--usb-border);
+  border-radius: var(--usb-radius);
+  color: var(--usb-muted);
+  text-align: center;
+}
+
+.usb-state[data-kind='error'] {
+  border-style: solid;
+  border-color: transparent;
+  background: var(--usb-danger-bg);
+  color: var(--usb-danger-text);
+}
+
+.usb-state-title {
+  color: var(--usb-text);
+  font-weight: var(--usb-weight-strong);
+}
+
+.usb-state[data-kind='error'] .usb-state-title {
+  color: inherit;
+}
+
+.usb-state-action {
+  margin-top: var(--usb-space-sm);
+}
+
+/* Cards */
+
+.usb-card {
+  display: grid;
+  gap: var(--usb-space-xs);
+  padding: var(--usb-space-sm) 0.625rem;
+  border: 1px solid var(--usb-border);
+  border-radius: var(--usb-radius);
+  background: var(--usb-card);
+  box-shadow: var(--usb-shadow);
+}
+
+.usb-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--usb-space-xs) var(--usb-space-sm);
+  font-size: var(--usb-small-size);
+}
+
+.usb-ref {
+  color: var(--usb-muted);
+  font-family: var(--usb-font-mono);
+  font-size: var(--usb-small-size);
+}
+
+.usb-priority {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--usb-space-xs);
+  margin-inline-start: auto;
+  color: var(--usb-text);
+}
+
+.usb-priority::before {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--usb-priority-low);
+  content: '';
+}
+
+.usb-priority[data-priority='urgent']::before {
+  background: var(--usb-priority-urgent);
+}
+
+.usb-priority[data-priority='high']::before {
+  background: var(--usb-priority-high);
+}
+
+.usb-priority[data-priority='medium']::before {
+  background: var(--usb-priority-medium);
+}
+
+.usb-card-title {
+  font-weight: var(--usb-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.usb-card-title a {
+  color: var(--usb-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.usb-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.375rem;
+  color: var(--usb-muted);
+  font-size: var(--usb-small-size);
+}
+
+.usb-card-meta div:not(:last-child)::after {
+  margin-inline-start: 0.375rem;
+  content: '·';
+}
+
+.usb-card-meta dd {
+  display: inline;
+  overflow-wrap: anywhere;
+}
+
+/* Table */
+
+.usb-table-scroll {
+  /* Positioned, so the visually hidden caption scrolls with the table. */
+  position: relative;
+  overflow-x: auto;
+  border: 1px solid var(--usb-border);
+  border-radius: var(--usb-radius);
+  background: var(--usb-card);
+}
+
+.usb-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--usb-text);
+  font-size: var(--usb-text-size);
+}
+
+.usb-table caption {
+  padding: var(--usb-space-sm) var(--usb-space-md);
+  font-weight: var(--usb-weight-strong);
+  text-align: start;
+}
+
+.usb-table :is(th, td) {
+  padding: var(--usb-space-sm) var(--usb-space-md);
+  border-top: 1px solid var(--usb-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.usb-table caption.usb-vh + thead th {
+  border-top: 0;
+}
+
+.usb-table thead th {
+  background: var(--usb-surface);
+  color: var(--usb-muted);
+  font-size: var(--usb-small-size);
+  font-weight: var(--usb-weight-strong);
+  white-space: nowrap;
+}
+
+.usb-table tbody th {
+  font-weight: var(--usb-weight-medium);
+}
+
+.usb-table [data-align='end'] {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.usb-table a {
+  color: var(--usb-link);
+  text-underline-offset: 2px;
+}
+
+.usb-table .usb-table-empty {
+  color: var(--usb-muted);
+  text-align: center;
+}
+
+/* Progress */
+
+.usb-progress {
+  display: grid;
+  gap: var(--usb-space-xs);
+}
+
+.usb-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--usb-space-sm);
+  color: var(--usb-muted);
+  font-size: var(--usb-small-size);
+}
+
+.usb-progress-counts {
+  color: var(--usb-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.usb-progress-track {
+  height: 0.5rem;
+  overflow: hidden;
+  border: 1px solid var(--usb-border);
+  border-radius: var(--usb-radius-full);
+  background: var(--usb-surface);
+}
+
+.usb-progress-fill {
+  height: 100%;
+  background: var(--usb-accent);
+}
+
+/* The web host adapter: a plain container. Views inside keep their own padding. */
+
+.usb-host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--usb-gap);
+  width: 100%;
+  padding: 0;
+  background: transparent;
+}
+
+@media (forced-colors: active) {
+  .usb-card,
+  .usb-state {
+    border: 1px solid CanvasText;
+  }
+
+  .usb-progress-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}

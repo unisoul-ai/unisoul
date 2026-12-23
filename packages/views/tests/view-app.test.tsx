@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SprintBoardApp } from '../src/view/app.js';
+import { SprintBoardApp } from '../src/adapters/mcp-app/app.js';
 import {
   SPRINT_BOARD_VIEW_MESSAGES,
   SprintBoardController,
   type SprintBoardBridge,
   type ToolResultLike,
-} from '../src/view/controller.js';
+} from '../src/adapters/mcp-app/controller.js';
 import { toSprintView } from '../src/index.js';
 import { expectNoAxeViolations } from './axe.js';
 import { board, fullView } from './fixtures.js';

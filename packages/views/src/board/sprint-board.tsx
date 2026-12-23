@@ -1,18 +1,23 @@
-import { useId, type JSX, type MouseEvent } from 'react';
+'use client';
+
+import { useId, type JSX } from 'react';
 import type {
   SprintView,
   SprintViewColumn,
   SprintViewEmptyReason,
-  SprintViewPriority,
   SprintViewSprintLabel,
   SprintViewTask,
 } from '../contract.js';
+import { useViewHost, ViewHostProvider, ViewLink, type ViewHost } from '../host.js';
+import { Badge, PriorityLabel } from '../primitives/badge.js';
+import { Card, type CardDetail } from '../primitives/card.js';
+import { EmptyState, ErrorState, LoadingState } from '../primitives/state.js';
+import { usbTokenStyle } from '../tokens.js';
 import {
   formatAge,
   formatCount,
   formatDay,
   formatTimestamp,
-  safeUrl,
   taskCount,
   type FormatOptions,
 } from './format.js';
@@ -35,18 +40,18 @@ export interface SprintBoardProps {
   refreshing?: boolean;
   /**
    * Called with a task's link instead of following it, for hosts that open
-   * links themselves (a sandboxed frame cannot).
+   * links themselves (a sandboxed frame cannot). Default: the host's.
    */
   onOpenLink?: (url: string) => void;
   /** The time to measure staleness from. Default: now. */
   now?: Date | number;
   /** Age after which the board is marked out of date. `null` turns it off. */
   staleAfterMs?: number | null;
-  /** Forces light or dark. Default: follows the reader's system setting. */
+  /** Forces light or dark. Default: the host's, else the reader's system setting. */
   theme?: 'light' | 'dark';
-  /** BCP 47 locale for dates and numbers. */
+  /** BCP 47 locale for dates and numbers. Default: the host's. */
   locale?: string;
-  /** IANA time zone for the "as of" time. */
+  /** IANA time zone for the "as of" time. Default: the host's. */
   timeZone?: string;
   /** Heading level of the board title. Column headings are one below. Default 2. */
   headingLevel?: 1 | 2 | 3 | 4 | 5;
@@ -57,13 +62,6 @@ const SPRINT_LABELS: Readonly<Record<SprintViewSprintLabel, string>> = {
   next: 'Next',
   future: 'Future',
   done: 'Done',
-};
-
-const PRIORITY_LABELS: Readonly<Record<SprintViewPriority, string>> = {
-  urgent: 'Urgent',
-  high: 'High',
-  medium: 'Medium',
-  low: 'Low',
 };
 
 const EMPTY_TEXT: Readonly<Record<SprintViewEmptyReason, { title: string; body: string }>> = {
@@ -88,7 +86,8 @@ const headingTag = (level: number): HeadingTag =>
 /**
  * A read-only sprint board over a SprintView v1: the sprint, its six status
  * columns with counts for the whole sprint, and the task cards the view
- * carries. Style it with `SPRINT_BOARD_CSS`.
+ * carries. Props win over the host it is shown in (see `ViewHost`). Style it
+ * with the package stylesheet.
  */
 export function SprintBoard(props: SprintBoardProps): JSX.Element {
   const {
@@ -99,11 +98,21 @@ export function SprintBoard(props: SprintBoardProps): JSX.Element {
     onOpenLink,
     now = Date.now(),
     staleAfterMs = SPRINT_BOARD_STALE_AFTER_MS,
-    theme,
-    locale,
-    timeZone,
     headingLevel = 2,
   } = props;
+  const outer = useViewHost();
+  const theme = props.theme ?? outer.theme;
+  const locale = props.locale ?? outer.locale;
+  const timeZone = props.timeZone ?? outer.timeZone;
+  const host: ViewHost = onOpenLink
+    ? {
+        ...outer,
+        onLinkClick: (url, event) => {
+          event.preventDefault();
+          onOpenLink(url);
+        },
+      }
+    : outer;
   const titleId = useId();
   const format: FormatOptions = { locale, timeZone };
   const Title = headingTag(headingLevel);
@@ -117,17 +126,22 @@ export function SprintBoard(props: SprintBoardProps): JSX.Element {
   const shown = view ? view.columns.reduce((sum, column) => sum + column.tasks.length, 0) : 0;
 
   return (
-    <section className="usb" data-theme={theme} aria-labelledby={titleId} aria-busy={refreshing}>
+    <section
+      className="usb"
+      data-theme={theme}
+      style={usbTokenStyle(outer.tokens)}
+      aria-labelledby={titleId}
+      aria-busy={refreshing}
+    >
       <header className="usb-header">
         <div className="usb-heading">
           <Title className="usb-title" id={titleId}>
             {sprint ? sprint.name : 'Sprint board'}
           </Title>
           {sprint ? (
-            <span className="usb-badge" data-label={sprint.label}>
-              <span className="usb-vh">Sprint status: </span>
+            <Badge tone={sprint.label === 'current' ? 'info' : 'neutral'} prefix="Sprint status">
               {SPRINT_LABELS[sprint.label]}
-            </span>
+            </Badge>
           ) : null}
         </div>
         {sprint && (sprint.startsOn || sprint.endsOn) ? (
@@ -187,33 +201,28 @@ export function SprintBoard(props: SprintBoardProps): JSX.Element {
 
       {view === null ? (
         error ? (
-          <div className="usb-state" data-kind="error" role="alert">
-            <p className="usb-state-title">The sprint board could not be shown</p>
-            <p>{error}</p>
-          </div>
+          <ErrorState title="The sprint board could not be shown">{error}</ErrorState>
         ) : (
-          <div className="usb-state" data-kind="loading" role="status">
-            <p className="usb-state-title">Loading the sprint board…</p>
-          </div>
+          <LoadingState title="Loading the sprint board…" />
         )
       ) : emptyReason ? (
-        <div className="usb-state" data-kind={emptyReason}>
-          <p className="usb-state-title">{EMPTY_TEXT[emptyReason].title}</p>
-          <p>{EMPTY_TEXT[emptyReason].body}</p>
-        </div>
+        <EmptyState kind={emptyReason} title={EMPTY_TEXT[emptyReason].title}>
+          {EMPTY_TEXT[emptyReason].body}
+        </EmptyState>
       ) : (
-        // A scrolling region must be reachable by keyboard, so it takes focus.
-        <div className="usb-columns" role="group" aria-label="Board columns" tabIndex={0}>
-          {view.columns.map((column) => (
-            <BoardColumn
-              key={column.status}
-              column={column}
-              headingLevel={headingLevel + 1}
-              format={format}
-              onOpenLink={onOpenLink}
-            />
-          ))}
-        </div>
+        <ViewHostProvider host={host}>
+          {/* A scrolling region must be reachable by keyboard, so it takes focus. */}
+          <div className="usb-columns" role="group" aria-label="Board columns" tabIndex={0}>
+            {view.columns.map((column) => (
+              <BoardColumn
+                key={column.status}
+                column={column}
+                headingLevel={headingLevel + 1}
+                format={format}
+              />
+            ))}
+          </div>
+        </ViewHostProvider>
       )}
     </section>
   );
@@ -241,9 +250,8 @@ function BoardColumn(props: {
   column: SprintViewColumn;
   headingLevel: number;
   format: FormatOptions;
-  onOpenLink: ((url: string) => void) | undefined;
 }): JSX.Element {
-  const { column, headingLevel, format, onOpenLink } = props;
+  const { column, headingLevel, format } = props;
   const headingId = useId();
   const Heading = headingTag(headingLevel);
   const listed = column.tasks.length;
@@ -259,7 +267,7 @@ function BoardColumn(props: {
       {listed > 0 ? (
         <ul className="usb-tasks">
           {column.tasks.map((task) => (
-            <TaskCard key={task.id} task={task} onOpenLink={onOpenLink} />
+            <TaskCard key={task.id} task={task} />
           ))}
         </ul>
       ) : (
@@ -274,61 +282,18 @@ function BoardColumn(props: {
   );
 }
 
-function TaskCard(props: {
-  task: SprintViewTask;
-  onOpenLink: ((url: string) => void) | undefined;
-}): JSX.Element {
-  const { task, onOpenLink } = props;
-  const url = safeUrl(task.url);
-  const open = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!onOpenLink || !url) return;
-    event.preventDefault();
-    onOpenLink(url);
-  };
+function TaskCard({ task }: { task: SprintViewTask }): JSX.Element {
+  const details: CardDetail[] = [];
+  if (task.assignee) details.push({ label: 'Assignee', value: task.assignee.name });
+  if (task.area) details.push({ label: 'Area', value: task.area });
+  if (task.project) details.push({ label: 'Project', value: task.project.title });
   return (
-    <li className="usb-card">
-      {task.ref || task.priority ? (
-        <p className="usb-card-top">
-          {task.ref ? <span className="usb-ref">{task.ref}</span> : null}
-          {task.priority ? (
-            <span className="usb-priority" data-priority={task.priority}>
-              <span className="usb-vh">Priority: </span>
-              {PRIORITY_LABELS[task.priority]}
-            </span>
-          ) : null}
-        </p>
-      ) : null}
-      <p className="usb-card-title">
-        {url ? (
-          <a href={url} target="_blank" rel="noopener noreferrer" onClick={open}>
-            {task.title}
-          </a>
-        ) : (
-          task.title
-        )}
-      </p>
-      {task.assignee || task.area || task.project ? (
-        <dl className="usb-card-meta">
-          {task.assignee ? (
-            <div>
-              <dt>Assignee</dt>
-              <dd>{task.assignee.name}</dd>
-            </div>
-          ) : null}
-          {task.area ? (
-            <div>
-              <dt>Area</dt>
-              <dd>{task.area}</dd>
-            </div>
-          ) : null}
-          {task.project ? (
-            <div>
-              <dt>Project</dt>
-              <dd>{task.project.title}</dd>
-            </div>
-          ) : null}
-        </dl>
-      ) : null}
-    </li>
+    <Card
+      as="li"
+      reference={task.ref}
+      label={task.priority ? <PriorityLabel priority={task.priority} /> : null}
+      title={<ViewLink href={task.url}>{task.title}</ViewLink>}
+      details={details}
+    />
   );
 }

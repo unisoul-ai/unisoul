@@ -30,6 +30,16 @@
       "types": "./dist/react.d.ts",
       "import": "./dist/react.js"
     },
+    "./tokens": {
+      "types": "./dist/tokens.d.ts",
+      "import": "./dist/tokens.js"
+    },
+    "./fixtures": {
+      "types": "./dist/fixtures.d.ts",
+      "import": "./dist/fixtures.js"
+    },
+    "./styles.css": "./dist/styles.css",
+    "./tokens.css": "./dist/tokens.css",
     "./schema/sprint-view.v1.json": "./schema/sprint-view.v1.json"
   },
   "files": [
@@ -42,7 +52,7 @@
   ],
   "scripts": {
     "build:view": "node scripts/build-view.mjs",
-    "build": "node scripts/build-view.mjs --report && tsc -p tsconfig.build.json",
+    "build": "node scripts/build-view.mjs --report --dist && tsc -p tsconfig.build.json",
     "typecheck": "node scripts/build-view.mjs && tsc -p tsconfig.json --noEmit",
     "lint": "eslint src tests",
     "test": "node scripts/build-view.mjs && vitest run",

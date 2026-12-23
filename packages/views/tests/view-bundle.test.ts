@@ -90,8 +90,10 @@ describe('sprint board View bundle', () => {
     expect(html).not.toMatch(/\bfrom\s*["']https?:/);
     expect(html).not.toMatch(/importScripts|new Worker\(|sourceMappingURL/);
     // The View's own code calls neither fetch nor XMLHttpRequest, and opens no socket.
-    const source = ['app.tsx', 'controller.ts', 'main.tsx']
-      .map((file) => readFileSync(new URL(`../src/view/${file}`, import.meta.url), 'utf8'))
+    const source = ['app.tsx', 'controller.ts', 'main.tsx', 'mcp-app-host.tsx']
+      .map((file) =>
+        readFileSync(new URL(`../src/adapters/mcp-app/${file}`, import.meta.url), 'utf8'),
+      )
       .join('\n');
     expect(source).not.toMatch(/\bfetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon/);
   });
