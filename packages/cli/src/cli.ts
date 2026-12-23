@@ -25,7 +25,7 @@ import {
 } from '@unisoul-ai/engine';
 import { runStdioServer } from '@unisoul-ai/mcp-local';
 import { HandoffError } from '@unisoul-ai/handoff';
-import { MemoryError } from '@unisoul-ai/memory';
+import { MemoryError, ReadOnlyMemoryOpenError } from '@unisoul-ai/memory';
 import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
 import { UsageError } from './usage.js';
@@ -58,6 +58,8 @@ Usage:
   unisoul memory list [--type <type>] [--status <s>] [--project <id>] [--tag <t>] [--archived]
   unisoul memory search <text> [same filters as list]
   unisoul memory show <id|ref> [--history]
+  unisoul memory export --vault <dir>
+  unisoul memory import --vault <dir> [--apply --reason <text>]
   unisoul memory add <project|task|note|decision> <title> [--body <text>] [--tag <t>]...
                      [--status <s>] [--project <id>] [--priority <p>] [--assignee <name>]
                      [--area <name>] [--due <YYYY-MM-DD>] [--key <KEY>]
@@ -144,6 +146,8 @@ const OPTIONS = {
   area: { type: 'string' },
   due: { type: 'string' },
   reason: { type: 'string' },
+  vault: { type: 'string' },
+  apply: { type: 'boolean' },
   key: { type: 'string' },
   'link-type': { type: 'string' },
   'replace-parent': { type: 'boolean' },
@@ -504,6 +508,10 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
     error instanceof HandoffError
   ) {
     io.stderr(`Error (${error.code}): ${error.message}\n`);
+    return 1;
+  }
+  if (error instanceof ReadOnlyMemoryOpenError) {
+    io.stderr(error.message + '\n');
     return 1;
   }
   if (live && error instanceof TypeError) {

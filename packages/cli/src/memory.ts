@@ -1,6 +1,8 @@
+import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   defaultMemoryDbPath,
+  InMemoryMemoryStore,
   isDefaultMemoryDbPath,
   isUnderUnisoulHome,
   MEMORY_LINK_TYPES,
@@ -20,6 +22,7 @@ import {
   type MemoryStore,
   type MemoryTaskPriority,
 } from '@unisoul-ai/memory';
+import { exportVault, planVault, vaultReason } from './memory-vault.js';
 import { UsageError } from './usage.js';
 
 /** How CLI writes appear in memory history. */
@@ -37,6 +40,8 @@ export interface MemoryCommandValues {
   area?: string;
   due?: string;
   reason?: string;
+  vault?: string;
+  apply?: boolean;
   revision?: string;
   limit?: string;
   db?: string;
@@ -434,9 +439,10 @@ export async function cmdMemory(
   positionals: string[],
   values: MemoryCommandValues,
   io: MemoryCommandIo,
-  openStore: (path: string) => MemoryStore = (path) =>
+  openStore: (path: string, readOnly?: boolean) => MemoryStore = (path, readOnly) =>
     new SqliteMemoryStore({
       path,
+      readOnly,
       defaultActor: CLI_MEMORY_ACTOR,
       // Owner-only inside the library root; a --db path elsewhere is left alone.
       privateFiles:
@@ -456,6 +462,8 @@ export async function cmdMemory(
     'link',
     'sprints',
     'board',
+    'export',
+    'import',
   ];
   if (!action || !known.includes(action)) {
     throw new UsageError(`memory takes ${known.filter((name) => name !== 'write').join(', ')}.`);
@@ -463,7 +471,57 @@ export async function cmdMemory(
   if (action === 'search' && rest.length === 0) {
     throw new UsageError('memory search needs a query: unisoul memory search <text>');
   }
-  const store = openStore(memoryDbPath(values, io));
+  const path = memoryDbPath(values, io);
+  if (action === 'export' || action === 'import') {
+    if (!values.vault?.trim() || rest.length > 0) {
+      throw new UsageError('Use memory ' + action + ' --vault <dir>.');
+    }
+    if (action === 'export' && values.apply) throw new UsageError('--apply is for memory import.');
+    const root = resolve(io.cwd, values.vault);
+    const database = await stat(path).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return null;
+    });
+    const readStore = database ? openStore(path, true) : new InMemoryMemoryStore();
+    try {
+      if (action === 'export') {
+        const exported = await exportVault(readStore, root);
+        if (values.json) printJson(io, { exported });
+        else io.stdout('Exported ' + exported + ' record(s).\n');
+        return 0;
+      }
+      const apply = values.apply === true;
+      const { operations, ...summary } = await planVault(
+        readStore,
+        root,
+        vaultReason(apply, values.reason),
+      );
+      if (apply && operations.length) {
+        const writeStore = openStore(path);
+        try {
+          await writeStore.commitBatch({ operations }, { actor: CLI_MEMORY_ACTOR });
+        } finally {
+          await writeStore.close();
+        }
+      }
+      if (values.json) printJson(io, { applied: apply, ...summary });
+      else {
+        io.stdout(apply ? 'Applied vault import.\n' : 'Dry run. No records written.\n');
+        for (const [action, files] of Object.entries(summary)) {
+          io.stdout(action + ': ' + files.length + '\n');
+          if (action !== 'unchanged')
+            for (const file of files) io.stdout('  ' + JSON.stringify(file) + '\n');
+        }
+      }
+      return 0;
+    } finally {
+      await readStore.close();
+    }
+  }
+  if (values.vault !== undefined || values.apply) {
+    throw new UsageError('--vault and --apply are for memory export/import.');
+  }
+  const store = openStore(path);
   try {
     switch (action) {
       case 'list':

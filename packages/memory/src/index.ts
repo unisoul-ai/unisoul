@@ -129,6 +129,7 @@ export {
   MEMORY_DB_FILE,
   MEMORY_MIN_NODE_VERSION,
   MEMORY_SQLITE_SCHEMA_VERSION,
+  ReadOnlyMemoryOpenError,
   SqliteBackend,
   SqliteMemoryStore,
   type SqliteMemoryStoreOptions,

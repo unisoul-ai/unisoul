@@ -75,6 +75,32 @@ unisoul memory board current --project <project-id>
 
 Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. Add `--json` to any memory command for machine-readable output.
 
+### Edit memory in a local Markdown vault
+
+```sh
+unisoul memory export --vault ./memory-vault
+unisoul memory import --vault ./memory-vault
+unisoul memory import --vault ./memory-vault --apply --reason "Reviewed local edits"
+```
+
+Export writes plaintext into a new or empty directory. Keep it private if your memory contains personal or sensitive information. Each record uses its ID as the filename. Project records and their children sit in `project-<id>` folders. Front matter carries the ID, revision, ref, type, title, status, tags, aliases (the current ref), fields and links. The Markdown body preserves your text and adds a generated wikilink footer for linked records.
+
+Import previews creates, updates and unchanged files. With `--apply`, up to 100 changes commit in one batch. Existing records must match their stored revision before edits can apply. Edit the title, status, tags, fields or body, leaving the generated footer and record metadata intact. Use the usual memory commands to change links, parents or archive status. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
+
+For a new note, create a Markdown file at the vault root with front matter like this. Put it in an existing `project-<id>` folder to assign it to that project.
+
+```markdown
+---
+type: note
+title: Example note
+tags: [example]
+---
+
+This is the note body.
+```
+
+A file without an ID creates a new record on each apply. After applying new files, export to a fresh directory to get their IDs before the next import. Import reads only the root and its direct project folders, skips symlinks and limits each file to 1 MiB. Keep the vault directory stable while the CLI runs. This workflow edits the originating local database and does not restore IDs or links into another database.
+
 ### Agent Handoff
 
 ```sh

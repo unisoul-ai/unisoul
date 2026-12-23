@@ -682,6 +682,14 @@ function restrictToOwner(target: string, mode: number): void {
   }
 }
 
+/** A read-only SQLite connection could not initialize. */
+export class ReadOnlyMemoryOpenError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = 'ReadOnlyMemoryOpenError';
+  }
+}
+
 /** The SQLite storage primitives. Rules live in the engine. */
 export class SqliteBackend implements MemoryBackend {
   readonly db: DatabaseSync;
@@ -689,14 +697,14 @@ export class SqliteBackend implements MemoryBackend {
   private depth = 0;
   private closed = false;
 
-  constructor(path: string, options: { privateFiles?: boolean } = {}) {
+  constructor(path: string, options: { privateFiles?: boolean; readOnly?: boolean } = {}) {
     const { DatabaseSync } = loadSqlite();
     // Files inside the Unisoul home ($UNISOUL_HOME or ~/.unisoul) are owner-only;
     // a path the user chose elsewhere is left alone unless privateFiles says otherwise.
     const isPrivate =
       path !== ':memory:' &&
       (options.privateFiles ?? (isDefaultMemoryDbPath(path) || isUnderUnisoulHome(path)));
-    if (path !== ':memory:') {
+    if (!options.readOnly && path !== ':memory:') {
       const dir = dirname(path);
       if (isPrivate) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -714,25 +722,58 @@ export class SqliteBackend implements MemoryBackend {
         mkdirSync(dir, { recursive: true });
       }
     }
-    this.db = new DatabaseSync(path);
-    if (!fts5Available(this.db)) {
-      this.db.close();
-      throw new Error(
-        `SqliteMemoryStore needs SQLite with FTS5, which Node.js ${MEMORY_MIN_NODE_VERSION} and newer include. This is Node.js ${process.version}. Upgrade Node.js to ${MEMORY_MIN_NODE_VERSION} or newer.`,
-      );
-    }
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    if (path !== ':memory:') {
-      this.db.exec('PRAGMA journal_mode = WAL');
-      if (isPrivate) {
-        // The WAL and shared-memory files hold the same data as the database.
-        for (const suffix of ['', '-wal', '-shm']) {
-          if (existsSync(path + suffix)) restrictToOwner(path + suffix, 0o600);
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(path, { readOnly: options.readOnly });
+      this.db = db;
+      if (!fts5Available(this.db)) {
+        throw new Error(
+          `SqliteMemoryStore needs SQLite with FTS5, which Node.js ${MEMORY_MIN_NODE_VERSION} and newer include. This is Node.js ${process.version}. Upgrade Node.js to ${MEMORY_MIN_NODE_VERSION} or newer.`,
+        );
+      }
+      this.db.exec('PRAGMA busy_timeout = 5000');
+      if (!options.readOnly && path !== ':memory:') {
+        this.db.exec('PRAGMA journal_mode = WAL');
+        if (isPrivate) {
+          // The WAL and shared-memory files hold the same data as the database.
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (existsSync(path + suffix)) restrictToOwner(path + suffix, 0o600);
+          }
         }
       }
+      this.db.exec('PRAGMA foreign_keys = ON');
+      if (options.readOnly) {
+        const { user_version: version } = this.db.prepare('PRAGMA user_version').get()!;
+        if (version !== MEMORY_SQLITE_SCHEMA_VERSION) {
+          throw new Error(
+            'Read-only memory requires the current SQLite schema. Open it in write mode with a compatible version first.',
+          );
+        }
+      } else {
+        this.migrate();
+      }
+    } catch (error) {
+      try {
+        db?.close();
+      } catch {
+        // Preserve the error that caused initialization to fail.
+      }
+      const sqliteError = error as { code?: string; errcode?: number } | null;
+      // Extended SQLite result codes keep their primary result code in the low byte.
+      const SQLITE_READONLY = 8;
+      if (
+        options.readOnly &&
+        sqliteError?.code === 'ERR_SQLITE_ERROR' &&
+        typeof sqliteError.errcode === 'number' &&
+        (sqliteError.errcode & 0xff) === SQLITE_READONLY
+      ) {
+        throw new ReadOnlyMemoryOpenError(
+          'Cannot open the memory database in read-only mode. A WAL database may need readable -wal and -shm files or a directory where SQLite can create them.',
+          error,
+        );
+      }
+      throw error;
     }
-    this.db.exec('PRAGMA foreign_keys = ON');
-    this.migrate();
   }
 
   private migrate(): void {
@@ -1066,6 +1107,8 @@ export interface SqliteMemoryStoreOptions extends LocalMemoryStoreOptions {
    * file is inside `$UNISOUL_HOME` or `~/.unisoul`.
    */
   privateFiles?: boolean;
+  /** Open an existing current-schema database without writes, migrations or chmod. */
+  readOnly?: boolean;
 }
 
 /** A MemoryStore in one SQLite file. Safe to open from several processes at once. */
@@ -1075,10 +1118,7 @@ export class SqliteMemoryStore extends LocalMemoryStore {
   constructor(options: SqliteMemoryStoreOptions = {}) {
     const path = options.path ?? defaultMemoryDbPath();
     super(
-      new SqliteBackend(
-        path,
-        options.privateFiles === undefined ? {} : { privateFiles: options.privateFiles },
-      ),
+      new SqliteBackend(path, { privateFiles: options.privateFiles, readOnly: options.readOnly }),
       options,
     );
     this.path = path;
