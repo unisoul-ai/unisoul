@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Adds a read-only SQLite open mode for current-schema memory databases.
-
 ## 0.3.2 - 2026-12-21
 
 - No changes. Released with the other `@unisoul-ai` packages.

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -134,6 +135,58 @@ describe('memory vault through the CLI executable', () => {
       update: [name],
     });
     expect(json('show', task.id, '--history')).toEqual(before);
+  });
+
+  it('normalizes CRLF in unlinked records and new files', () => {
+    const note = json('add', 'note', 'Unlinked note', '--body', 'First line\nSecond line').record;
+    json('export', '--vault', 'vault');
+    const name = note.id + '.md';
+    const file = join(root, 'vault', name);
+    const original = readFileSync(file, 'utf8');
+    writeFileSync(file, original.replace(/\r?\n/g, '\r\n'));
+    writeFileSync(
+      join(root, 'vault', 'new.md'),
+      '---\r\ntype: note\r\ntitle: New note\r\n---\r\nNew line\r\nSecond line',
+    );
+    const before = json('show', note.id, '--history');
+    expect(json('import', '--vault', 'vault')).toMatchObject({
+      applied: false,
+      create: ['new.md'],
+      update: [],
+      unchanged: [name],
+    });
+    expect(json('import', '--vault', 'vault', '--apply', '--reason', 'New note')).toMatchObject({
+      applied: true,
+      create: ['new.md'],
+      update: [],
+      unchanged: [name],
+    });
+    expect(json('show', note.id, '--history')).toEqual(before);
+    expect(json('list').items).toContainEqual(
+      expect.objectContaining({ title: 'New note', body: 'New line\nSecond line' }),
+    );
+  });
+
+  it('permits a symlinked ancestor but still rejects a symlinked vault root', () => {
+    const parent = join(root, 'parent');
+    const linkedParent = join(root, 'linked-parent');
+    mkdirSync(parent);
+    symlinkSync(parent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+    const vault = join(linkedParent, 'vault');
+    expect(json('export', '--vault', vault)).toEqual({ exported: 0 });
+    writeFileSync(join(vault, 'new.md'), '---\ntype: note\ntitle: Fixture\n---\nLocal text');
+    expect(json('import', '--vault', vault)).toMatchObject({
+      applied: false,
+      create: ['new.md'],
+    });
+    const linkedVault = join(root, 'linked-vault');
+    symlinkSync(
+      join(parent, 'vault'),
+      linkedVault,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    expect(run('import', '--vault', linkedVault).stderr).toContain('without symlinks');
+    expect(run('export', '--vault', linkedVault).stderr).toContain('without symlinks');
   });
 
   it('previews without creating a database and skips symlinks', () => {

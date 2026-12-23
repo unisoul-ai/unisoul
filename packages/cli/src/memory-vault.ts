@@ -27,10 +27,8 @@ function recordId(value: unknown): string {
   return value;
 }
 
-// Check each component, including the selected root, without following symlinks.
+// Check the vault root or a directory inside it, without following its symlink.
 async function checkDirectory(path: string): Promise<void> {
-  const parent = dirname(path);
-  if (parent !== path) await checkDirectory(parent);
   if (!(await lstat(path)).isDirectory()) {
     throw new UsageError('Vault paths must use real directories, without symlinks.');
   }
@@ -53,7 +51,6 @@ function linkFooter(links: ReturnType<typeof linkMetadata>): string {
 }
 
 export async function exportVault(store: MemoryStore, root: string): Promise<number> {
-  await checkDirectory(dirname(root));
   await mkdir(root, { mode: 0o700 }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   });
@@ -144,7 +141,10 @@ async function readEntry(path: string) {
     if (Object.keys(header).some((key) => !allowed.includes(key))) {
       throw new UsageError('Unrecognized vault front matter field.');
     }
-    return { header: header as Record<string, unknown>, body: markdown.slice(match[0].length) };
+    return {
+      header: header as Record<string, unknown>,
+      body: markdown.slice(match[0].length).replace(/\r\n/g, '\n'),
+    };
   } finally {
     await file.close();
   }
@@ -240,19 +240,15 @@ export async function planVault(
           'Record type, ref, aliases and links are read-only; refresh a stale vault.',
         );
       const footer = linkFooter(links);
-      const hasLfFooter = body.endsWith(footer);
-      const actualFooter = hasLfFooter ? footer : footer.replace(/\n/g, '\r\n');
-      if (!body.endsWith(actualFooter))
+      if (!body.endsWith(footer))
         throw new UsageError('The generated wikilink footer is read-only.');
-      const bodyWithoutFooter = body.slice(0, body.length - actualFooter.length);
       const content = validateCreate({
         ...input,
-        body: hasLfFooter ? bodyWithoutFooter : bodyWithoutFooter.replace(/\r\n/g, '\n'),
+        body: body.slice(0, body.length - footer.length),
       });
       const patch: MemoryUpdatePatch = {};
       for (const key of ['title', 'body', 'tags', 'status'] as const) {
-        const prior =
-          key === 'body' && !hasLfFooter ? record.body.replace(/\r\n/g, '\n') : record[key];
+        const prior = key === 'body' ? record.body.replace(/\r\n/g, '\n') : record[key];
         if (!isDeepStrictEqual(content[key], prior)) Object.assign(patch, { [key]: content[key] });
       }
       const changedFields = new Set([
