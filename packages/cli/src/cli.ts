@@ -28,6 +28,7 @@ import { HandoffError } from '@unisoul-ai/handoff';
 import { MemoryError, ReadOnlyMemoryOpenError } from '@unisoul-ai/memory';
 import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
+import { cmdSchema } from './schema.js';
 import { UsageError } from './usage.js';
 
 export const CLI_VERSION = '0.3.4';
@@ -81,7 +82,17 @@ Usage:
   unisoul handoff show <task-id>
   unisoul handoff report <task-id> --status succeeded|failed --summary <text> [--pr-url <url>]
   unisoul handoff tick
+  unisoul schema [--client agents|claude|cursor|all] [--hosted] [--write <dir>] [--check]
   unisoul mcp [--home <dir>]
+
+Agent rules for a repository (unisoul schema):
+  Prints the rules that tell Agents when to read Knowledge and update Projects, as a
+  Markdown block. (unisoul init creates persona folders; it does not write this block.)
+  --write <dir>       Insert or replace only that block in the client's file in <dir>.
+  --check             Write nothing; exit 1 when the block is missing or out of date.
+                      Checks the --write folder, or the current one.
+  --client <client>   agents and cursor: AGENTS.md (default). claude: CLAUDE.md. all: both.
+  --hosted            Use the hosted connector's tool names instead of the local server's.
 
 MCP server (unisoul mcp):
   Starts the local MCP server on stdin and stdout so an Agent can use local personas.
@@ -163,6 +174,10 @@ const OPTIONS = {
   summary: { type: 'string' },
   'pr-url': { type: 'string' },
   target: { type: 'string' },
+  client: { type: 'string' },
+  hosted: { type: 'boolean' },
+  write: { type: 'string' },
+  check: { type: 'boolean' },
   'base-url': { type: 'string' },
   fixtures: { type: 'boolean' },
   force: { type: 'boolean' },
@@ -556,6 +571,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return await cmdSkills(rest, values, io);
       case 'listings':
         return await cmdListings(rest, values, io);
+      case 'schema':
+        return await cmdSchema(rest, values, io);
       case 'mcp':
         return await cmdMcp(rest, values, io);
       case 'memory':

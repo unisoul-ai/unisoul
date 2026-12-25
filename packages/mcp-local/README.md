@@ -195,9 +195,9 @@ Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Publi
 
 ### Knowledge Hubs
 
-A Knowledge Hub is a record (normally a note) added as an entry point to what the workspace knows: who the company is, what it sells, how it talks. There can be several. Add one with `memory_write` and `action=add_company_hub` (`id`, and optionally `slug` and `display_order`), remove it with `remove_company_hub`, and list them with `memory` and `action=hubs`. Link a hub to projects, personas and docs with `related_to` links.
+A Knowledge Hub is a record (normally a note) added as an entry point to what the workspace knows: who the company is, what it sells, how it talks. There can be several. Add one with `memory_write` and `action=add_company_hub` (`id`, and optionally `slug` and `display_order`), remove it with `remove_company_hub`, and list them with `memory` and `action=hubs`, which also returns the active projects and current sprints. Link a hub to projects, personas and docs with `related_to` links.
 
-The resource `unisoul://workspace/context` (`text/markdown`) is the same list as one document: each hub with a summary and its linked records. With exactly one hub it includes the hub's full text. With none it says how to add one. `resources/list` lists it and `resources/read` returns it. The server instructions tell Agents to read it before company, product or marketing work.
+The resource `unisoul://workspace/context` (`text/markdown`) is the workspace on one page: how to use it, each hub with a summary and its linked records, active projects and current sprints, and what to write back. With exactly one hub it includes the hub's text. With none it says how to add one. It is at most 6 KB, so long hub text is cut and followed by the call that reads the rest. `resources/list` lists it and `resources/read` returns it. The server instructions open with these rules: read Knowledge first, keep Projects up to date, and write back decisions and lasting findings. To put the same rules in a repository's `AGENTS.md`, run [`unisoul schema`](../cli/README.md#agent-rules-for-a-repository).
 
 ### Sprint board
 

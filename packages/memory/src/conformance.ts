@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Awaitable, MemoryBackend } from './backend.js';
 import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
+import { hasUnlinkedKnowledge, listActiveWork } from './hubs.js';
 import { LocalMemoryStore } from './store.js';
 import type { NormalizedActor } from './validate.js';
 import { MEMORY_HUB_FILTERS, MemoryError } from './types.js';
@@ -1266,6 +1267,53 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           (await store.listHubs()).map((entry) => entry.record.title),
           ['Company'],
         );
+      });
+
+      test('lists active work, and finds Knowledge that no hub links to', async ({
+        backend,
+        workspaceId,
+      }) => {
+        const store = new LocalMemoryStore(backend, { workspaceId });
+        const create = async (
+          type: 'project' | 'note' | 'decision',
+          title: string,
+          status?: string,
+        ) =>
+          (
+            await store.commitChange({
+              change: { kind: 'create', type, title, ...(status ? { status } : {}) },
+            })
+          ).record;
+        const open = await create('project', 'Open', 'active');
+        const planned = await create('project', 'Planned', 'planned');
+        const everyone = await store.createSprint({ name: 'Everyone' });
+        const inOpen = await store.createSprint({ projectId: open.id, name: 'Build' });
+        await store.createSprint({ projectId: planned.id, name: 'Later' });
+        await store.startSprint({ sprintId: inOpen.id });
+        await store.startSprint({ sprintId: everyone.id });
+        const work = await listActiveWork(store);
+        assert.deepEqual(
+          work.active_projects.map((project) => project.title),
+          ['Open'],
+        );
+        assert.deepEqual(
+          work.current_sprints.map((sprint) => [sprint.name, sprint.project?.title ?? null]),
+          [
+            ['Everyone', null],
+            ['Build', 'Open'],
+          ],
+        );
+
+        const hub = await create('note', 'Company');
+        const decision = await create('decision', 'Ship weekly');
+        assert.equal(await hasUnlinkedKnowledge(store, [decision]), false);
+        await store.addHub({ id: hub.id });
+        assert.equal(await hasUnlinkedKnowledge(store, [decision]), true);
+        assert.equal(await hasUnlinkedKnowledge(store, [hub, open]), false);
+        await store.commitChange({
+          change: { kind: 'link', fromId: hub.id, toId: decision.id, linkType: 'related_to' },
+        });
+        assert.equal(await hasUnlinkedKnowledge(store, [decision]), false);
       });
 
       test('separates hubs from other records in search, summary and urls', async (c) => {

@@ -17,8 +17,11 @@ import {
   MEMORY_DB_FILE,
   MEMORY_LIMITS,
   SqliteMemoryStore,
+  agentFullRules,
+  agentLeadBlock,
   isDefaultMemoryDbPath,
   isUnderUnisoulHome,
+  type AgentGuidanceOptions,
   type MemoryActor,
   type MemoryStore,
 } from '@unisoul-ai/memory';
@@ -65,13 +68,20 @@ export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
 /** The MCP Apps extension id, the key under `capabilities.extensions`. */
 export const MCP_APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 
+const GUIDANCE: AgentGuidanceOptions = {
+  readTool: TOOL_NAMES.memory,
+  writeTool: TOOL_NAMES.memoryWrite,
+  contextUri: WORKSPACE_CONTEXT_URI,
+};
+
+/** The workspace rules come first: hosts may cut long instructions. */
 export const SERVER_INSTRUCTIONS = [
+  agentLeadBlock(GUIDANCE),
+  agentFullRules(GUIDANCE),
   'Unisoul local personas. Everything here reads and writes plain files on this machine; no Unisoul account is used.',
   `Start with ${TOOL_NAMES.listPersonas}, then ${TOOL_NAMES.getPersona}. Its adoption receipt says what you received in full (the soul), what is only indexed (knowledge) and which skills are pinned or only referenced, with the next call for each. Do not say you have loaded knowledge or a skill until you have fetched it.`,
-  `Knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
+  `A persona's knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
-  `Shared memory holds projects, tasks, notes and decisions that every Agent on this machine can see. Read it with ${TOOL_NAMES.memory} at the start of a session and before planning or reporting; record progress, decisions and handoff notes with ${TOOL_NAMES.memoryWrite} without being asked. Never store secrets.`,
-  `Before company, product or marketing work, read the workspace's Knowledge Hubs: the resource ${WORKSPACE_CONTEXT_URI}, or ${TOOL_NAMES.memory} with action=hubs.`,
   `${TOOL_NAMES.sprintView} shows a sprint as a board (the active sprint by default). It is read-only; hosts without MCP Apps get a text summary.`,
   `Agent Handoff: ${TOOL_NAMES.dispatchTask} hands one task to another Agent you are granted (for example a Claude Code routine); check it with ${TOOL_NAMES.getDispatchTask}. A woken Agent reads its task with ${TOOL_NAMES.readTask} and reports once with ${TOOL_NAMES.reportResult}. Never dispatch the same work twice: a fire_unknown task may already be running.`,
 ].join('\n');

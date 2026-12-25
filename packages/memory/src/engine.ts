@@ -3156,6 +3156,17 @@ export class MemoryEngine {
         ...query,
         includeArchived: options.includeArchived === true,
       });
+      if (filter) {
+        // Drop what the filter cannot match before counting tasks per sprint.
+        // next and future are labels of planned sprints.
+        const wanted =
+          filter === 'active' || filter === 'current'
+            ? 'active'
+            : filter === 'completed' || filter === 'done'
+              ? 'completed'
+              : 'planned';
+        sprints = sprints.filter((sprint) => sprint.status === wanted);
+      }
       if (query.projectId === undefined) {
         // Every sprint: workspace sprints first, then each project's, each by position.
         sprints = [...sprints].sort((left, right) => {
