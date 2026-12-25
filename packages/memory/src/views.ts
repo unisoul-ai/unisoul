@@ -98,6 +98,7 @@ export function searchItemView(
   record: MemoryRecord,
   rank: number | null,
   sprint?: MemorySprintRef | null,
+  isCompanyHub?: boolean,
 ): Record<string, unknown> {
   const body = record.body.trim();
   return {
@@ -115,6 +116,7 @@ export function searchItemView(
     excerpt: body.length > EXCERPT_CHARS ? `${body.slice(0, EXCERPT_CHARS)}…` : body,
     ...(rank === null ? {} : { rank }),
     ...(sprint === undefined ? {} : { sprint }),
+    ...(isCompanyHub === undefined ? {} : { is_company_hub: isCompanyHub }),
   };
 }
 
@@ -369,6 +371,7 @@ export async function searchOptions(
     assigneeId: optionalString(args, 'assignee_id'),
     assignedToMe: optionalBoolean(args, 'assigned_to_me'),
     sort: optionalString(args, 'sort') as MemorySearchOptions['sort'],
+    hub: optionalString(args, 'hub') as MemorySearchOptions['hub'],
     includeArchived: includeArchived ?? false,
     limit: optionalNumber(args, 'limit'),
     cursor: optionalString(args, 'cursor') ?? null,

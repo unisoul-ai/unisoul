@@ -6,9 +6,11 @@
  */
 import type { MemoryStore } from './store.js';
 import {
+  MEMORY_HUB_FILTERS,
   MEMORY_LIMITS,
   MemoryError,
   type MemoryHub,
+  type MemoryHubFilter,
   type MemoryLinkView,
   type MemoryRecordType,
   type MemoryScope,
@@ -61,6 +63,15 @@ export function normalizeHubDisplayOrder(value: unknown): number {
     );
   }
   return value;
+}
+
+/** The `hub` argument of search and the summary. Undefined means all records. */
+export function normalizeHubFilter(value: unknown): MemoryHubFilter | undefined {
+  if (value === undefined) return undefined;
+  if (!(MEMORY_HUB_FILTERS as readonly unknown[]).includes(value)) {
+    fail('hub', `hub must be one of: ${MEMORY_HUB_FILTERS.join(', ')}.`);
+  }
+  return value as MemoryHubFilter;
 }
 
 /**

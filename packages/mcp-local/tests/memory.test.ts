@@ -218,6 +218,30 @@ describe('memory tools', () => {
     await session.close();
   });
 
+  it('separates Knowledge Hubs from other records on search', async () => {
+    const session = await startSession();
+    const list = await session.request('tools/list');
+    const read = (
+      list.result?.tools as Array<{
+        name: string;
+        inputSchema: { properties: Record<string, { enum?: string[] }> };
+      }>
+    ).find((tool) => tool.name === T.memory)!;
+    expect(read.inputSchema.properties.hub!.enum).toEqual(['exclude', 'only']);
+
+    for (const title of ['Company', 'Plain']) {
+      await session.call(T.memoryWrite, { action: 'create', type: 'note', title });
+    }
+    await session.call(T.memoryWrite, { action: 'add_company_hub', id: '#1' });
+    const only = await session.call(T.memory, { action: 'search', hub: 'only' });
+    expect(only.data.items).toMatchObject([{ title: 'Company', is_company_hub: true }]);
+    const rest = await session.call(T.memory, { action: 'search', hub: 'exclude' });
+    expect(rest.data.items).toMatchObject([{ title: 'Plain', is_company_hub: false }]);
+    const bad = await session.call(T.memory, { action: 'search', hub: 'all' });
+    expect(bad).toMatchObject({ isError: true, data: { error: { code: 'validation_failed' } } });
+    await session.close();
+  });
+
   it('links records to the web when UNISOUL_MEMORY_WEB_URL is set', async () => {
     expect(resolveConfig({ UNISOUL_MEMORY_WEB_URL: 'https://unisoul.example' })).toMatchObject({
       memoryWebBaseUrl: 'https://unisoul.example',

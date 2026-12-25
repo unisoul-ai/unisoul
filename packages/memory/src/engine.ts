@@ -47,8 +47,8 @@ import {
   projectStatusColumns,
   resolveProjectStatuses,
 } from './statuses.js';
-import { normalizeHubDisplayOrder, normalizeHubSlug } from './hubs.js';
-import { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
+import { normalizeHubDisplayOrder, normalizeHubFilter, normalizeHubSlug } from './hubs.js';
+import { memorySprintUrl, normalizeWebBaseUrl, recordUrl } from './urls.js';
 import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
@@ -729,7 +729,8 @@ export class MemoryEngine {
     records: readonly MemoryRecord[],
   ): Promise<MemoryRecord[]> {
     const out: MemoryRecord[] = [];
-    for (const record of records) out.push(await this.present(workspaceId, record));
+    const hubIds = await this.urlHubIds(workspaceId);
+    for (const record of records) out.push(await this.present(workspaceId, record, hubIds));
     return out;
   }
 
@@ -752,11 +753,34 @@ export class MemoryEngine {
     return `#${record.number}`;
   }
 
-  /** A record as callers see it: with its ref and, when configured, its url. */
-  async present(workspaceId: string, record: MemoryRecord): Promise<MemoryRecord> {
+  /** Ids of the workspace's Knowledge Hubs, archived ones included. */
+  private async hubIds(workspaceId: string): Promise<ReadonlySet<string>> {
+    const hubs = this.db.listHubs ? await this.db.listHubs(workspaceId) : [];
+    return new Set(hubs.map((hub) => hub.recordId));
+  }
+
+  /** `hubIds` for building record urls; not loaded when this store sets none. */
+  private async urlHubIds(workspaceId: string): Promise<ReadonlySet<string>> {
+    return this.webBaseUrl ? await this.hubIds(workspaceId) : new Set();
+  }
+
+  /**
+   * A record as callers see it: with its ref and, when configured, its url.
+   * Pass `hubIds` when presenting several, so hubs are looked up once.
+   */
+  async present(
+    workspaceId: string,
+    record: MemoryRecord,
+    hubIds?: ReadonlySet<string>,
+  ): Promise<MemoryRecord> {
     return this.op(async () => {
       const out: MemoryRecord = { ...record, ref: await this.refOf(workspaceId, record) };
-      if (this.webBaseUrl) out.url = memoryRecordUrl(this.webBaseUrl, record.id);
+      if (this.webBaseUrl) {
+        const isCompanyHub = hubIds
+          ? hubIds.has(record.id)
+          : Boolean(await this.db.getHub?.(workspaceId, record.id));
+        out.url = recordUrl(this.webBaseUrl, record.id, { isCompanyHub });
+      }
       return out;
     });
   }
@@ -1563,6 +1587,7 @@ export class MemoryEngine {
       const record = await this.loadRecord(workspaceId, id);
       const linksOut: MemoryLinkView[] = [];
       const linksIn: MemoryLinkView[] = [];
+      const hubIds = await this.urlHubIds(workspaceId);
       for (const link of await this.db.listLinks(workspaceId, { eitherId: id })) {
         const otherId = link.fromId === id ? link.toId : link.fromId;
         const other = await this.db.getRecord(workspaceId, otherId);
@@ -1584,7 +1609,11 @@ export class MemoryEngine {
             archived: other.archivedAt !== null,
             number: other.number ?? null,
             ref: otherRef,
-            ...(this.webBaseUrl ? { url: memoryRecordUrl(this.webBaseUrl, other.id) } : {}),
+            ...(this.webBaseUrl
+              ? {
+                  url: recordUrl(this.webBaseUrl, other.id, { isCompanyHub: hubIds.has(other.id) }),
+                }
+              : {}),
           },
         });
         if (link.linkType === 'related_to') {
@@ -1598,7 +1627,7 @@ export class MemoryEngine {
         }
       }
       return {
-        record: await this.present(workspaceId, record),
+        record: await this.present(workspaceId, record, hubIds),
         linksOut,
         linksIn,
         hub: this.db.getHub ? await this.db.getHub(workspaceId, id) : null,
@@ -1654,11 +1683,12 @@ export class MemoryEngine {
           })
         ).map((record) => [record.id, record]),
       );
+      const hubIds = new Set(hubs.map((hub) => hub.recordId));
       const out: MemoryHubEntry[] = [];
       for (const hub of hubs) {
         const record = records.get(hub.recordId);
         if (!record || (record.archivedAt && !options?.includeArchived)) continue;
-        out.push({ hub, record: await this.present(workspaceId, record) });
+        out.push({ hub, record: await this.present(workspaceId, record, hubIds) });
       }
       return out;
     });
@@ -1847,6 +1877,7 @@ export class MemoryEngine {
           normalizeUpdatedSince(options.updatedSince, 'updated_since'),
         );
       }
+      const hub = normalizeHubFilter(options.hub);
       let projectId: string | null = null;
       if (options.projectId !== undefined) {
         projectId = await this.recordId(workspaceId, options.projectId, 'projectId');
@@ -1890,6 +1921,13 @@ export class MemoryEngine {
       }
       if (ranks) {
         filter.ids = [...ranks.keys()];
+      }
+      // Loaded once per search: for the filter, the hub flag and the urls.
+      const hubIds = await this.hubIds(workspaceId);
+      if (hub === 'only') {
+        filter.ids = ranks ? [...hubIds].filter((id) => ranks.has(id)) : [...hubIds];
+      } else if (hub === 'exclude' && hubIds.size > 0) {
+        filter.excludeIds = [...hubIds];
       }
 
       const keyOf = (record: MemoryRecord): SortKey => ({
@@ -1954,9 +1992,10 @@ export class MemoryEngine {
       const items: MemorySearchHit[] = [];
       for (const { record, key } of page) {
         items.push({
-          record: await this.present(workspaceId, record),
+          record: await this.present(workspaceId, record, hubIds),
           rank: mode === 'rank' ? key.rank : null,
           sprint: await sprintRef(record.sprintId),
+          isCompanyHub: hubIds.has(record.id),
         });
       }
       return { items, nextCursor };
@@ -2105,9 +2144,13 @@ export class MemoryEngine {
   ): Promise<MemorySummary> {
     return this.op(async () => {
       const includeArchived = options.includeArchived === true;
-      const { counts, projects: projectRows } = this.db.summarizeRecords
-        ? await this.db.summarizeRecords(workspaceId, { includeArchived })
-        : await this.summarizeLocally(workspaceId, includeArchived);
+      const hub = normalizeHubFilter(options.hub);
+      const { counts, projects: projectRows } =
+        hub === 'only'
+          ? await this.summarizeLocally(workspaceId, includeArchived, [
+              ...(await this.hubIds(workspaceId)),
+            ])
+          : await this.summarize(workspaceId, includeArchived, hub === 'exclude');
       const byType = Object.fromEntries(MEMORY_RECORD_TYPES.map((type) => [type, 0])) as Record<
         MemoryRecordType,
         number
@@ -2132,11 +2175,50 @@ export class MemoryEngine {
     });
   }
 
+  /**
+   * The whole workspace, optionally without its Knowledge Hubs. Those are few
+   * (`MEMORY_LIMITS.hubsMax`), so they are taken off the backend's counts and a
+   * backend's `summarizeRecords` does not need to know about them.
+   */
+  private async summarize(
+    workspaceId: string,
+    includeArchived: boolean,
+    excludeHubs: boolean,
+  ): Promise<MemoryRecordSummary> {
+    const full = this.db.summarizeRecords
+      ? await this.db.summarizeRecords(workspaceId, { includeArchived })
+      : await this.summarizeLocally(workspaceId, includeArchived);
+    const hubIds = excludeHubs ? await this.hubIds(workspaceId) : new Set<string>();
+    if (hubIds.size === 0) return full;
+    const counts = full.counts.map((row) => ({ ...row }));
+    const projects = full.projects
+      .filter((project) => !hubIds.has(project.id))
+      .map((project) => ({ ...project }));
+    for (const record of await this.db.listRecords(workspaceId, {
+      ids: [...hubIds],
+      includeArchived,
+    })) {
+      const row = counts.find((item) => item.type === record.type && item.status === record.status);
+      if (row) row.count -= 1;
+      if (record.type !== 'task') continue;
+      const parentId = await this.projectIdOf(workspaceId, record.id);
+      const project = projects.find((item) => item.id === parentId);
+      if (project) project.taskCount = Math.max(0, project.taskCount - 1);
+    }
+    return { counts: counts.filter((row) => row.count > 0), projects };
+  }
+
+  /** `summarizeRecords` without the backend's help, for the workspace or only `ids`. */
   private async summarizeLocally(
     workspaceId: string,
     includeArchived: boolean,
+    ids?: readonly string[],
   ): Promise<MemoryRecordSummary> {
-    const records = await this.db.listRecords(workspaceId, { includeArchived });
+    if (ids?.length === 0) return { counts: [], projects: [] };
+    const records = await this.db.listRecords(workspaceId, {
+      includeArchived,
+      ...(ids ? { ids } : {}),
+    });
     const counts = new Map<string, MemoryRecordSummary['counts'][number]>();
     for (const record of records) {
       const key = `${record.type}\u0000${record.status}`;
@@ -3255,10 +3337,11 @@ export class MemoryEngine {
       const columns = (
         await this.statusColumns(workspaceId, projectId ?? sprint.projectId ?? null, tasks, custom)
       ).map((column) => ({ ...column, tasks: [] as MemoryBoardTask[] }));
+      const hubIds = await this.urlHubIds(workspaceId);
       for (const task of tasks.slice(0, max)) {
         const project = await projectOf(task);
         const entry: MemoryBoardTask = {
-          task: await this.present(workspaceId, task),
+          task: await this.present(workspaceId, task, hubIds),
           project: project
             ? {
                 id: project.id,

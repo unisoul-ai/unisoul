@@ -10,6 +10,7 @@ import { sprintPatchFromArgs } from './sprints.js';
 import { MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS } from './statuses.js';
 import {
   MEMORY_BATCH_ACTIONS,
+  MEMORY_HUB_FILTERS,
   MEMORY_LIMITS,
   MEMORY_NO_PRIORITY,
   MEMORY_DECISION_STATUSES,
@@ -84,6 +85,7 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
     'assignee_id',
     'assigned_to_me',
     'sort',
+    'hub',
   ],
   get: ['id'],
   history: ['id', 'limit', 'before_revision'],
@@ -221,7 +223,7 @@ function readDescription(names: MemoryToolNames): string {
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
     `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to.`,
-    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records; read them before company, product or marketing work. get returns is_company_hub. Write with ${names.write}.`,
+    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records; read them before company, product or marketing work. get and search items return is_company_hub; search takes hub=exclude|only. Write with ${names.write}.`,
   ].join(' ');
 }
 
@@ -285,6 +287,12 @@ const MEMORY_READ_SCHEMA = {
       type: 'string',
       enum: ['priority'],
       description: 'priority: urgent first, tasks with no priority after low.',
+    },
+    hub: {
+      type: 'string',
+      enum: [...MEMORY_HUB_FILTERS],
+      description:
+        'search: exclude leaves out Knowledge Hubs, only returns just them; omit for all records.',
     },
     scope: {
       type: 'string',
@@ -670,6 +678,7 @@ async function runRead(
             hit.record,
             hit.rank,
             hit.record.type === 'task' ? (hit.sprint ?? null) : undefined,
+            hit.isCompanyHub === true,
           ),
         ),
         next_cursor: result.nextCursor,

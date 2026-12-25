@@ -21,6 +21,8 @@ export interface RecordFilter {
   includeArchived?: boolean;
   /** Only these ids. An empty list matches nothing. */
   ids?: readonly string[];
+  /** Not these ids (the workspace's Knowledge Hubs, so a short list). */
+  excludeIds?: readonly string[];
   /** Exact status. */
   status?: string;
   /** Tasks with this `fields.priority`, or null for tasks with no `priority` field. */
@@ -134,6 +136,7 @@ export function recordFilterPredicate(
   children: ReadonlySet<string> | null = null,
 ): (record: MemoryRecord) => boolean {
   const ids = filter.ids ? new Set(filter.ids) : null;
+  const excludeIds = filter.excludeIds?.length ? new Set(filter.excludeIds) : null;
   const sprintIds = filter.sprintIds ? new Set(filter.sprintIds) : null;
   const since = filter.updatedSince ? filter.updatedSince.getTime() : null;
   if (filter.parentId !== undefined && !children) {
@@ -144,6 +147,7 @@ export function recordFilterPredicate(
     if (filter.type !== undefined && record.type !== filter.type) return false;
     if (!filter.includeArchived && record.archivedAt !== null) return false;
     if (ids && !ids.has(record.id)) return false;
+    if (excludeIds?.has(record.id)) return false;
     if (filter.status !== undefined && record.status !== filter.status) return false;
     if (filter.priority !== undefined) {
       if (!task) return false;
