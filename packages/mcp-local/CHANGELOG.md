@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4 - 2026-12-25
+
+- `sprint_view` shows a sprint's tasks in columns by status: the default six, or the statuses the project defines. Its text summary counts each column by the column's label, and its description says so.
+- Uses `@unisoul-ai/memory` 0.3.4: `memory` and `memory_write` accept a project's own task statuses (see that changelog).
+
 ## 0.3.3 - 2026-12-22
 
 - **Knowledge Hubs.** `memory_write` takes `add_company_hub` and `remove_company_hub` (also inside `batch`), `memory` takes `action=hubs`, and `get` returns `is_company_hub`. These come from `@unisoul-ai/memory`; see that changelog.

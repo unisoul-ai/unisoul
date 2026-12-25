@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.4 - 2026-12-25
+
+- **First public release on npm.** `"private": true` is removed, so this release publishes `@unisoul-ai/views` with the other `@unisoul-ai` packages.
+- **Shared visual tokens.** The `--usb-*` tokens are defined once and exported from `@unisoul-ai/views/tokens` (`USB_TOKENS`, `usbTokenStyle`, `usbTokensCss`, and the `UsbTokenName` and `UsbTokenOverrides` types). `@unisoul-ai/views/tokens.css` is the tokens alone.
+- **Primitives.** Badge, card, table, progress and state primitives, exported from `@unisoul-ai/views/react`. The sprint board is built from them and looks the same in chat hosts.
+- **Web host adapter.** The host side is split into an MCP Apps chat adapter and a web adapter that fill in the same `ViewHost`. `@unisoul-ai/views/react` also exports `WebViewHost`, `ViewHostProvider`, `useViewHost`, `ViewLink` and the whole stylesheet as `VIEWS_CSS`. `@unisoul-ai/views/styles.css` is the whole stylesheet: tokens, primitives and the sprint board.
+- **Fixtures.** `@unisoul-ai/views/fixtures` exports `SPRINT_VIEW_V1_FIXTURES`: example boards for tests, docs and previews.
+- **Custom statuses.** `SprintView` v1 takes 1 to 24 columns instead of exactly six. A column's `status` is a string, and a column can carry `label`, `category` (`todo`, `active`, `waiting` or `done`) and `tone`. `totals.byStatus` has at least one count per column. New exports `SprintViewDefaultStatus`, `SPRINT_VIEW_STATUS_CATEGORIES`, `SprintViewStatusCategory` and `SPRINT_VIEW_COLUMNS_MAX`; `SPRINT_VIEW_STATUS_LABELS` is now keyed by the default statuses. Boards with the default six columns are unchanged.
+
 ## 0.3.3 - 2026-12-22
 
 - Tests and docs only, no change to the View: it is now checked end to end against `@unisoul-ai/mcp-local` and a test MCP Apps host (`packages/mcp-local/tests/apps-host`). The first host compatibility matrix is in [docs/mcp-apps-compatibility.md](../../docs/mcp-apps-compatibility.md).
