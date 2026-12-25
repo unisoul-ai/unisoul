@@ -463,6 +463,13 @@ export interface MemoryRecordWithLinks {
   hub?: MemoryHub | null;
 }
 
+/**
+ * How a read treats Knowledge Hub records: `exclude` leaves them out, `only`
+ * returns just them. Leave it out for all records.
+ */
+export const MEMORY_HUB_FILTERS = ['exclude', 'only'] as const;
+export type MemoryHubFilter = (typeof MEMORY_HUB_FILTERS)[number];
+
 export interface MemorySearchOptions {
   query?: string;
   type?: MemoryRecordType;
@@ -494,6 +501,8 @@ export interface MemorySearchOptions {
    * sprint with projectId, else a workspace sprint.
    */
   sprint?: string;
+  /** Leave Knowledge Hubs out, or return only them. Default: all records. */
+  hub?: MemoryHubFilter;
   includeArchived?: boolean;
   limit?: number;
   cursor?: string | null;
@@ -516,6 +525,12 @@ export interface MemorySearchHit {
   sprint?: MemorySprintRef | null;
   /** Text relevance (higher is better), only when a text query was given. */
   rank: number | null;
+  /**
+   * The record is a Knowledge Hub. Always set by the stores in this package;
+   * absent from a store written before it, which reads as false. An archived
+   * hub keeps its entry, so it is still true.
+   */
+  isCompanyHub?: boolean;
 }
 
 export interface MemorySearchResult {
@@ -552,6 +567,11 @@ export interface MemoryParentProject {
 
 export interface MemorySummaryOptions {
   includeArchived?: boolean;
+  /**
+   * Summarize the workspace without its Knowledge Hubs, or only them: totals,
+   * the project list and each project's task count. Default: all records.
+   */
+  hub?: MemoryHubFilter;
 }
 
 /** Workspace counts and the project list, for a list or overview page. */

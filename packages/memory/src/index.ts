@@ -103,6 +103,7 @@ export {
   knowledgeHubsEmptyHint,
   listKnowledgeHubs,
   normalizeHubDisplayOrder,
+  normalizeHubFilter,
   normalizeHubSlug,
   workspaceContextMarkdown,
   type KnowledgeHubLink,
@@ -111,7 +112,13 @@ export {
   type KnowledgeHubsSummary,
   type WorkspaceContextOptions,
 } from './hubs.js';
-export { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
+export {
+  knowledgeRecordUrl,
+  memoryRecordUrl,
+  memorySprintUrl,
+  normalizeWebBaseUrl,
+  recordUrl,
+} from './urls.js';
 export { normalizeNotionMarkup } from './notion.js';
 export {
   CREATED_IN_PROJECT_REASON,

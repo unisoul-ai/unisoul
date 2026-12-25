@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   InMemoryBackend,
   KNOWLEDGE_HUB_EXCERPT_CHARS,
@@ -280,6 +280,77 @@ describe.each(BACKENDS)('Knowledge Hubs ($name)', (kind) => {
   });
 });
 
+describe.each(BACKENDS)('Knowledge Hub urls and search flags ($name)', (kind) => {
+  const base = 'https://unisoul.example';
+  const knowledge = (id: string) => `${base}/my-anything/knowledge/${id}`;
+  const memory = (id: string) => `${base}/my-anything/memory/${id}`;
+
+  it('gives hubs the knowledge url on get, search, links, hub lists and hub writes', async () => {
+    const store = new LocalMemoryStore(kind.make(), { webBaseUrl: base });
+    const company = await note(store, 'Company');
+    const plain = await note(store, 'Plain');
+    await store.commitChange({
+      change: { kind: 'link', fromId: plain, toId: company, linkType: 'related_to', reason: 'x' },
+    });
+    expect((await store.getRecord(company)).record.url).toBe(memory(company));
+
+    expect((await store.addHub({ id: company })).record.url).toBe(knowledge(company));
+    const hub = await store.getRecord(company);
+    expect(hub.record.url).toBe(knowledge(company));
+    expect(hub.linksOut[0]!.other.url).toBe(memory(plain));
+    const other = await store.getRecord(plain);
+    expect(other.record.url).toBe(memory(plain));
+    expect(other.linksOut[0]!.other.url).toBe(knowledge(company));
+    expect((await store.listHubs())[0]!.record.url).toBe(knowledge(company));
+    expect((await listKnowledgeHubs(store)).company_hub?.url).toBe(knowledge(company));
+    expect(await workspaceContextMarkdown(store)).toContain(knowledge(company));
+
+    const archived = await store.commitChange({
+      change: { kind: 'archive', id: company, reason: 'Old' },
+    });
+    expect(archived.record.url).toBe(knowledge(company));
+    const items = (await store.search({ includeArchived: true })).items;
+    expect(Object.fromEntries(items.map((item) => [item.record.url, item.isCompanyHub]))).toEqual({
+      [knowledge(company)]: true,
+      [memory(plain)]: false,
+    });
+
+    expect((await store.removeHub({ id: company })).record.url).toBe(memory(company));
+  });
+
+  it('flags hub tasks on a board and keeps project sprint urls', async () => {
+    const store = new LocalMemoryStore(kind.make(), { webBaseUrl: base });
+    const create = async (type: 'project' | 'task', title: string, parentProjectId?: string) =>
+      (await store.commitChange({ change: { kind: 'create', type, title, parentProjectId } }))
+        .record.id;
+    const project = await create('project', 'Launch');
+    const task = await create('task', 'Guide', project);
+    const sprint = await store.createSprint({ projectId: project, name: 'One' });
+    await store.assignSprint({ taskIds: [task], sprintId: sprint.id });
+    await store.addHub({ id: project });
+    await store.addHub({ id: task });
+    const detail = await store.getSprint({ sprintId: sprint.id });
+    expect(detail.tasks[0]!.url).toBe(knowledge(task));
+    expect(detail.sprint.url).toBe(`${memory(project)}?sprint=one`);
+    const board = await store.getBoard({ sprintId: sprint.id });
+    expect(board.columns.flatMap((column) => column.tasks)[0]!.task.url).toBe(knowledge(task));
+  });
+
+  it('sets no url without a web base url, and loads hubs once per search', async () => {
+    const backend = kind.make();
+    const store = new LocalMemoryStore(backend);
+    for (const title of ['One', 'Two', 'Three']) await note(store, title);
+    await store.addHub({ id: '#1' });
+    const listHubs = vi.spyOn(backend, 'listHubs');
+    const getHub = vi.spyOn(backend, 'getHub');
+    const items = (await store.search()).items;
+    expect(items.map((item) => item.isCompanyHub)).toEqual([false, false, true]);
+    expect(items.every((item) => item.record.url === undefined)).toBe(true);
+    expect(listHubs).toHaveBeenCalledTimes(1);
+    expect(getHub).not.toHaveBeenCalled();
+  });
+});
+
 describe('Knowledge Hubs on a backend without hub storage', () => {
   function bare(): MemoryBackend {
     const inner = new InMemoryBackend();
@@ -306,6 +377,12 @@ describe('Knowledge Hubs on a backend without hub storage', () => {
     const id = await note(store, 'Company');
     expect(await store.listHubs()).toEqual([]);
     expect((await store.getRecord(id)).hub).toBeNull();
+    expect((await store.search({ hub: 'exclude' })).items[0]).toMatchObject({
+      isCompanyHub: false,
+    });
+    expect((await store.search({ hub: 'only' })).items).toEqual([]);
+    expect((await store.getSummary({ hub: 'exclude' })).total).toBe(1);
+    expect((await store.getSummary({ hub: 'only' })).total).toBe(0);
     const error = await expectMemoryError(store.addHub({ id }), 'validation_failed');
     expect(error.message).toBe('This store does not support Knowledge Hubs yet.');
     await expectMemoryError(store.removeHub({ id }), 'validation_failed');
@@ -401,7 +478,7 @@ describe('listKnowledgeHubs', () => {
       id: company,
       title: 'Company',
       slug: 'company',
-      url: `https://unisoul.example/my-anything/memory/${company}`,
+      url: `https://unisoul.example/my-anything/knowledge/${company}`,
     });
     expect(first!.excerpt.startsWith('Acme We make anvils.')).toBe(true);
     expect(first!.excerpt.length).toBeLessThanOrEqual(KNOWLEDGE_HUB_EXCERPT_CHARS + 1);
@@ -415,7 +492,7 @@ describe('listKnowledgeHubs', () => {
       id: brand,
       title: 'Brand voice',
       excerpt: 'Plain and direct.',
-      url: `https://unisoul.example/my-anything/memory/${brand}`,
+      url: `https://unisoul.example/my-anything/knowledge/${brand}`,
       links: [{ ref: 'LCH-2', type: 'note', title: 'Company' }],
     });
     // Nothing about who wrote what.
@@ -488,7 +565,7 @@ describe('workspaceContextMarkdown', () => {
     expect(text).toContain('This workspace has 2 Knowledge Hubs.');
     expect(text.indexOf('## Unisoul')).toBeLessThan(text.indexOf('## Braiv'));
     expect(text).toContain(
-      `Knowledge Hub #1 · https://unisoul.example/my-anything/memory/${unisoul}`,
+      `Knowledge Hub #1 · https://unisoul.example/my-anything/knowledge/${unisoul}`,
     );
     expect(text).toContain('Full text: unisoul_memory action=get id=#1');
     expect(text).toContain('Video for teams.');
@@ -637,6 +714,34 @@ describe('Knowledge Hub tool actions', () => {
     expect(await run(store, 'write', { action: 'add_company_hub', id: company })).toMatchObject({
       ok: false,
       error: { code: 'record_archived' },
+    });
+  });
+
+  it('flags hubs on search items and filters them with hub', async () => {
+    const store = new LocalMemoryStore(new InMemoryBackend());
+    await store.addHub({ id: await note(store, 'Company') });
+    await note(store, 'Plain');
+    const search = async (args: Record<string, unknown> = {}) =>
+      (
+        (await ok(store, 'read', { action: 'search', ...args })).items as Array<
+          Record<string, unknown>
+        >
+      ).map((item) => [item.title, item.is_company_hub]);
+    expect(await search()).toEqual([
+      ['Plain', false],
+      ['Company', true],
+    ]);
+    expect(await search({ hub: 'exclude' })).toEqual([['Plain', false]]);
+    expect(await search({ hub: 'only' })).toEqual([['Company', true]]);
+    for (const hub of ['include', '', true]) {
+      expect(await run(store, 'read', { action: 'search', hub })).toMatchObject({
+        ok: false,
+        error: { code: 'validation_failed', details: { field: 'hub' } },
+      });
+    }
+    const read = memoryToolDefinitions()[0]!;
+    expect(read.inputSchema).toMatchObject({
+      properties: { hub: { type: 'string', enum: ['exclude', 'only'] } },
     });
   });
 

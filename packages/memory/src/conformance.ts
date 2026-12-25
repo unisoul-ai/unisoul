@@ -22,6 +22,7 @@ import type { Awaitable, MemoryBackend } from './backend.js';
 import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { LocalMemoryStore } from './store.js';
 import type { NormalizedActor } from './validate.js';
+import { MEMORY_HUB_FILTERS, MemoryError } from './types.js';
 import type {
   MemoryActor,
   MemoryHub,
@@ -757,7 +758,7 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       const oldProject = await create({ type: 'project', title: 'Archived project' });
       await create({ type: 'note', title: 'Search notes', tags: ['red'] });
       await create({ type: 'decision', title: 'Use Postgres', status: 'accepted' });
-      await create({ type: 'note', title: 'Ops runbook', parentProjectId: ops.id });
+      const runbook = await create({ type: 'note', title: 'Ops runbook', parentProjectId: ops.id });
       const sprint = await own.createSprint(ws, actor, { projectId: app.id, name: 'Search one' });
       await own.startSprint(ws, actor, sprint.id);
       await own.assignSprint(ws, actor, {
@@ -795,6 +796,37 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         },
       });
 
+      const hubSearches: Array<[MemorySearchOptions, null]> = [];
+      if (options.hubs !== false) {
+        // A hub of each kind that counts: a project, a task in a project, an
+        // archived task and a note.
+        for (const id of [ops.id, tasks[0]!.id, tasks[6]!.id, runbook.id]) {
+          await c.backend.transaction(ws, async (tx) => {
+            await tx.upsertHub!({
+              workspaceId: ws,
+              recordId: id,
+              slug: null,
+              displayOrder: 0,
+              addedAt: at(0),
+              addedByAgentConnectionId: c.agentId,
+              addedByUserId: null,
+              addedByName: 'Claude',
+            });
+          });
+        }
+        for (const hub of MEMORY_HUB_FILTERS) {
+          for (const search of [
+            {},
+            { includeArchived: true },
+            { type: 'task', sort: 'priority' },
+            { projectId: ops.id, includeArchived: true },
+            { query: 'records' },
+          ] satisfies MemorySearchOptions[]) {
+            hubSearches.push([{ ...search, hub }, null]);
+          }
+        }
+      }
+
       const searches: Array<[MemorySearchOptions, NormalizedActor | null]> = [
         [{}, null],
         [{ type: 'task' }, null],
@@ -826,6 +858,7 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         [{ sprint: later.slug }, null],
         [{ projectId: app.id, sprint: 'backlog', type: 'task' }, null],
         [{ includeArchived: true }, null],
+        ...hubSearches,
       ];
       for (const [search, who] of searches) {
         const pages = async (engine: MemoryEngine) => {
@@ -850,11 +883,13 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       }
 
       for (const includeArchived of [false, true]) {
-        assert.deepEqual(
-          await own.getSummary(ws, { includeArchived }),
-          await fallback.getSummary(ws, { includeArchived }),
-          `summary includeArchived=${includeArchived}`,
-        );
+        for (const hub of [undefined, ...MEMORY_HUB_FILTERS]) {
+          assert.deepEqual(
+            await own.getSummary(ws, { includeArchived, hub }),
+            await fallback.getSummary(ws, { includeArchived, hub }),
+            `summary includeArchived=${includeArchived} hub=${hub}`,
+          );
+        }
       }
       const assignees = await own.listAssignees(ws);
       assert.deepEqual(assignees, await fallback.listAssignees(ws));
@@ -1231,6 +1266,110 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           (await store.listHubs()).map((entry) => entry.record.title),
           ['Company'],
         );
+      });
+
+      test('separates hubs from other records in search, summary and urls', async (c) => {
+        const base = 'https://unisoul.example';
+        const store = new LocalMemoryStore(c.backend, {
+          workspaceId: c.workspaceId,
+          defaultActor: { agentConnectionId: c.agentId, name: 'Claude' },
+          webBaseUrl: base,
+        });
+        const create = async (
+          type: 'project' | 'task' | 'note',
+          title: string,
+          parentProjectId?: string,
+        ) =>
+          (
+            await store.commitChange({
+              change: {
+                kind: 'create',
+                type,
+                title,
+                ...(parentProjectId ? { parentProjectId } : {}),
+              },
+            })
+          ).record;
+        const project = await create('project', 'Launch');
+        const plainTask = await create('task', 'Launch page', project.id);
+        const hubTask = await create('task', 'Launch guide', project.id);
+        // Hubs and other notes alternate, so an after-the-fact filter would
+        // give short pages.
+        const hubs = new Set([hubTask.id]);
+        const plain = new Set([project.id, plainTask.id]);
+        for (let index = 0; index < 4; index += 1) {
+          hubs.add((await create('note', `Launch hub ${index}`)).id);
+          plain.add((await create('note', `Launch note ${index}`)).id);
+        }
+        for (const id of hubs) await store.addHub({ id });
+
+        const walk = async (search: MemorySearchOptions) => {
+          const ids: string[] = [];
+          let cursor: string | null = null;
+          do {
+            const page = await store.search({ ...search, limit: 2, cursor });
+            assert.equal(page.items.length === 2 || page.nextCursor === null, true);
+            for (const { record, isCompanyHub } of page.items) {
+              ids.push(record.id);
+              assert.equal(isCompanyHub, hubs.has(record.id));
+              const section = isCompanyHub ? 'knowledge' : 'memory';
+              assert.equal(record.url, `${base}/my-anything/${section}/${record.id}`);
+            }
+            cursor = page.nextCursor;
+          } while (cursor);
+          assert.equal(new Set(ids).size, ids.length);
+          return ids.sort();
+        };
+        for (const search of [{}, { query: 'launch' }, { sort: 'priority' as const }]) {
+          assert.deepEqual(await walk({ ...search, hub: 'only' }), [...hubs].sort());
+          assert.deepEqual(await walk({ ...search, hub: 'exclude' }), [...plain].sort());
+          assert.deepEqual(await walk(search), [...hubs, ...plain].sort());
+        }
+        assert.deepEqual(await walk({ projectId: project.id, hub: 'exclude' }), [plainTask.id]);
+        assert.deepEqual(await walk({ projectId: project.id, hub: 'only' }), [hubTask.id]);
+
+        const all = await store.getSummary();
+        assert.deepEqual([all.total, all.byType.note, all.projects[0]!.taskCount], [11, 8, 2]);
+        const without = await store.getSummary({ hub: 'exclude' });
+        assert.deepEqual(
+          [without.total, without.byType.note, without.byStatus.note.active],
+          [6, 4, 4],
+        );
+        assert.deepEqual(
+          without.projects.map((item) => [item.id, item.taskCount]),
+          [[project.id, 1]],
+        );
+        const only = await store.getSummary({ hub: 'only' });
+        assert.deepEqual([only.total, only.byType.note, only.byType.task], [5, 4, 1]);
+        assert.deepEqual(only.projects, []);
+
+        const wrong = { hub: 'include' } as unknown as { hub: 'only' };
+        for (const call of [() => store.search(wrong), () => store.getSummary(wrong)]) {
+          await assert.rejects(
+            call(),
+            (error: unknown) =>
+              error instanceof MemoryError &&
+              error.code === 'validation_failed' &&
+              error.details.field === 'hub',
+          );
+        }
+
+        // An archived hub is still a hub wherever archived records show.
+        await store.commitChange({
+          change: { kind: 'archive', id: hubTask.id, reason: 'Out of date' },
+        });
+        assert.equal((await walk({ hub: 'only' })).includes(hubTask.id), false);
+        assert.equal(
+          (await walk({ hub: 'only', includeArchived: true })).includes(hubTask.id),
+          true,
+        );
+        assert.equal(
+          (await walk({ hub: 'exclude', includeArchived: true })).includes(hubTask.id),
+          false,
+        );
+        assert.equal((await store.getSummary({ hub: 'only' })).total, 4);
+        assert.equal((await store.getSummary({ hub: 'only', includeArchived: true })).total, 5);
+        assert.equal((await store.getSummary({ hub: 'exclude', includeArchived: true })).total, 6);
       });
     }
   });

@@ -28,9 +28,25 @@ export function normalizeWebBaseUrl(value: unknown): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
 }
 
-/** `<base>/my-anything/memory/<id>`. */
+/** A record that is not a Knowledge Hub: `<base>/my-anything/memory/<id>`. */
 export function memoryRecordUrl(webBaseUrl: string, recordId: string): string {
   return `${webBaseUrl}/my-anything/memory/${encodeURIComponent(recordId)}`;
+}
+
+/** A Knowledge Hub record: `<base>/my-anything/knowledge/<id>`. */
+export function knowledgeRecordUrl(webBaseUrl: string, recordId: string): string {
+  return `${webBaseUrl}/my-anything/knowledge/${encodeURIComponent(recordId)}`;
+}
+
+/** The page of any record: `knowledgeRecordUrl` for a Knowledge Hub, else `memoryRecordUrl`. */
+export function recordUrl(
+  webBaseUrl: string,
+  recordId: string,
+  options: { isCompanyHub: boolean },
+): string {
+  return options.isCompanyHub
+    ? knowledgeRecordUrl(webBaseUrl, recordId)
+    : memoryRecordUrl(webBaseUrl, recordId);
 }
 
 /**
