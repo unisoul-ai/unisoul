@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.5 - 2026-12-26
+
+- **Knowledge Hubs kept apart from other records (#50).** Every search hit has `isCompanyHub`, and `memory` `action=search` items carry `is_company_hub`, as `get` already does. `search` and `getSummary` take `hub: 'exclude' | 'only'`; on search it applies before paging, so pages stay full. With `hub`, the summary (`total`, `byType`, `byStatus`, the project list and each project's `taskCount`) covers the workspace without its hubs, or only its hubs. Any other value fails with `validation_failed` on field `hub`.
+- **Hub URLs (#50).** With `webBaseUrl` set, hub records link to `<base>/my-anything/knowledge/<id>` on get, search, link ends, boards, sprints, write results and hub summaries. Other records keep `/my-anything/memory/<id>`. New exports: `knowledgeRecordUrl` and `recordUrl`.
+- **Backends (#50).** `RecordFilter` has a new optional `excludeIds`. A backend with its own `findRecords` must apply it, or `hub: 'exclude'` returns hubs; the conformance suite now catches this. The SQLite and in-memory backends need nothing.
+- **Shared Agent guidance (#51).** New `agent-guidance.ts` builds the workspace rules in one place: `agentLeadBlock` (about 450 characters), `agentCompactLead` (at most 190), `agentFullRules` / `agentRules`, `readToolTrigger`, `writeToolTrigger`, `agentSchemaMarkdown`, and the `LOCAL_AGENT_GUIDANCE` and `HOSTED_AGENT_GUIDANCE` tool names. Builders take the server's tool names and flags for wiki pages and Files.
+- **Workspace context (#51).** `unisoul://workspace/context` adds "How to use this workspace", "## Active work" and "## Write back". Hubs are `###` headings under "## Knowledge Hubs". The document is at most 6 KB (`WORKSPACE_CONTEXT_MAX_BYTES`): hub text is shortened to fit and the other sections stay whole. New export `WORKSPACE_CONTEXT_DESCRIPTION`.
+- **Active work (#51).** `memory` `action=hubs` also returns `active_projects` (up to 10) and `current_sprints` (up to 5). New export `listActiveWork`.
+- **Tool descriptions (#51).** The read tool opens with when to call it, and the write tool asks for lasting findings as Knowledge notes linked `related_to` the hub. Display titles are now "Knowledge and Projects" and "Write Knowledge and Projects"; names and arguments are unchanged.
+- **Write hint (#51).** `memory_write` adds one `hint` when it creates a decision or note that no Knowledge Hub links to, in a workspace that has hubs. A batch gets at most one, and a failed lookup never fails the write. New exports `hasUnlinkedKnowledge` and `UNLINKED_KNOWLEDGE_HINT`.
+- `listSprints` with a `status` filter drops non-matching sprints before counting their tasks. Results are the same.
+
 ## 0.3.4 - 2026-12-25
 
 - **Task statuses per project.** A project can define its own task statuses in `fields.statuses`: 1 to 20 of `{ key, label, category, tone? }`, in board order. `category` is `todo`, `active`, `waiting` or `done`, and `done` is what counts as finished. Its tasks then take those statuses only, and a new task starts in the first `todo` status (else the first one). `null` goes back to the defaults. Every project also has `archived`, which cannot be redefined. Projects that set nothing, and tasks with no project, keep the default statuses.
