@@ -11,7 +11,7 @@ The board is built from shared [visual tokens](#visual-tokens) and [primitives](
 
 Serving the View from the local MCP server (`resources/read` and a `sprint_view` tool) comes next and is not in this package.
 
-Not on npm yet: the package is private until its first release. ESM only. Licensed under Apache-2.0.
+ESM only. Licensed under Apache-2.0.
 
 Why views live in this repo: [ADR 0001](../../docs/decisions/0001-generic-mcp-apps-views.md).
 

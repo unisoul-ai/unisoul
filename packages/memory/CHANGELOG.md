@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.4 - 2026-12-25
+
+- **Task statuses per project.** A project can define its own task statuses in `fields.statuses`: 1 to 20 of `{ key, label, category, tone? }`, in board order. `category` is `todo`, `active`, `waiting` or `done`, and `done` is what counts as finished. Its tasks then take those statuses only, and a new task starts in the first `todo` status (else the first one). `null` goes back to the defaults. Every project also has `archived`, which cannot be redefined. Projects that set nothing, and tasks with no project, keep the default statuses.
+  - Removing a status is refused while tasks that are not archived still have it, and so is starting or stopping custom statuses while that would strand a task. Archived tasks never block a change; unarchive restores the earlier status, or the project's default one if that status has gone.
+  - Moving a task to another project, or out of one, with `link` or `unlink` is refused when its status is not used there. Pass `status` to set a new one in the same write.
+  - Boards carry each column's `label`, and its `category` and `tone` when it has them. A workspace sprint has the default statuses, then those of each project with a task in it, oldest project first. Projects that share a key share the column. Sprint counts and completion go by category.
+  - New exports: `resolveProjectStatuses`, `allowedTaskStatuses`, `getStatusCategory`, `defaultTaskStatusForProject`, `projectStatusColumns`, `mergeStatusColumns`, `normalizeProjectStatuses`, `hasCustomStatuses`, `addStatusCount`, `MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS`, and the `MemoryStatusProject` type. `isFinishedTaskStatus` now takes an optional project.
+- **Read-only SQLite.** `SqliteMemoryStore` takes `readOnly: true`, which opens `memory.db` without writing to it (used by `unisoul memory import` previews). New export `ReadOnlyMemoryOpenError`.
+
 ## 0.3.3 - 2026-12-22
 
 - **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs, the entry points Agents read before company, product or marketing work. A workspace can have several.

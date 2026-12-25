@@ -1,7 +1,6 @@
 {
   "name": "@unisoul-ai/views",
-  "version": "0.3.3",
-  "private": true,
+  "version": "0.3.4",
   "type": "module",
   "description": "Generic MCP Apps views for Unisoul memory. First: a read-only sprint board, with the SprintView v1 contract (types and JSON Schema), a pure mapper, a React component and a single-file View.",
   "license": "Apache-2.0",

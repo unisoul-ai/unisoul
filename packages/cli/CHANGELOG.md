@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.4 - 2026-12-25
+
+- **Markdown vault export and import.** `unisoul memory export --vault <dir>` writes each record as a Markdown file with YAML front matter (ID, revision, ref, type, title, status, tags, aliases, fields and links), with project records and their children in `project-<id>` folders. `unisoul memory import --vault <dir>` previews creates, updates and unchanged files without writing; `--apply --reason "..."` commits up to 100 changes in one batch, and existing records must match their stored revision. New files without an ID create records. Removing a file does not delete a record. Import reads only the vault root and its direct project folders, skips symlinks and limits each file to 1 MiB. See the README.
+- Vault import checks each task against the statuses of the project it is in, including ones added to that project's `fields.statuses` in the same import.
+- `unisoul memory link --replace-parent` takes `--status` when the project a task moves to does not use its current status.
+- Uses `@unisoul-ai/mcp-local` 0.3.4 (see that changelog).
+
 ## 0.3.3 - 2026-12-22
 
 - Uses `@unisoul-ai/mcp-local` 0.3.3: `unisoul mcp` picks up Knowledge Hubs (the `add_company_hub`, `remove_company_hub` and `hubs` actions) and the `unisoul://workspace/context` resource (see that changelog and the `@unisoul-ai/memory` one). Opening `memory.db` upgrades it to schema 3. No other changes.
