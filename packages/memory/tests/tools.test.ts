@@ -463,12 +463,13 @@ describe('memory tools: search edge cases', () => {
   });
 
   it('requires a known status when type is missing', async () => {
-    const store = mockStore();
-    const error = failure(await call('read', { action: 'search', status: 'in-progress' }, store));
+    // The store decides: a project can define statuses the tool cannot know.
+    const real = new InMemoryMemoryStore();
+    const error = failure(await call('read', { action: 'search', status: 'in-progress' }, real));
     expect(error).toMatchObject({ code: 'validation_failed', details: { field: 'status' } });
     expect(error.message).toContain('in_progress');
-    expect(store.search).not.toHaveBeenCalled();
     expect(MEMORY_ALL_STATUSES).toHaveLength(12);
+    const store = mockStore();
     await call('read', { action: 'search', status: 'proposed' }, store);
     expect(store.search.mock.calls[0]![0]).toMatchObject({ status: 'proposed' });
   });

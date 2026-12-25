@@ -5,7 +5,6 @@ import { ToolOutput } from './tool-output.js';
 import type { LocalTool, ToolContext } from './tools.js';
 import {
   SPRINT_BOARD_VIEW_URI,
-  SPRINT_VIEW_STATUS_LABELS,
   toSprintView,
   type SprintView,
   type SprintViewEmptyReason,
@@ -52,9 +51,7 @@ function summarize(view: SprintView, wanted: { sprintId?: string; sprint?: strin
     lines.push(emptyText(view.emptyReason, wanted));
     return lines.join('\n');
   }
-  const counts = view.columns
-    .map((column) => `${SPRINT_VIEW_STATUS_LABELS[column.status]} ${column.count}`)
-    .join(', ');
+  const counts = view.columns.map((column) => `${column.label} ${column.count}`).join(', ');
   lines.push(`${view.totals.all} ${view.totals.all === 1 ? 'task' : 'tasks'}: ${counts}`);
   const listed = view.columns.reduce((sum, column) => sum + column.tasks.length, 0);
   if (view.truncated) {
@@ -106,7 +103,7 @@ export const sprintViewTool: LocalTool = {
   key: 'sprintView',
   definition: {
     name: TOOL_NAMES.sprintView,
-    description: `Show a sprint as a board: its tasks in six columns by status (Not started, In progress, Waiting, On hold, Done, Archived). Read-only. Hosts that support MCP Apps show the board; every host gets a text summary with the sprint and the count in each column, and the board itself as structuredContent (SprintView v1). With no arguments it shows the active sprint. It reads the same board as ${TOOL_NAMES.memory} action=board; use that for the full task records, and ${TOOL_NAMES.memoryWrite} to change anything.`,
+    description: `Show a sprint as a board: its tasks in columns by status (Not started, In progress, Waiting, On hold, Done and Archived, or the statuses the project defines). Read-only. Hosts that support MCP Apps show the board; every host gets a text summary with the sprint and the count in each column, and the board itself as structuredContent (SprintView v1). With no arguments it shows the active sprint. It reads the same board as ${TOOL_NAMES.memory} action=board; use that for the full task records, and ${TOOL_NAMES.memoryWrite} to change anything.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,

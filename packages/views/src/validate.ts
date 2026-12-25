@@ -1,10 +1,11 @@
 import {
+  SPRINT_VIEW_COLUMNS_MAX,
   SPRINT_VIEW_EMPTY_REASONS,
   SPRINT_VIEW_PRIORITIES,
   SPRINT_VIEW_SCHEMA_VERSION,
   SPRINT_VIEW_SPRINT_LABELS,
   SPRINT_VIEW_SPRINT_STATUSES,
-  SPRINT_VIEW_STATUSES,
+  SPRINT_VIEW_STATUS_CATEGORIES,
   type SprintView,
 } from './contract.js';
 
@@ -13,6 +14,7 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === 'string';
+const isStatus = (value: unknown): value is string => isString(value) && value.length > 0;
 const isStringOrNull = (value: unknown): boolean => value === null || isString(value);
 const isCount = (value: unknown): boolean =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
@@ -47,7 +49,7 @@ function isTask(value: unknown): boolean {
     isString(value.id) &&
     isStringOrNull(value.ref) &&
     isString(value.title) &&
-    isOneOf(SPRINT_VIEW_STATUSES, value.status) &&
+    isStatus(value.status) &&
     (value.priority === null || isOneOf(SPRINT_VIEW_PRIORITIES, value.priority)) &&
     (assignee === null || (isObject(assignee) && isString(assignee.name))) &&
     isStringOrNull(value.area) &&
@@ -60,18 +62,23 @@ function isTask(value: unknown): boolean {
 function isColumn(value: unknown): boolean {
   return (
     isObject(value) &&
-    isOneOf(SPRINT_VIEW_STATUSES, value.status) &&
+    isStatus(value.status) &&
     isString(value.label) &&
+    (value.category === undefined || isOneOf(SPRINT_VIEW_STATUS_CATEGORIES, value.category)) &&
+    (value.tone === undefined || isString(value.tone)) &&
     isCount(value.count) &&
     Array.isArray(value.tasks) &&
     value.tasks.every(isTask)
   );
 }
 
-function isTotals(value: unknown): boolean {
+function isTotals(value: unknown, statuses: ReadonlySet<string>): boolean {
   if (!isObject(value) || !isCount(value.all) || !isObject(value.byStatus)) return false;
   const { byStatus } = value;
-  return SPRINT_VIEW_STATUSES.every((status) => isCount(byStatus[status]));
+  return (
+    Object.values(byStatus).every(isCount) &&
+    [...statuses].every((status) => Object.hasOwn(byStatus, status))
+  );
 }
 
 /**
@@ -86,12 +93,13 @@ export function isSprintView(value: unknown): value is SprintView {
   if (!isString(value.asOf) || Number.isNaN(Date.parse(value.asOf))) return false;
   if (!isSprint(value.sprint) || !isProject(value.project)) return false;
   const { columns } = value;
-  if (!Array.isArray(columns) || columns.length !== SPRINT_VIEW_STATUSES.length) return false;
+  if (!Array.isArray(columns)) return false;
+  if (columns.length < 1 || columns.length > SPRINT_VIEW_COLUMNS_MAX) return false;
   if (!columns.every(isColumn)) return false;
-  const statuses = new Set(columns.map((column: Json) => column.status));
-  if (statuses.size !== SPRINT_VIEW_STATUSES.length) return false;
+  const statuses = new Set(columns.map((column: Json) => column.status as string));
+  if (statuses.size !== columns.length) return false;
   return (
-    isTotals(value.totals) &&
+    isTotals(value.totals, statuses) &&
     typeof value.truncated === 'boolean' &&
     (value.limit === null || isCount(value.limit)) &&
     (value.emptyReason === null || isOneOf(SPRINT_VIEW_EMPTY_REASONS, value.emptyReason))

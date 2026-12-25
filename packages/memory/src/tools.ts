@@ -7,12 +7,14 @@ import { listKnowledgeHubs } from './hubs.js';
 import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
+import { MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS } from './statuses.js';
 import {
   MEMORY_BATCH_ACTIONS,
   MEMORY_LIMITS,
   MEMORY_NO_PRIORITY,
-  MEMORY_SPRINT_STATUSES,
-  MEMORY_SPRINT_STATUS_ALIASES,
+  MEMORY_DECISION_STATUSES,
+  MEMORY_NOTE_STATUSES,
+  MEMORY_PROJECT_STATUSES,
   MEMORY_LINK_TYPES,
   MEMORY_RECORD_TYPES,
   MEMORY_SPRINT_LIMITS,
@@ -38,7 +40,6 @@ import {
   type MemoryWriteContext,
 } from './types.js';
 import {
-  MEMORY_ALL_STATUSES,
   assigneeOptionView,
   boardView,
   completionPreviewView,
@@ -120,8 +121,8 @@ export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]
   ],
   archive: ['id', 'reason', 'expected_revision'],
   unarchive: ['id', 'reason', 'expected_revision'],
-  link: ['from_id', 'to_id', 'link_type', 'reason', 'replace_parent'],
-  unlink: ['from_id', 'to_id', 'link_type', 'reason'],
+  link: ['from_id', 'to_id', 'link_type', 'reason', 'replace_parent', 'status'],
+  unlink: ['from_id', 'to_id', 'link_type', 'reason', 'status'],
   sprint_create: [
     'project_id',
     'name',
@@ -204,11 +205,15 @@ export function memoryToolNames(prefix = ''): MemoryToolNames {
   return { read: `${prefix}${MEMORY_TOOL}`, write: `${prefix}${MEMORY_WRITE_TOOL}` };
 }
 
+/** The default task statuses a caller can set, for descriptions. */
+const TASK_STATUSES_TEXT = MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS.map(({ key }) => key).join(', ');
+
 function readDescription(names: MemoryToolNames): string {
   return [
     'Read shared memory: projects, tasks, notes and decisions every Agent using this memory can see.',
     'Call it at session start and before planning or reporting, to find the project or task you are working on.',
     'action=search: a blank query lists newest-updated first; filters type, status, priority, assignee and area (tasks only; assignee and area match case-insensitively), tag, project_id (records the project contains), updated_since (YYYY-MM-DD or an ISO 8601 datetime with Z or an offset; edits, archive and unarchive count as updates, links do not); archived records are hidden unless include_archived, or status=archived. Results carry a body excerpt; use get for the full body.',
+    `A task's status is one of ${TASK_STATUSES_TEXT}, archived, or one its project defines in fields.statuses ({key, label, category, tone?}; category is todo, active, waiting or done).`,
     'action=get: a record with its links and current revision.',
     'action=history: revisions newest first, with which Agent made each change and when.',
     "Sprints group a project's tasks (planned, active, completed); tasks with no sprint are the backlog. Phases and sprints are sprints, not tags.",
@@ -242,6 +247,7 @@ function writeDescription(names: MemoryToolNames): string {
     'Projects get a key (DEV) for task refs (DEV-12): create and update take key (2 to 6 letters or digits, starting with a letter), derived from the title when omitted.',
     'Workspace sprints: sprint_create without project_id; a task can join a sprint of its own project or any workspace sprint. sprint_merge folds source_sprint_ids into target_sprint_id: planned sources move their tasks and are archived, completed sources are marked merged, and active sources are refused (complete them first).',
     'Task create and update take assignee: {user_id} (a member), {agent_connection_id, name} (an Agent), text, or null to clear; fields.assignee mirrors the name. A task with no priority has none (fields.priority null clears it).',
+    `Task statuses are ${TASK_STATUSES_TEXT}, plus archived through archive only. A project can define its own instead with fields.statuses (each {key, label, category, tone?}); its tasks then take only those, and category done means finished. A status still used by a task cannot be removed: move those tasks first. Moving a task to a project that does not use its status needs status on the link or unlink call.`,
     'create and update take body_format=notion to turn Notion markup (<b>, <toggle>, <callout>, <mention-page>) into Markdown before saving.',
     `batch runs up to ${MEMORY_LIMITS.batchMax} operations (each {action, client_ref?, ...its args}); atomic (default true) saves all or none and names the failing index; later operations use "@<client_ref>" in any id argument; the result maps each client_ref to its id and ref in refs.`,
     "Knowledge Hubs: add_company_hub makes a record (normally a note) one of the workspace's Knowledge Hubs, the entry points Agents read before company, product or marketing work; a workspace can have several. It takes id and optionally slug and display_order (lower lists first; a new hub goes last); calling it again on a hub changes its slug or order. Archived records are refused, and an archived hub is hidden until it is unarchived. remove_company_hub (id) only removes the hub entry, never the record. Link a hub to projects, personas and docs with related_to.",
@@ -258,15 +264,7 @@ const MEMORY_READ_SCHEMA = {
     type: { type: 'string', enum: [...MEMORY_RECORD_TYPES] },
     status: {
       type: 'string',
-      enum: [
-        ...new Set([
-          ...MEMORY_ALL_STATUSES,
-          ...MEMORY_SPRINT_STATUSES,
-          ...MEMORY_SPRINT_STATUS_ALIASES,
-        ]),
-      ],
-      description:
-        'search: a record status. sprints: planned, active, completed, or current (= active), next (first planned), future (later planned), done (= completed).',
+      description: `search: a record status. Tasks: ${TASK_STATUSES_TEXT}, archived, or a status a project defines. Projects: ${MEMORY_PROJECT_STATUSES.join(', ')}. Notes: ${MEMORY_NOTE_STATUSES.join(', ')}. Decisions: ${MEMORY_DECISION_STATUSES.join(', ')}. sprints: planned, active, completed, or current (= active), next (first planned), future (later planned), done (= completed).`,
     },
     priority: {
       type: 'string',
@@ -336,11 +334,14 @@ const MEMORY_WRITE_SCHEMA = {
     title: { type: 'string', maxLength: MEMORY_LIMITS.titleMax },
     body: { type: 'string', description: 'Markdown.' },
     tags: { type: 'array', items: { type: 'string' }, maxItems: MEMORY_LIMITS.tagsMax },
-    status: { type: 'string', enum: [...MEMORY_ALL_STATUSES] },
+    status: {
+      type: 'string',
+      description: `create: tasks take ${TASK_STATUSES_TEXT} (archived is set only by action=archive), or in a project with its own statuses, one of those. Omit for the first to-do status. Projects: planned, active, paused, done. Decisions: ${MEMORY_DECISION_STATUSES.join(', ')}. link and unlink (contains, tasks only): the status the task gets where it is going, needed when its current one is not used there.`,
+    },
     fields: {
       type: 'object',
       description:
-        'task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD).',
+        'project: statuses, its own task statuses in board order ([{key, label, category: todo|active|waiting|done, tone?}]; null returns to the defaults). task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD).',
     },
     parent_project_id: {
       ...ID_SCHEMA,
@@ -385,7 +386,10 @@ const MEMORY_WRITE_SCHEMA = {
         title: { type: 'string' },
         body: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
-        status: { type: 'string' },
+        status: {
+          type: 'string',
+          description: `Tasks: ${TASK_STATUSES_TEXT}, or a status its project defines.`,
+        },
         fields: { type: 'object', description: 'null clears a field.' },
         key: { type: 'string', description: 'Projects: a new key.' },
         assignee: { description: 'Tasks: like the top-level assignee.' },
@@ -874,6 +878,7 @@ export function memoryChangeFromArgs(action: string, args: Record<string, unknow
         ...(args.replace_parent !== undefined
           ? { replaceParent: args.replace_parent as boolean }
           : {}),
+        ...(args.status !== undefined ? { status: args.status as string } : {}),
       };
     default:
       return {
@@ -882,6 +887,7 @@ export function memoryChangeFromArgs(action: string, args: Record<string, unknow
         toId: idArg(args, 'to_id'),
         linkType: args.link_type as never,
         reason: args.reason as string,
+        ...(args.status !== undefined ? { status: args.status as string } : {}),
       };
   }
 }

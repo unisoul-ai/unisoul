@@ -65,6 +65,20 @@ describe('Badge, StatusBadge and PriorityLabel', () => {
     expect(container.textContent?.toLowerCase()).toBe(`priority: ${priority}`);
   });
 
+  it('shows a status a project defines, coloured by category and tone', () => {
+    const { container } = render(
+      <StatusBadge status="booked" label="Booked" category="done" tone="success" />,
+    );
+    expect(container.textContent).toBe('Status: Booked');
+    const badge = container.querySelector('.usb-status');
+    expect(badge?.getAttribute('data-category')).toBe('done');
+    expect(badge?.getAttribute('data-dot')).toBe('success');
+    cleanup();
+    expect(render(<StatusBadge status="constructor" />).container.textContent).toBe(
+      'Status: constructor',
+    );
+  });
+
   it('takes another label and no prefix', () => {
     const { container } = render(<StatusBadge status="done" label="Shipped" prefix="" />);
     expect(container.textContent).toBe('Shipped');

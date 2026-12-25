@@ -23,7 +23,6 @@ import {
 } from './record-filter.js';
 import {
   assertSprintDates,
-  isFinishedTaskStatus,
   normalizeSprintDate,
   normalizeSprintGoal,
   normalizeSprintName,
@@ -37,6 +36,17 @@ import {
   sprintMatchesStatusFilter,
   sprintSlugFromName,
 } from './sprints.js';
+import {
+  addStatusCount,
+  allowedTaskStatuses,
+  getStatusCategory,
+  defaultTaskStatusForProject,
+  hasCustomStatuses,
+  isFinishedTaskStatus,
+  mergeStatusColumns,
+  projectStatusColumns,
+  resolveProjectStatuses,
+} from './statuses.js';
 import { normalizeHubDisplayOrder, normalizeHubSlug } from './hubs.js';
 import { memoryRecordUrl, memorySprintUrl, normalizeWebBaseUrl } from './urls.js';
 import {
@@ -97,6 +107,7 @@ import {
   type MemorySprintPatch,
   type MemorySprintRef,
   type MemorySprintWithCounts,
+  type MemoryStatusColumn,
   type MemorySummary,
   type MemorySummaryOptions,
   type MemoryUnarchiveChange,
@@ -316,6 +327,9 @@ function compareKeys(mode: CursorMode, left: SortKey, right: SortKey): number {
   return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
 }
 
+/** Task id to its project, for tasks of projects that define their own statuses. */
+type CustomStatusProjects = ReadonlyMap<string, MemoryRecord>;
+
 /** At most this many ids go to `listRecords({ ids })` in one call. */
 const LOCAL_ID_LIST_MAX = 500;
 
@@ -492,7 +506,12 @@ export class MemoryEngine {
     }
     switch (change.kind) {
       case 'create': {
-        const content = validateCreate(change);
+        // A task's status depends on its project, which is read inside the write.
+        const inProject =
+          change.type === 'task' &&
+          change.parentProjectId !== undefined &&
+          change.parentProjectId !== null;
+        const content = validateCreate(inProject ? { ...change, status: undefined } : change);
         const sprintId =
           change.sprintId === undefined || change.sprintId === null
             ? null
@@ -545,6 +564,7 @@ export class MemoryEngine {
               sprintId,
               now,
               assignee,
+              change.status,
             ),
         );
       }
@@ -623,7 +643,15 @@ export class MemoryEngine {
         return await this.write(
           workspaceId,
           async (now) =>
-            await this.link(workspaceId, actor, ends, reason, change.replaceParent === true, now),
+            await this.link(
+              workspaceId,
+              actor,
+              ends,
+              reason,
+              change.replaceParent === true,
+              change.status,
+              now,
+            ),
         );
       }
       case 'unlink': {
@@ -631,7 +659,7 @@ export class MemoryEngine {
         const reason = normalizeReason(change.reason, true)!;
         return await this.write(
           workspaceId,
-          async (now) => await this.unlink(workspaceId, actor, ends, reason, now),
+          async (now) => await this.unlink(workspaceId, actor, ends, reason, change.status, now),
         );
       }
       default:
@@ -1028,6 +1056,7 @@ export class MemoryEngine {
     sprintId: string | null,
     now: Date,
     assignee?: NormalizedAssignee,
+    status?: string,
   ): Promise<CommitResult> {
     if (sprintId) {
       this.assertSprintTakesTasks(await this.loadSprint(workspaceId, sprintId), parentId);
@@ -1035,7 +1064,11 @@ export class MemoryEngine {
     const parent = await this.loadRecord(workspaceId, parentId);
     this.assertNotArchived(parent);
     this.assertCanContain(parent, content.type);
-    const created = await this.create(workspaceId, actor, content, sprintId, now, { assignee });
+    const placed =
+      content.type === 'task'
+        ? { ...content, status: normalizeStatus('task', status, parent) }
+        : content;
+    const created = await this.create(workspaceId, actor, placed, sprintId, now, { assignee });
     const link = await this.insertLink(
       workspaceId,
       actor,
@@ -1099,7 +1132,14 @@ export class MemoryEngine {
     current: MemoryRecord,
     patch: MemoryUpdatePatch,
   ): Promise<{ next: MemoryRecordContent; extras: RecordExtras }> {
-    const next = applyUpdatePatch(contentOf(current), patch);
+    const project =
+      current.type === 'task' && patch.status !== undefined
+        ? await this.projectOf(workspaceId, current.id)
+        : null;
+    const next = applyUpdatePatch(contentOf(current), patch, project);
+    if (current.type === 'project' && patch.fields?.statuses !== undefined) {
+      await this.assertStatusesUnused(workspaceId, current, next);
+    }
     const extras: RecordExtras = {};
     if (patch.key !== undefined) {
       if (current.type !== 'project') {
@@ -1127,6 +1167,36 @@ export class MemoryEngine {
       extras.assigneeAgentConnectionId = null;
     }
     return { next, extras };
+  }
+
+  /**
+   * Refuse a status list that leaves out a status the project's tasks have now.
+   * Archived tasks hold `archived`, so they never block; unarchive deals with a
+   * status that has gone since.
+   */
+  private async assertStatusesUnused(
+    workspaceId: string,
+    project: MemoryRecord,
+    next: MemoryRecordContent,
+  ): Promise<void> {
+    const allowed = allowedTaskStatuses(next);
+    const inUse: Record<string, number> = {};
+    for (const task of await this.findRecordsLocally(workspaceId, {
+      type: 'task',
+      parentId: project.id,
+    })) {
+      if (!allowed.includes(task.status)) addStatusCount(inUse, task.status, 1);
+    }
+    const statuses = Object.keys(inUse);
+    if (statuses.length === 0) return;
+    const list = statuses
+      .map((status) => `${status} (${inUse[status]} ${inUse[status] === 1 ? 'task' : 'tasks'})`)
+      .join(', ');
+    throw new MemoryError(
+      'validation_failed',
+      `fields.statuses leaves out statuses that tasks in "${project.title}" still have: ${list}. Keep them, move those tasks to another status, then remove them.`,
+      { field: 'fields.statuses', inUse },
+    );
   }
 
   private async setArchived(
@@ -1160,6 +1230,13 @@ export class MemoryEngine {
           (revision) => revision.snapshot.status !== MEMORY_ARCHIVED_STATUS,
         );
         next.status = earlier?.snapshot.status ?? MEMORY_DEFAULT_STATUS[current.type];
+        if (current.type === 'task') {
+          // The project may have dropped that status while the task was archived.
+          const project = await this.projectOf(workspaceId, current.id);
+          if (!allowedTaskStatuses(project).includes(next.status)) {
+            next.status = defaultTaskStatusForProject(project);
+          }
+        }
       }
     }
     const record = await this.saveRecord(
@@ -1311,6 +1388,7 @@ export class MemoryEngine {
     ends: LinkEnds,
     reason: string | null,
     replaceParent: boolean,
+    status: string | undefined,
     now: Date,
   ): Promise<CommitResult> {
     const { fromId, toId, linkType } = ends;
@@ -1322,6 +1400,7 @@ export class MemoryEngine {
       });
     }
 
+    this.assertStatusArg(status, linkType, to);
     let replacedLink: MemoryLink | undefined;
     if (linkType === 'contains') {
       this.assertCanContain(from, to.type);
@@ -1348,6 +1427,15 @@ export class MemoryEngine {
           now,
         );
       }
+      await this.settleStatus(
+        workspaceId,
+        actor,
+        to,
+        from,
+        status,
+        reason ?? `Moved to the project ${from.title}.`.slice(0, MEMORY_LIMITS.reasonMax),
+        now,
+      );
     } else if (linkType === 'depends_on') {
       if (from.type !== 'task' || to.type !== 'task') {
         throw new MemoryError('link_rule_violation', 'depends_on links only join two tasks.', {});
@@ -1381,10 +1469,12 @@ export class MemoryEngine {
     actor: Actor,
     ends: LinkEnds,
     reason: string,
+    status: string | undefined,
     now: Date,
   ): Promise<CommitResult> {
     const { fromId, toId, linkType } = ends;
     const { from, to } = await this.loadEnds(workspaceId, fromId, toId);
+    this.assertStatusArg(status, linkType, to);
     if (linkType === 'contains' && (await this.inProjectSprint(workspaceId, to))) {
       throw new MemoryError(
         'sprint_rule_violation',
@@ -1397,7 +1487,64 @@ export class MemoryEngine {
       throw new MemoryError('not_found', 'There is no active link like that to remove.', {});
     }
     const link = await this.removeLink(actor, existing, reason, now);
+    if (linkType === 'contains') {
+      await this.settleStatus(workspaceId, actor, to, null, status, reason, now);
+    }
     return { record: from, revision: from.revision, link };
+  }
+
+  /** `status` on link and unlink is for a task changing project. */
+  private assertStatusArg(
+    status: string | undefined,
+    linkType: MemoryLinkType,
+    child: MemoryRecord,
+  ): void {
+    if (status === undefined || status === null) return;
+    if (linkType !== 'contains' || child.type !== 'task') {
+      throw new MemoryError(
+        'validation_failed',
+        'status is only for contains links to a task: the status it gets in its new place.',
+        { field: 'status' },
+      );
+    }
+  }
+
+  /**
+   * Make sure a task that joins or leaves a project has a status its new place
+   * uses. The caller picks a new one with `status`; the engine never guesses, so
+   * without it a status the new place does not use refuses the move. A change
+   * is a normal task revision. `project` is null for no project.
+   */
+  private async settleStatus(
+    workspaceId: string,
+    actor: Actor,
+    task: MemoryRecord,
+    project: MemoryRecord | null,
+    status: string | undefined,
+    reason: string,
+    now: Date,
+  ): Promise<void> {
+    if (task.type !== 'task') return;
+    if (status === undefined || status === null) {
+      if (allowedTaskStatuses(project).includes(task.status)) return;
+      const place = project ? `the project "${project.title}"` : 'a task with no project';
+      const choices = resolveProjectStatuses(project).map(({ key }) => key);
+      throw new MemoryError(
+        'validation_failed',
+        `"${task.title}" has the status ${task.status}, which ${place} does not use. Pass status with one of: ${choices.join(', ')}.`,
+        { field: 'status', allowed: choices },
+      );
+    }
+    const next = normalizeStatus('task', status, project);
+    if (next === task.status) return;
+    const record = await this.saveRecord(
+      actor,
+      task,
+      { ...contentOf(task), status: next },
+      'keep',
+      now,
+    );
+    await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
   }
 
   /** True when the task is in a sprint of a project (not a workspace sprint). */
@@ -1643,9 +1790,7 @@ export class MemoryEngine {
         if (typeof options.status !== 'string' || options.status.length === 0) {
           throw new MemoryError('validation_failed', 'status must be text.', { field: 'status' });
         }
-        if (options.type && options.status !== MEMORY_ARCHIVED_STATUS) {
-          normalizeStatus(options.type, options.status);
-        }
+        await this.assertSearchStatus(workspaceId, options.type, options.status);
         filter.status = options.status;
       }
       if (options.priority !== undefined) {
@@ -1818,6 +1963,29 @@ export class MemoryEngine {
     });
   }
 
+  /** A search status is built in, or one a project in the workspace defines for its tasks. */
+  private async assertSearchStatus(
+    workspaceId: string,
+    type: MemoryRecordType | undefined,
+    status: string,
+  ): Promise<void> {
+    const allowed = type
+      ? [...MEMORY_STATUSES_BY_TYPE[type]]
+      : Object.values(MEMORY_STATUSES_BY_TYPE).flat();
+    if (status === MEMORY_ARCHIVED_STATUS || allowed.includes(status)) return;
+    if (type === undefined || type === 'task') {
+      for (const project of await this.customStatusProjects(workspaceId)) {
+        allowed.push(...resolveProjectStatuses(project).map(({ key }) => key));
+      }
+      if (allowed.includes(status)) return;
+    }
+    throw new MemoryError(
+      'validation_failed',
+      `status${type ? ` for a ${type}` : ''} must be one of: ${[...new Set(allowed)].join(', ')}.`,
+      { field: 'status' },
+    );
+  }
+
   /**
    * Tasks assigned to the caller: its Agent connection, else its user, else
    * an Agent or text assignee with the caller's name (local Agents have no id).
@@ -1952,7 +2120,7 @@ export class MemoryEngine {
       for (const row of counts) {
         total += row.count;
         byType[row.type] += row.count;
-        byStatus[row.type][row.status] = (byStatus[row.type][row.status] ?? 0) + row.count;
+        addStatusCount(byStatus[row.type], row.status, row.count);
       }
       const projects = [...projectRows].sort((left, right) => {
         const a = left.title.toLowerCase();
@@ -2048,6 +2216,72 @@ export class MemoryEngine {
     return (
       (await this.db.listLinks(workspaceId, { toId: id, linkType: 'contains' }))[0]?.fromId ?? null
     );
+  }
+
+  /** The project a record is in, or null. */
+  private async projectOf(workspaceId: string, id: string): Promise<MemoryRecord | null> {
+    const projectId = await this.projectIdOf(workspaceId, id);
+    return projectId ? await this.db.getRecord(workspaceId, projectId) : null;
+  }
+
+  /** Projects that define their own task statuses, oldest first. Archived ones count too. */
+  private async customStatusProjects(workspaceId: string): Promise<MemoryRecord[]> {
+    return (await this.db.listRecords(workspaceId, { type: 'project', includeArchived: true }))
+      .filter(hasCustomStatuses)
+      .sort(
+        (left, right) =>
+          left.createdAt.getTime() - right.createdAt.getTime() || (left.id < right.id ? -1 : 1),
+      );
+  }
+
+  /**
+   * The project of every task in a project with its own statuses. A task that is
+   * not here uses the defaults. One query, plus one per such project, so a
+   * workspace without custom statuses pays for one read.
+   */
+  private async customStatusIndex(workspaceId: string): Promise<CustomStatusProjects> {
+    const index = new Map<string, MemoryRecord>();
+    for (const project of await this.customStatusProjects(workspaceId)) {
+      for (const link of await this.db.listLinks(workspaceId, {
+        fromId: project.id,
+        linkType: 'contains',
+      })) {
+        index.set(link.toId, project);
+      }
+    }
+    return index;
+  }
+
+  /**
+   * The columns for a sprint's tasks: the statuses of `projectId` when the board
+   * is one project's, else the defaults and those of every project with a task
+   * in it. A task status no column covers gets its own, before `archived`, so no
+   * task is left out.
+   */
+  private async statusColumns(
+    workspaceId: string,
+    projectId: string | null,
+    tasks: readonly MemoryRecord[],
+    custom: CustomStatusProjects,
+  ): Promise<MemoryStatusColumn[]> {
+    let columns: MemoryStatusColumn[];
+    if (projectId) {
+      columns = projectStatusColumns(await this.db.getRecord(workspaceId, projectId));
+    } else {
+      const involved = new Set<MemoryRecord>();
+      for (const task of tasks) {
+        const project = custom.get(task.id);
+        if (project) involved.add(project);
+      }
+      // The index is built oldest project first; keep that order, not the tasks'.
+      columns = mergeStatusColumns([...new Set(custom.values())].filter((p) => involved.has(p)));
+    }
+    for (const { status } of tasks) {
+      if (!columns.some((column) => column.status === status)) {
+        columns.splice(-1, 0, { status, label: status });
+      }
+    }
+    return columns;
   }
 
   /** Moves one task to a sprint (or the backlog) with a revision. */
@@ -2489,12 +2723,20 @@ export class MemoryEngine {
     );
   }
 
-  private withCounts(sprint: MemorySprint, tasks: MemoryRecord[]): MemorySprintWithCounts {
-    const byStatus = new Map<string, number>();
-    for (const task of tasks) byStatus.set(task.status, (byStatus.get(task.status) ?? 0) + 1);
+  private withCounts(
+    sprint: MemorySprint,
+    tasks: MemoryRecord[],
+    custom: CustomStatusProjects,
+  ): MemorySprintWithCounts {
     return {
       ...sprint,
-      counts: sprintCounts([...byStatus].map(([status, count]) => ({ status, count }))),
+      counts: sprintCounts(
+        tasks.map(({ id, status }) => ({
+          status,
+          count: 1,
+          category: getStatusCategory(status, custom.get(id)),
+        })),
+      ),
     };
   }
 
@@ -2502,10 +2744,13 @@ export class MemoryEngine {
     sprint: MemorySprint,
     tasks: MemoryRecord[],
     planned: MemorySprint[],
+    custom: CustomStatusProjects,
   ): MemorySprintCompletionPreview {
     return {
-      sprint: this.withCounts(sprint, tasks),
-      unfinishedTasks: tasks.filter((task) => !isFinishedTaskStatus(task.status)),
+      sprint: this.withCounts(sprint, tasks, custom),
+      unfinishedTasks: tasks.filter(
+        (task) => !isFinishedTaskStatus(task.status, custom.get(task.id)),
+      ),
       candidateNextSprints: planned.filter((s) => s.id !== sprint.id),
       defaultNextSprintId: this.defaultNext(sprint, planned)?.id ?? null,
     };
@@ -2525,6 +2770,7 @@ export class MemoryEngine {
           sprint,
           await this.sprintTasks(workspaceId, id),
           await this.plannedSprintsOf(workspaceId, sprint.projectId ?? null),
+          await this.customStatusIndex(workspaceId),
         ),
       );
     });
@@ -2606,9 +2852,12 @@ export class MemoryEngine {
           }
           const tasks = await this.sprintTasks(workspaceId, id);
           const planned = await this.plannedSprintsOf(workspaceId, sprint.projectId ?? null);
-          const unfinished = tasks.filter((task) => !isFinishedTaskStatus(task.status));
+          const custom = await this.customStatusIndex(workspaceId);
+          const unfinished = tasks.filter(
+            (task) => !isFinishedTaskStatus(task.status, custom.get(task.id)),
+          );
           if (input.dryRun === true || (unfinished.length > 0 && unfinishedTo === undefined)) {
-            return { completed: false, preview: this.preview(sprint, tasks, planned) };
+            return { completed: false, preview: this.preview(sprint, tasks, planned, custom) };
           }
 
           // The next sprint: the one moved tasks go to and/or the one start_next starts.
@@ -2674,14 +2923,13 @@ export class MemoryEngine {
             await this.moveTask(workspaceId, actor, task, moveTo, reasonText, now);
             movedTaskIds.push(task.id);
           }
-          const byStatus: Record<string, number> = {};
-          for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
+          const { counts } = this.withCounts(sprint, tasks, custom);
           const stats: MemorySprintCompletionStats = {
-            total: tasks.length,
-            done: tasks.filter((task) => task.status === 'done').length,
-            unfinished: unfinished.length,
+            total: counts.total,
+            done: counts.done,
+            unfinished: counts.unfinished,
             moved_to: { sprint_id: moveTo, count: movedTaskIds.length },
-            by_status: byStatus,
+            by_status: counts.byStatus,
             started_at: sprint.startedAt ? sprint.startedAt.toISOString() : null,
             completed_at: now.toISOString(),
           };
@@ -2764,9 +3012,13 @@ export class MemoryEngine {
   private async countsFor(
     workspaceId: string,
     sprintId: string,
+    custom: CustomStatusProjects,
   ): Promise<MemorySprintWithCounts['counts']> {
-    return this.withCounts({} as MemorySprint, await this.sprintTasks(workspaceId, sprintId))
-      .counts;
+    return this.withCounts(
+      {} as MemorySprint,
+      await this.sprintTasks(workspaceId, sprintId),
+      custom,
+    ).counts;
   }
 
   /**
@@ -2831,12 +3083,14 @@ export class MemoryEngine {
           return compareSprints(left, right);
         });
       }
+      const custom: CustomStatusProjects =
+        sprints.length > 0 ? await this.customStatusIndex(workspaceId) : new Map();
       const withCounts: MemorySprintWithCounts[] = [];
       for (const sprint of sprints) {
         withCounts.push(
           await this.presentSprint(workspaceId, {
             ...sprint,
-            counts: await this.countsFor(workspaceId, sprint.id),
+            counts: await this.countsFor(workspaceId, sprint.id, custom),
           }),
         );
       }
@@ -2912,8 +3166,10 @@ export class MemoryEngine {
       }
       const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
       const tasks = await this.sprintTasks(workspaceId, sprint.id);
+      const custom = await this.customStatusIndex(workspaceId);
       return {
-        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, tasks)),
+        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, tasks, custom)),
+        statuses: await this.statusColumns(workspaceId, sprint.projectId ?? null, tasks, custom),
         tasks: await this.presentAll(workspaceId, tasks.slice(0, max)),
         tasksTruncated: tasks.length > max,
       };
@@ -2922,7 +3178,8 @@ export class MemoryEngine {
 
   /**
    * A sprint board: its tasks grouped by status, each with its project. Works
-   * for project and workspace sprints; projectId filters the tasks.
+   * for project and workspace sprints; projectId filters the tasks. Columns
+   * follow the statuses of the project the board is for (see `statusColumns`).
    */
   async board(workspaceId: string, input: MemoryBoardInput = {}): Promise<MemoryBoard> {
     return this.op(async () => {
@@ -2994,13 +3251,12 @@ export class MemoryEngine {
         return compareKeys('recent', toKey(left), toKey(right));
       });
       const max = MEMORY_SPRINT_LIMITS.sprintTasksMax;
-      const columns = MEMORY_STATUSES_BY_TYPE.task.map((status) => ({
-        status,
-        tasks: [] as MemoryBoardTask[],
-      }));
+      const custom = await this.customStatusIndex(workspaceId);
+      const columns = (
+        await this.statusColumns(workspaceId, projectId ?? sprint.projectId ?? null, tasks, custom)
+      ).map((column) => ({ ...column, tasks: [] as MemoryBoardTask[] }));
       for (const task of tasks.slice(0, max)) {
         const project = await projectOf(task);
-        const column = columns.find((item) => item.status === task.status);
         const entry: MemoryBoardTask = {
           task: await this.present(workspaceId, task),
           project: project
@@ -3012,12 +3268,11 @@ export class MemoryEngine {
               }
             : null,
         };
-        if (column) column.tasks.push(entry);
-        else columns.push({ status: task.status, tasks: [entry] });
+        columns.find((item) => item.status === task.status)!.tasks.push(entry);
       }
       return {
         // Counts cover the whole sprint, also when the board shows one project.
-        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, all)),
+        sprint: await this.presentSprint(workspaceId, this.withCounts(sprint, all, custom)),
         columns,
         tasksTruncated: tasks.length > max,
       };
@@ -3169,10 +3424,11 @@ export class MemoryEngine {
 
   private async assigneeUsageLocally(workspaceId: string): Promise<MemoryAssigneeUsage[]> {
     const rows = new Map<string, MemoryAssigneeUsage>();
+    const custom = await this.customStatusIndex(workspaceId);
     for (const task of await this.db.listRecords(workspaceId, { type: 'task' })) {
       const name = typeof task.fields.assignee === 'string' ? task.fields.assignee : null;
       if (!name) continue;
-      const open = isFinishedTaskStatus(task.status) ? 0 : 1;
+      const open = isFinishedTaskStatus(task.status, custom.get(task.id)) ? 0 : 1;
       const row: MemoryAssigneeUsage = task.assigneeUserId
         ? { kind: 'member', id: task.assigneeUserId, name, openTaskCount: 0 }
         : task.assigneeAgentConnectionId

@@ -46,6 +46,11 @@ function check(root: Schema, schema: Schema, value: unknown, path: string, error
           errors.push(`${path}: below ${String(rule)}`);
         }
         break;
+      case 'minLength':
+        if (typeof value === 'string' && value.length < (rule as number)) {
+          errors.push(`${path}: shorter than ${String(rule)}`);
+        }
+        break;
       case 'format':
         if (rule !== 'date-time') throw new Error(`Unsupported format: ${String(rule)}`);
         if (typeof value === 'string' && !isDateTime(value)) {
@@ -84,11 +89,13 @@ function check(root: Schema, schema: Schema, value: unknown, path: string, error
         }
         break;
       case 'additionalProperties':
-        if (rule !== false) throw new Error('Only additionalProperties: false is supported.');
+        if (rule === true) throw new Error('additionalProperties: true is not supported.');
         if (isObject(value)) {
           const known = Object.keys((schema.properties as Schema | undefined) ?? {});
           for (const key of Object.keys(value)) {
-            if (!known.includes(key)) errors.push(`${path}: unexpected ${key}`);
+            if (known.includes(key)) continue;
+            if (rule === false) errors.push(`${path}: unexpected ${key}`);
+            else check(root, rule as Schema, value[key], `${path}.${key}`, errors);
           }
         }
         break;

@@ -4,7 +4,7 @@ export const MEMORY_RECORD_TYPES = ['project', 'task', 'note', 'decision'] as co
 export type MemoryRecordType = (typeof MEMORY_RECORD_TYPES)[number];
 
 export const MEMORY_PROJECT_STATUSES = ['planned', 'active', 'paused', 'done', 'archived'] as const;
-/** The six Sprint board statuses. */
+/** The task statuses of a project that defines none of its own, in board order. */
 export const MEMORY_TASK_STATUSES = [
   'not_started',
   'in_progress',
@@ -13,9 +13,35 @@ export const MEMORY_TASK_STATUSES = [
   'done',
   'archived',
 ] as const;
+/**
+ * What a task status means, whatever a project calls it. `done` counts as
+ * finished when a sprint completes; the others do not.
+ */
+export const MEMORY_TASK_STATUS_CATEGORIES = ['todo', 'active', 'waiting', 'done'] as const;
+export type MemoryTaskStatusCategory = (typeof MEMORY_TASK_STATUS_CATEGORIES)[number];
+
+/** One entry of a project's `fields.statuses`. */
+export interface MemoryTaskStatusDefinition {
+  /** What a task stores: lowercase letters, digits and single underscores. */
+  key: string;
+  label: string;
+  category: MemoryTaskStatusCategory;
+  /** A colour hint for a view, for example `info` or `success`. */
+  tone?: string;
+}
+
+/** A board column's status. `archived` has no category. */
+export interface MemoryStatusColumn {
+  status: string;
+  label: string;
+  category?: MemoryTaskStatusCategory;
+  tone?: string;
+}
+
 export const MEMORY_NOTE_STATUSES = ['active'] as const;
 export const MEMORY_DECISION_STATUSES = ['proposed', 'accepted', 'superseded'] as const;
 
+/** Statuses per record type. For tasks, the defaults: a project can define its own. */
 export const MEMORY_STATUSES_BY_TYPE: Readonly<Record<MemoryRecordType, readonly string[]>> = {
   project: MEMORY_PROJECT_STATUSES,
   task: MEMORY_TASK_STATUSES,
@@ -54,7 +80,7 @@ export const MEMORY_PRIORITY_SORT_ORDER: readonly (MemoryTaskPriority | null)[] 
 
 /** Allowed `fields` keys per type. Unknown keys are rejected. */
 export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly string[]>> = {
-  project: [],
+  project: ['statuses'],
   task: ['priority', 'area', 'assignee', 'due', 'order'],
   note: [],
   decision: ['decided_on'],
@@ -72,6 +98,11 @@ export const MEMORY_LIMITS = {
   tagMax: 40,
   tagsMax: 20,
   areaMax: 80,
+  /** Statuses one project can define. */
+  statusesMax: 20,
+  statusKeyMax: 40,
+  statusLabelMax: 60,
+  statusToneMax: 40,
   assigneeMax: 80,
   reasonMax: 500,
   clientMax: 80,
@@ -141,6 +172,11 @@ export interface TaskFields {
   /** YYYY-MM-DD */
   due?: string;
   order?: number;
+}
+
+export interface ProjectFields {
+  /** The project's own task statuses, in board order. Absent: the defaults. */
+  statuses?: MemoryTaskStatusDefinition[];
 }
 
 export interface DecisionFields {
@@ -281,6 +317,11 @@ export interface MemoryLinkChange {
   linkType: MemoryLinkType;
   reason?: string;
   replaceParent?: boolean;
+  /**
+   * `contains` links to a task only: the status the task gets in the project.
+   * Needed when the project does not use the task's current status.
+   */
+  status?: string;
 }
 
 export interface MemoryUnlinkChange {
@@ -289,6 +330,11 @@ export interface MemoryUnlinkChange {
   toId: string;
   linkType: MemoryLinkType;
   reason: string;
+  /**
+   * `contains` links to a task only: the default status the task gets outside
+   * the project. Needed when its current status is one only the project uses.
+   */
+  status?: string;
 }
 
 export type MemoryChange =
@@ -545,7 +591,10 @@ export type MemorySprintStatusFilter =
 /** Which sprints `listSprints` returns when no project is given. */
 export type MemorySprintListScope = 'workspace' | 'all';
 
-/** Task statuses that count as finished when a sprint completes. */
+/**
+ * Default task statuses that count as finished when a sprint completes. For a
+ * project with its own statuses use `isFinishedTaskStatus(status, project)`.
+ */
 export const MEMORY_SPRINT_FINISHED_STATUSES: readonly string[] = ['done', 'archived'];
 
 export const MEMORY_SPRINT_LIMITS = {
@@ -561,6 +610,7 @@ export const MEMORY_SPRINT_LIMITS = {
 
 export interface MemorySprintCompletionStats {
   total: number;
+  /** Tasks in a `done` category status of their project. */
   done: number;
   unfinished: number;
   moved_to: { sprint_id: string | null; count: number };
@@ -611,6 +661,8 @@ export interface MemorySprintWithCounts extends MemorySprint {
 export interface MemorySprintDetail {
   sprint: MemorySprintWithCounts;
   tasks: MemoryRecord[];
+  /** The statuses its tasks are grouped by, in board order. Absent: the defaults. */
+  statuses?: MemoryStatusColumn[];
   /** True when the sprint has more tasks than MEMORY_SPRINT_LIMITS.sprintTasksMax. */
   tasksTruncated: boolean;
 }
@@ -709,8 +761,12 @@ export interface MemoryBoardTask {
 
 export interface MemoryBoard {
   sprint: MemorySprintWithCounts;
-  /** Task statuses in board order, each with its tasks. */
-  columns: Array<{ status: string; tasks: MemoryBoardTask[] }>;
+  /**
+   * Task statuses in board order, each with its tasks. A project's board has
+   * that project's statuses. A workspace sprint has the defaults, then the
+   * statuses of the projects in it. `archived` is last.
+   */
+  columns: Array<MemoryStatusColumn & { tasks: MemoryBoardTask[] }>;
   tasksTruncated: boolean;
 }
 

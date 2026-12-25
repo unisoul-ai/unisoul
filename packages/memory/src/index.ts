@@ -31,8 +31,21 @@ export {
   type NormalizedActor,
 } from './validate.js';
 export {
-  assertSprintDates,
+  addStatusCount,
+  allowedTaskStatuses,
+  defaultTaskStatusForProject,
+  getStatusCategory,
+  hasCustomStatuses,
   isFinishedTaskStatus,
+  MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS,
+  mergeStatusColumns,
+  normalizeProjectStatuses,
+  projectStatusColumns,
+  resolveProjectStatuses,
+  type MemoryStatusProject,
+} from './statuses.js';
+export {
+  assertSprintDates,
   memorySprintLabel,
   parseSprintStatusFilter,
   sprintMatchesStatusFilter,

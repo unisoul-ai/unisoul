@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/unisoul-ai/unisoul/blob/main/packages/views/schema/sprint-view.v1.json",
   "title": "SprintView v1",
-  "description": "A read-only sprint board: one sprint, its tasks grouped into the six board statuses, and counts for the whole sprint.",
+  "description": "A read-only sprint board: one sprint, its tasks grouped into columns by status (the default six, or the statuses its projects define), and counts for the whole sprint.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -46,8 +46,8 @@
     },
     "columns": {
       "type": "array",
-      "minItems": 6,
-      "maxItems": 6,
+      "minItems": 1,
+      "maxItems": 24,
       "items": {
         "$ref": "#/$defs/column"
       }
@@ -82,7 +82,8 @@
   },
   "$defs": {
     "status": {
-      "enum": ["not_started", "in_progress", "waiting", "on_hold", "done", "archived"]
+      "type": "string",
+      "minLength": 1
     },
     "sprint": {
       "type": "object",
@@ -165,6 +166,12 @@
           "$ref": "#/$defs/status"
         },
         "label": {
+          "type": "string"
+        },
+        "category": {
+          "enum": ["todo", "active", "waiting", "done"]
+        },
+        "tone": {
           "type": "string"
         },
         "count": {
@@ -300,33 +307,9 @@
         },
         "byStatus": {
           "type": "object",
-          "additionalProperties": false,
-          "required": ["not_started", "in_progress", "waiting", "on_hold", "done", "archived"],
-          "properties": {
-            "not_started": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "in_progress": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "waiting": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "on_hold": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "done": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "archived": {
-              "type": "integer",
-              "minimum": 0
-            }
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

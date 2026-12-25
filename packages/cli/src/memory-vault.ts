@@ -3,14 +3,17 @@ import { lstat, mkdir, open, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  allowedTaskStatuses,
   isMemoryRecordType,
   MEMORY_LIMITS,
   MemoryError,
   normalizeExpectedRevision,
+  normalizeProjectStatuses,
   normalizeReason,
   validateCreate,
   type MemoryBatchOperation,
   type MemoryRecordWithLinks,
+  type MemoryStatusProject,
   type MemoryStore,
   type MemoryUpdatePatch,
 } from '@unisoul-ai/memory';
@@ -170,6 +173,28 @@ export interface VaultPlan {
   operations: MemoryBatchOperation[];
 }
 
+/**
+ * The task statuses each project in the vault will have after the import, by
+ * project ID. Read first, because a task file can sort before its project's.
+ * A file that does not read here is reported when the plan reaches it.
+ */
+async function vaultProjects(root: string): Promise<Map<string, MemoryStatusProject>> {
+  const projects = new Map<string, MemoryStatusProject>();
+  for await (const path of vaultFiles(root)) {
+    try {
+      const { header } = await readEntry(path);
+      if (header.type !== 'project' || header.id === undefined) continue;
+      const statuses = (header.fields as Record<string, unknown> | null)?.statuses ?? null;
+      projects.set(recordId(header.id).toLowerCase(), {
+        fields: statuses === null ? {} : { statuses: normalizeProjectStatuses(statuses) },
+      });
+    } catch {
+      continue;
+    }
+  }
+  return projects;
+}
+
 export async function planVault(
   store: MemoryStore,
   root: string,
@@ -177,6 +202,17 @@ export async function planVault(
 ): Promise<VaultPlan> {
   const plan: VaultPlan = { create: [], update: [], unchanged: [], operations: [] };
   const seen = new Set<string>();
+  const projects = await vaultProjects(root);
+  /** The project whose statuses a task takes: as the vault has it, else as stored. */
+  const statusProject = async (id: string | undefined): Promise<MemoryStatusProject> => {
+    if (id === undefined) return null;
+    const key = id.toLowerCase();
+    if (!projects.has(key)) projects.set(key, (await store.getRecord(id)).record);
+    return projects.get(key);
+  };
+  // New statuses must exist before tasks use them, and dropped ones must be free first.
+  const before: MemoryBatchOperation[] = [];
+  const after: MemoryBatchOperation[] = [];
   for await (const path of vaultFiles(root)) {
     const name = relative(root, path);
     try {
@@ -209,7 +245,10 @@ export async function planVault(
             throw new UsageError('New items in a project folder need an active parent project.');
           }
         }
-        const content = validateCreate(input);
+        const content = validateCreate(
+          input,
+          input.type === 'task' ? await statusProject(parentProjectId) : null,
+        );
         plan.create.push(name);
         plan.operations.push({
           action: 'create',
@@ -242,10 +281,11 @@ export async function planVault(
       const footer = linkFooter(links);
       if (!body.endsWith(footer))
         throw new UsageError('The generated wikilink footer is read-only.');
-      const content = validateCreate({
-        ...input,
-        body: body.slice(0, body.length - footer.length),
-      });
+      const parentId = current.linksIn.find((link) => link.linkType === 'contains')?.other.id;
+      const content = validateCreate(
+        { ...input, body: body.slice(0, body.length - footer.length) },
+        record.type === 'task' ? await statusProject(parentId) : null,
+      );
       const patch: MemoryUpdatePatch = {};
       for (const key of ['title', 'body', 'tags', 'status'] as const) {
         const prior = key === 'body' ? record.body.replace(/\r\n/g, '\n') : record[key];
@@ -275,7 +315,13 @@ export async function planVault(
       if (record.archivedAt)
         throw new UsageError('Archived records must be unarchived before editing.');
       plan.update.push(name);
-      plan.operations.push({
+      let operations = plan.operations;
+      if (fields.statuses !== undefined) {
+        const stored = allowedTaskStatuses(record);
+        const added = allowedTaskStatuses(content).some((status) => !stored.includes(status));
+        operations = added ? before : after;
+      }
+      operations.push({
         action: 'update',
         change: { kind: 'update', id, expectedRevision: revision, reason, patch },
       });
@@ -286,6 +332,7 @@ export async function planVault(
       throw new UsageError(message);
     }
   }
+  plan.operations = [...before, ...plan.operations, ...after];
   if (plan.operations.length > MEMORY_LIMITS.batchMax) {
     throw new UsageError(
       'Import allows at most ' + MEMORY_LIMITS.batchMax + ' changes in one batch.',

@@ -67,7 +67,7 @@ Usage:
                      [--status <s>] [--tag <t>]... [--priority <p>] [--assignee <name>] [--due <date>]
   unisoul memory archive|unarchive <id> --reason <text>
   unisoul memory link <from-id> <to-id> [--link-type contains|depends_on|related_to]
-                     [--reason <text>] [--replace-parent]
+                     [--reason <text>] [--replace-parent] [--status <s>]
   unisoul memory sprints [--project <id>] [--status current|next|future|done] [--archived]
   unisoul memory board [current|next|<slug>|<sprint-id>] [--project <id>]
   unisoul handoff targets add --agent <runner> --provider claude-routine|webhook --fire-url <url>
