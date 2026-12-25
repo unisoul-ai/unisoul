@@ -611,6 +611,8 @@ describe('Knowledge Hub tool actions', () => {
       company_hubs: [],
       company_hub: null,
       hint: expect.stringContaining('memory_write with action=add_company_hub'),
+      active_projects: [],
+      current_sprints: [],
     });
 
     const added = await ok(store, 'write', {

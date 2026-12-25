@@ -3,7 +3,8 @@
  * A server lists `memoryToolDefinitions()` and answers calls with
  * `callMemoryTool()`; the result is a plain JSON payload or a typed error.
  */
-import { listKnowledgeHubs } from './hubs.js';
+import { UNLINKED_KNOWLEDGE_HINT, readToolTrigger, writeToolTrigger } from './agent-guidance.js';
+import { hasUnlinkedKnowledge, listActiveWork, listKnowledgeHubs } from './hubs.js';
 import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
@@ -212,8 +213,8 @@ const TASK_STATUSES_TEXT = MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS.map(({ key }) 
 
 function readDescription(names: MemoryToolNames): string {
   return [
-    'Read shared memory: projects, tasks, notes and decisions every Agent using this memory can see.',
-    'Call it at session start and before planning or reporting, to find the project or task you are working on.',
+    readToolTrigger(),
+    'It holds projects, tasks, notes and decisions every connected Agent can see.',
     'action=search: a blank query lists newest-updated first; filters type, status, priority, assignee and area (tasks only; assignee and area match case-insensitively), tag, project_id (records the project contains), updated_since (YYYY-MM-DD or an ISO 8601 datetime with Z or an offset; edits, archive and unarchive count as updates, links do not); archived records are hidden unless include_archived, or status=archived. Results carry a body excerpt; use get for the full body.',
     `A task's status is one of ${TASK_STATUSES_TEXT}, archived, or one its project defines in fields.statuses ({key, label, category, tone?}; category is todo, active, waiting or done).`,
     'action=get: a record with its links and current revision.',
@@ -223,7 +224,7 @@ function readDescription(names: MemoryToolNames): string {
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
     `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to.`,
-    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records; read them before company, product or marketing work. get and search items return is_company_hub; search takes hub=exclude|only. Write with ${names.write}.`,
+    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records, plus active_projects and current_sprints; read the hubs before company, product, brand or planning work. get and search items return is_company_hub; search takes hub=exclude|only. Write with ${names.write}.`,
   ].join(' ');
 }
 
@@ -238,8 +239,8 @@ export function memoryWriteRequiredArgsText(): string {
 
 function writeDescription(names: MemoryToolNames): string {
   return [
-    'Write shared memory. Every write records which Agent made it and when. Nothing is deleted, only archived (unarchive restores).',
-    'Write without being asked when a task makes progress (update its status), when a durable decision is made (create type=decision), and when you leave a handoff note.',
+    "Write the workspace's Knowledge and Projects. Every write records which Agent made it and when. Nothing is deleted, only archived (unarchive restores).",
+    writeToolTrigger(),
     'create: pass parent_project_id to put a new task, note or decision inside a project in the same write.',
     `update needs expected_revision (the current revision from ${names.read} get) and a reason.`,
     'On update, rewrite the body so it reads as the current truth: fix or remove stale lines, keep what is still valid, state remaining work explicitly; old text stays in revision history, so do not append contradictions or keep struck-through history in the body.',
@@ -511,7 +512,7 @@ export function memoryToolDefinitions(options: { prefix?: string } = {}): Memory
       description: readDescription(names),
       inputSchema: MEMORY_READ_SCHEMA,
       annotations: {
-        title: 'Shared memory',
+        title: 'Knowledge and Projects',
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -524,7 +525,7 @@ export function memoryToolDefinitions(options: { prefix?: string } = {}): Memory
       description: writeDescription(names),
       inputSchema: MEMORY_WRITE_SCHEMA,
       annotations: {
-        title: 'Write shared memory',
+        title: 'Write Knowledge and Projects',
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
@@ -760,6 +761,7 @@ async function runRead(
           ...(scope ?? {}),
           writeTool: (context.names ?? memoryToolNames()).write,
         })),
+        ...(await listActiveWork(store, scope)),
       };
     default: {
       const sprintId = optionalString(args, 'sprint_id');
@@ -1128,6 +1130,30 @@ export function memoryWriteResultView(
   }
 }
 
+/**
+ * The write's one hint, as a payload part: set when it created a decision or
+ * note that no Knowledge Hub is linked to. The write is already saved, so a
+ * failed lookup only drops the hint.
+ */
+async function writeHint(
+  store: MemoryStore,
+  results: ReadonlyArray<{ action: MemoryBatchAction; result: MemoryBatchOperationResult }>,
+  context: MemoryWriteContext,
+): Promise<{ hint?: string }> {
+  const created = results
+    .filter(({ action }) => action === 'create')
+    .map(({ result }) => (result as CommitResult).record);
+  const scope =
+    context.workspaceId === undefined ? undefined : { workspaceId: context.workspaceId };
+  try {
+    return (await hasUnlinkedKnowledge(store, created, scope))
+      ? { hint: UNLINKED_KNOWLEDGE_HINT }
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Check one batch operation's shape and arguments; returns it as a store operation. */
 function batchOperation(tool: string, raw: unknown, index: number): MemoryBatchOperation {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -1206,6 +1232,11 @@ async function runBatch(
         : { index: item.index, ok: false, error: memoryErrorBody(item.error, names) },
     ),
     refs: result.clientRefs,
+    ...(await writeHint(
+      store,
+      result.results.filter((item) => item.ok),
+      context,
+    )),
   };
 }
 
@@ -1264,7 +1295,13 @@ export async function callMemoryTool(
     }
     const operation = memoryOperationFromArgs(action as MemoryBatchAction, args);
     const result = await runOperation(store, operation, writeContext);
-    return { ok: true, payload: memoryWriteResultView(operation.action, result) };
+    return {
+      ok: true,
+      payload: {
+        ...memoryWriteResultView(operation.action, result),
+        ...(await writeHint(store, [{ action: operation.action, result }], writeContext)),
+      },
+    };
   } catch (error) {
     if (isMemoryError(error)) {
       return { ok: false, error: memoryErrorBody(error, names) };

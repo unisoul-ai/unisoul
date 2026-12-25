@@ -1,9 +1,16 @@
 /**
  * Knowledge Hubs: the records a workspace added as entry points to what it
  * knows. This file holds the argument rules, the hub summary every server
- * returns (for example in a whoami result), and the workspace context document
- * served as the `unisoul://workspace/context` resource.
+ * returns (for example in a whoami result), the active work listed with it, and
+ * the workspace context document served as the `unisoul://workspace/context`
+ * resource.
  */
+import {
+  WORKSPACE_CONTEXT_URI,
+  workspaceHowTo,
+  workspaceWriteBack,
+  type AgentGuidanceOptions,
+} from './agent-guidance.js';
 import type { MemoryStore } from './store.js';
 import {
   MEMORY_HUB_FILTERS,
@@ -20,14 +27,19 @@ import {
 export const ADD_COMPANY_HUB_ACTION = 'add_company_hub';
 export const REMOVE_COMPANY_HUB_ACTION = 'remove_company_hub';
 
-/** The MCP resource that lists a workspace's Knowledge Hubs. */
-export const WORKSPACE_CONTEXT_URI = 'unisoul://workspace/context';
+export { WORKSPACE_CONTEXT_URI };
 export const WORKSPACE_CONTEXT_MIME_TYPE = 'text/markdown';
 
 /** Plain-text characters of a hub's body in its summary. */
 export const KNOWLEDGE_HUB_EXCERPT_CHARS = 400;
 /** Direct linked records listed per hub in its summary. */
 export const KNOWLEDGE_HUB_LINKS_MAX = 15;
+/** Active projects listed for orientation. */
+export const ACTIVE_PROJECTS_MAX = 10;
+/** Current sprints listed for orientation. */
+export const CURRENT_SPRINTS_MAX = 5;
+/** The most UTF-8 bytes the workspace context document takes. */
+export const WORKSPACE_CONTEXT_MAX_BYTES = 6 * 1024;
 
 const HUB_SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const HUB_DISPLAY_ORDER_MAX = 1_000_000;
@@ -215,68 +227,325 @@ export async function listKnowledgeHubs(
   };
 }
 
-export interface WorkspaceContextOptions extends KnowledgeHubsOptions {
-  /** The read tool's name in the text. Defaults to `memory`. */
-  readTool?: string;
+export interface ActiveProjectSummary {
+  ref: string | null;
+  key: string | null;
+  title: string;
+  status: string;
 }
 
-function linkLines(summary: KnowledgeHubSummary): string[] {
-  if (summary.links.length === 0) return [];
+export interface CurrentSprintSummary {
+  id: string;
+  name: string;
+  slug: string;
+  /** The sprint's project, or null for a workspace sprint. */
+  project: { ref: string | null; key: string | null; title: string } | null;
+  ends_on: string | null;
+}
+
+export interface ActiveWorkSummary {
+  /** Projects with status active, newest-updated first, at most ACTIVE_PROJECTS_MAX. */
+  active_projects: ActiveProjectSummary[];
+  /** Active sprints, workspace sprints first, at most CURRENT_SPRINTS_MAX. */
+  current_sprints: CurrentSprintSummary[];
+}
+
+/**
+ * What the workspace is working on now, for a session's first read: active
+ * projects, and active sprints of the workspace and of projects still open.
+ */
+export async function listActiveWork(
+  store: MemoryStore,
+  scope?: MemoryScope,
+): Promise<ActiveWorkSummary> {
+  const found = await store.search(
+    { type: 'project', status: 'active', limit: ACTIVE_PROJECTS_MAX },
+    scope,
+  );
+  const projects = new Map(found.items.map(({ record }) => [record.id, record]));
+  // Workspace sprints, then sprints of the listed projects in their order, then the rest.
+  const order = [null, ...projects.keys()];
+  const rank = (projectId: string | null) => {
+    const index = order.indexOf(projectId);
+    return index === -1 ? order.length : index;
+  };
+  const sprints = (await store.listSprints(null, { scope: 'all', status: 'active' }, scope)).sort(
+    (left, right) => rank(left.projectId) - rank(right.projectId),
+  );
+  const current: CurrentSprintSummary[] = [];
+  for (const sprint of sprints) {
+    if (current.length === CURRENT_SPRINTS_MAX) break;
+    let project: CurrentSprintSummary['project'] = null;
+    if (sprint.projectId) {
+      const record =
+        projects.get(sprint.projectId) ?? (await store.getRecord(sprint.projectId, scope)).record;
+      if (record.archivedAt || record.status === 'done') continue;
+      project = { ref: record.ref ?? null, key: record.key ?? null, title: record.title };
+    }
+    current.push({
+      id: sprint.id,
+      name: sprint.name,
+      slug: sprint.slug,
+      project,
+      ends_on: sprint.endsOn,
+    });
+  }
+  return {
+    active_projects: [...projects.values()].map((record) => ({
+      ref: record.ref ?? null,
+      key: record.key ?? null,
+      title: record.title,
+      status: record.status,
+    })),
+    current_sprints: current,
+  };
+}
+
+/**
+ * True when one of these records is a decision or note with no link to any
+ * Knowledge Hub, in a workspace that has hubs. Hubs themselves do not count.
+ */
+export async function hasUnlinkedKnowledge(
+  store: MemoryStore,
+  records: ReadonlyArray<{ id: string; type: MemoryRecordType }>,
+  scope?: MemoryScope,
+): Promise<boolean> {
+  const knowledge = records.filter(({ type }) => type === 'decision' || type === 'note');
+  if (knowledge.length === 0) return false;
+  const hubs = new Set((await store.listHubs({}, scope)).map((entry) => entry.record.id));
+  if (hubs.size === 0) return false;
+  for (const { id } of knowledge) {
+    if (hubs.has(id)) continue;
+    const { record, linksOut, linksIn } = await store.getRecord(id, scope);
+    if (record.archivedAt) continue;
+    if (![...linksOut, ...linksIn].some((link) => hubs.has(link.other.id))) return true;
+  }
+  return false;
+}
+
+export interface WorkspaceContextOptions
+  extends KnowledgeHubsOptions, Omit<AgentGuidanceOptions, 'writeTool'> {
+  /** The most UTF-8 bytes to return. Defaults to WORKSPACE_CONTEXT_MAX_BYTES. */
+  maxBytes?: number;
+}
+
+const encoder = new TextEncoder();
+const byteLength = (text: string): number => encoder.encode(text).length;
+
+/** The start of `text` in at most `max` UTF-8 bytes, cut at a line or word where it can. */
+function cutToBytes(text: string, max: number): string {
+  if (byteLength(text) <= max) return text;
+  let used = 0;
+  let cut = '';
+  for (const char of text) {
+    used += byteLength(char);
+    if (used > max) break;
+    cut += char;
+  }
+  for (const separator of ['\n', ' ']) {
+    const index = cut.lastIndexOf(separator);
+    if (index > cut.length * 0.6) return cut.slice(0, index).trimEnd();
+  }
+  return cut.trimEnd();
+}
+
+/** A title on one line in about `max` UTF-8 bytes. */
+function shortTitle(title: string, max = 100): string {
+  const line = title.replace(/\s+/g, ' ').trim();
+  const cut = cutToBytes(line, max);
+  return cut === line ? line : `${cut}…`;
+}
+
+/** The start of a Markdown body in at most `max` bytes, with an open code fence closed. */
+function cutBody(body: string, max: number): string {
+  // Room for the ellipsis (3 bytes), and a newline and closing fence (4).
+  const cut = cutToBytes(body, Math.max(0, max - 7));
+  if (!cut) return '';
+  let open: string | null = null;
+  for (const [, fence] of cut.matchAll(/^ {0,3}(```|~~~)/gm)) {
+    if (open === null) open = fence!;
+    else if (open === fence) open = null;
+  }
+  return `${cut}…${open ? `\n${open}` : ''}`;
+}
+
+function linkLines(summary: KnowledgeHubSummary, max: number): string[] {
+  if (summary.links.length === 0 || max === 0) return [];
+  const links = summary.links.slice(0, max);
   return [
     '',
     'Linked records:',
     '',
-    ...summary.links.map(
-      (link) => `- ${link.ref ? `${link.ref} ` : ''}(${link.type}) ${link.title}`,
-    ),
-    ...(summary.links_truncated ? ['- (more linked records are not listed)'] : []),
+    ...links.map((link) => `- ${link.ref ? `${link.ref} ` : ''}(${link.type}) ${link.title}`),
+    ...(summary.links_truncated || links.length < summary.links.length
+      ? ['- (more linked records are not listed)']
+      : []),
   ];
 }
 
+function hubHeading(summary: KnowledgeHubSummary): string[] {
+  return [
+    '',
+    `### ${summary.title}`,
+    '',
+    [
+      `Knowledge Hub ${summary.ref ?? summary.id}`,
+      ...(summary.slug ? [`slug ${summary.slug}`] : []),
+      ...(summary.url ? [summary.url] : []),
+    ].join(' · '),
+  ];
+}
+
+const fullTextLine = (readTool: string, summary: KnowledgeHubSummary): string =>
+  `Full text: ${readTool} action=get id=${summary.ref ?? summary.id}`;
+
+/** One hub with its full body, or as much of it as fits. */
+function singleHubLines(loaded: LoadedHub, readTool: string, budget: number): string[] {
+  const { summary } = loaded;
+  const body = loaded.body.trim();
+  const render = (part: string, links: number, cut: boolean) => [
+    ...hubHeading(summary),
+    ...(part ? ['', part] : []),
+    ...(cut ? ['', fullTextLine(readTool, summary)] : []),
+    ...linkLines(summary, links),
+  ];
+  const full = render(body, summary.links.length, false);
+  if (byteLength(full.join('\n')) <= budget) return full;
+  // Too long: keep a few links and give the rest of the room to the body.
+  for (const links of [5, 0]) {
+    const room = budget - byteLength(render('', links, true).join('\n')) - 2;
+    if (room >= Math.min(400, byteLength(body) + 7)) {
+      return render(cutBody(body, room), links, true);
+    }
+  }
+  return severalHubLines([loaded], readTool, budget);
+}
+
+/** Several hubs as excerpts, with less of each until they all fit. */
+function severalHubLines(hubs: readonly LoadedHub[], readTool: string, budget: number): string[] {
+  const render = ({ summary, body }: LoadedHub, excerptChars: number, links: number) => {
+    const excerpt =
+      excerptChars < summary.excerpt.length
+        ? knowledgeHubExcerpt(body, excerptChars)
+        : summary.excerpt;
+    return [
+      ...hubHeading(summary),
+      ...(excerpt ? ['', excerpt] : []),
+      '',
+      fullTextLine(readTool, summary),
+      ...linkLines(summary, links),
+    ];
+  };
+  const levels: ReadonlyArray<[excerptChars: number, links: number]> = [
+    [Infinity, Infinity],
+    [Infinity, 5],
+    [200, 3],
+    [120, 0],
+  ];
+  for (const [excerptChars, links] of levels) {
+    const lines = hubs.flatMap((hub) => render(hub, excerptChars, links));
+    if (byteLength(lines.join('\n')) <= budget) return lines;
+  }
+  // Too many even for short excerpts: one line each, as many as fit.
+  const more = (count: number) =>
+    `- (${count} more Knowledge Hubs: ${readTool} action=hubs lists them all)`;
+  const lines = [''];
+  let used = byteLength(more(hubs.length)) + 2;
+  for (const [index, { summary }] of hubs.entries()) {
+    const line = `- ${summary.ref ?? summary.id} ${shortTitle(summary.title)}`;
+    used += byteLength(line) + 1;
+    if (used > budget) {
+      lines.push(more(hubs.length - index));
+      break;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+function activeWorkLines(work: ActiveWorkSummary): string[] {
+  const lines = ['', '## Active work', ''];
+  if (work.active_projects.length === 0 && work.current_sprints.length === 0) {
+    return [...lines, 'No active projects or sprints.'];
+  }
+  if (work.active_projects.length > 0) {
+    lines.push(
+      'Active projects:',
+      '',
+      ...work.active_projects.map(({ ref, key, title, status }) => {
+        const label = [key, ref].filter(Boolean).join(' ');
+        return `- ${label ? `${label} ` : ''}${shortTitle(title)} (${status})`;
+      }),
+    );
+  }
+  if (work.current_sprints.length > 0) {
+    lines.push(
+      ...(work.active_projects.length > 0 ? [''] : []),
+      'Current sprints:',
+      '',
+      ...work.current_sprints.map(
+        ({ name, project }) =>
+          `- ${shortTitle(name)} (${project ? (project.key ?? shortTitle(project.title, 40)) : 'workspace'})`,
+      ),
+    );
+  }
+  return lines;
+}
+
 /**
- * The workspace context document (Markdown): every Knowledge Hub with its
- * summary and linked records. With exactly one hub its full body is included;
- * with several, each has an excerpt and the read call for the rest. With none,
- * it explains how to add one.
+ * The workspace context document (Markdown), for an Agent's first read: how to
+ * use the workspace, every Knowledge Hub, the active work and what to write
+ * back. With exactly one hub its full body is included when it fits; with
+ * several, each has an excerpt and the read call for the rest. With none, it
+ * explains how to add one. Hub text is shortened to keep the document inside
+ * `maxBytes`; the other sections are always whole.
  */
 export async function workspaceContextMarkdown(
   store: MemoryStore,
   options: WorkspaceContextOptions = {},
 ): Promise<string> {
   const readTool = options.readTool ?? 'memory';
+  const scope =
+    options.workspaceId === undefined ? undefined : { workspaceId: options.workspaceId };
   const hubs = await loadHubs(store, options);
-  const lines: string[] = ['# Workspace context', ''];
+  const before = [
+    '# Workspace context',
+    '',
+    '## How to use this workspace',
+    '',
+    ...workspaceHowTo(options).map((line) => `- ${line}`),
+    '',
+    '## Knowledge Hubs',
+    '',
+  ];
   if (hubs.length === 0) {
-    lines.push(
+    before.push(
       knowledgeHubsEmptyHint(options.writeTool),
       '',
       'A Knowledge Hub is the entry point to what this workspace knows: who the company is, what it sells and how it talks. Link it to projects, personas and docs with related_to links. A workspace can have several hubs.',
     );
-    return `${lines.join('\n')}\n`;
-  }
-  const single = hubs.length === 1;
-  lines.push(
-    single
-      ? 'This workspace has one Knowledge Hub. Read it before company, product or marketing work.'
-      : `This workspace has ${hubs.length} Knowledge Hubs. Read the ones that fit before company, product or marketing work.`,
-  );
-  for (const { summary, body } of hubs) {
-    const id = summary.ref ?? summary.id;
-    lines.push('', `## ${summary.title}`, '');
-    lines.push(
-      [
-        `Knowledge Hub ${id}`,
-        ...(summary.slug ? [`slug ${summary.slug}`] : []),
-        ...(summary.url ? [summary.url] : []),
-      ].join(' · '),
+  } else {
+    before.push(
+      hubs.length === 1
+        ? 'This workspace has one Knowledge Hub. Read it before company, product or marketing work.'
+        : `This workspace has ${hubs.length} Knowledge Hubs. Read the ones that fit before company, product or marketing work.`,
     );
-    if (single) {
-      if (body.trim()) lines.push('', body.trim());
-    } else {
-      if (summary.excerpt) lines.push('', summary.excerpt);
-      lines.push('', `Full text: ${readTool} action=get id=${id}`);
-    }
-    lines.push(...linkLines(summary));
   }
-  return `${lines.join('\n')}\n`;
+  const after = [
+    ...activeWorkLines(await listActiveWork(store, scope)),
+    '',
+    '## Write back',
+    '',
+    ...workspaceWriteBack(options).map((line) => `- ${line}`),
+  ];
+  const max = options.maxBytes ?? WORKSPACE_CONTEXT_MAX_BYTES;
+  // One newline joins the hub lines on, and one ends the document.
+  const budget = max - byteLength([...before, ...after].join('\n')) - 2;
+  const hubLines =
+    hubs.length === 0
+      ? []
+      : hubs.length === 1
+        ? singleHubLines(hubs[0]!, readTool, budget)
+        : severalHubLines(hubs, readTool, budget);
+  return `${[...before, ...hubLines, ...after].join('\n')}\n`;
 }

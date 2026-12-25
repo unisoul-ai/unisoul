@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { agentFullRules, agentLeadBlock } from '@unisoul-ai/memory';
 import { describe, expect, it } from 'vitest';
 import {
   SERVER_INSTRUCTIONS,
@@ -31,11 +32,15 @@ async function note(session: Session, title: string, body: string): Promise<stri
 }
 
 describe('workspace context resource', () => {
-  it('tells Agents to read the Knowledge Hubs first', async () => {
+  it('opens the instructions with the lead block, then the full rules', async () => {
     expect(WORKSPACE_CONTEXT_URI).toBe(URI);
-    expect(SERVER_INSTRUCTIONS).toContain(
-      `Before company, product or marketing work, read the workspace's Knowledge Hubs: the resource ${URI}, or ${T.memory} with action=hubs.`,
-    );
+    const names = { readTool: T.memory, writeTool: T.memoryWrite };
+    const opening = `${agentLeadBlock(names)}\n${agentFullRules(names)}\n`;
+    expect(SERVER_INSTRUCTIONS.startsWith(opening)).toBe(true);
+    expect(SERVER_INSTRUCTIONS.slice(0, 512)).toContain(agentLeadBlock(names));
+    const rest = SERVER_INSTRUCTIONS.slice(opening.length);
+    expect(rest).not.toMatch(/shared memory|Knowledge Hub/i);
+    for (const tool of [T.getPersona, T.sprintView, T.dispatchTask]) expect(rest).toContain(tool);
     const session = await startSession();
     const init = await session.request('initialize', {
       protocolVersion: '2025-06-18',
@@ -71,9 +76,26 @@ describe('workspace context resource', () => {
       [
         '# Workspace context',
         '',
+        '## How to use this workspace',
+        '',
+        '- Read the Knowledge Hubs below before company, product, brand or planning work.',
+        `- Find the project or task (${T.memory} action=search) before starting work, and update its status as you go.`,
+        '',
+        '## Knowledge Hubs',
+        '',
         `No Knowledge Hub is set for this workspace yet. Pick or create a note that describes the company, product or team, then call ${T.memoryWrite} with action=add_company_hub and its id.`,
         '',
         'A Knowledge Hub is the entry point to what this workspace knows: who the company is, what it sells and how it talks. Link it to projects, personas and docs with related_to links. A workspace can have several hubs.',
+        '',
+        '## Active work',
+        '',
+        'No active projects or sprints.',
+        '',
+        '## Write back',
+        '',
+        `- Task status: ${T.memoryWrite} action=update when you start, finish or get blocked. Say what remains.`,
+        `- Decisions: ${T.memoryWrite} action=create type=decision, linked to its project and hub.`,
+        `- Lasting findings: ${T.memoryWrite} action=create type=note, then link it related_to the Knowledge Hub.`,
         '',
       ].join('\n'),
     );

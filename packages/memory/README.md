@@ -242,7 +242,7 @@ New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `no
 
 ### Knowledge Hubs
 
-`memory_write` with `action: 'add_company_hub'` makes a record a Knowledge Hub (`id`, and optionally `slug` and `display_order`); calling it again on a hub changes its slug or order. `remove_company_hub` takes `id`. Both work inside `batch`, and neither takes a `reason`. `memory` with `action: 'hubs'` lists the hubs, search items carry `is_company_hub`, and `get` returns `is_company_hub` (with `company_hub`: slug, order and when it was added, when it is one).
+`memory_write` with `action: 'add_company_hub'` makes a record a Knowledge Hub (`id`, and optionally `slug` and `display_order`); calling it again on a hub changes its slug or order. `remove_company_hub` takes `id`. Both work inside `batch`, and neither takes a `reason`. `memory` with `action: 'hubs'` lists the hubs and the active work (`active_projects`, `current_sprints`), search items carry `is_company_hub`, and `get` returns `is_company_hub` (with `company_hub`: slug, order and when it was added, when it is one).
 
 Servers get the same summary from `listKnowledgeHubs(store, options?)`, for example to put it in a whoami result:
 
@@ -254,7 +254,23 @@ const { company_hubs, company_hub, hint } = await listKnowledgeHubs(store, { wor
 
 `company_hubs` lists every hub in display order as `{ ref, id, title, slug?, excerpt, url, links }`: `excerpt` is the start of the body as plain text (about 400 characters), `url` is `null` without `webBaseUrl`, and `links` holds up to 15 directly linked records as `{ ref, type, title }` (`links_truncated: true` when there are more; archived records are left out). `company_hub` is the first hub or `null`, for callers that read one. `hint` is only present when there are no hubs and says how to add one. The summary carries no Agent or user ids.
 
-`workspaceContextMarkdown(store, options?)` returns the same hubs as one Markdown document, for a server to serve as the resource `WORKSPACE_CONTEXT_URI` (`unisoul://workspace/context`, `text/markdown`). With one hub it includes the hub's full body; with several it gives each hub's excerpt and the call that reads the rest; with none it explains `add_company_hub`. Pass `readTool` and `writeTool` when your server prefixes its tool names.
+`listActiveWork(store, scope?)` returns the rest of a session's first read: `active_projects` (up to 10, newest-updated first, as `{ ref, key, title, status }`) and `current_sprints` (up to 5 active sprints, workspace sprints first, as `{ id, name, slug, project, ends_on }`).
+
+`workspaceContextMarkdown(store, options?)` returns it all as one Markdown document, for a server to serve as the resource `WORKSPACE_CONTEXT_URI` (`unisoul://workspace/context`, `text/markdown`): how to use the workspace, the hubs, the active work and what to write back. With one hub it includes the hub's full body; with several it gives each hub's excerpt and the call that reads the rest; with none it explains `add_company_hub`. The document is at most 6 KB (`maxBytes`); hub text is shortened to fit. Pass `readTool` and `writeTool` when your server prefixes its tool names.
+
+When `memory_write` creates a decision or note that no hub links to, in a workspace that has hubs, the result carries one `hint` suggesting the link. A batch gets at most one.
+
+### Agent guidance
+
+The rules Agents get (when to read Knowledge, when to update Projects, what to write back) are built in one place, so server instructions, the context document, tool descriptions and the `unisoul schema` block say the same thing:
+
+```ts
+import { HOSTED_AGENT_GUIDANCE, agentFullRules, agentLeadBlock } from '@unisoul-ai/memory';
+
+const instructions = [agentLeadBlock(HOSTED_AGENT_GUIDANCE), agentFullRules(HOSTED_AGENT_GUIDANCE)];
+```
+
+`agentLeadBlock` (about 450 characters) goes first. `agentCompactLead` (at most 190) is for hosts that keep only the first 512 characters. `agentSchemaMarkdown` is the block for `AGENTS.md`. Each takes `{ readTool, writeTool, whoamiTool?, contextUri, pillars }` and defaults to the local tool names; `pillars.wikiPages` and `pillars.files` add the text for those pillars.
 
 ## Licence
 

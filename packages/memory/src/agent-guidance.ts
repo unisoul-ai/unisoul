@@ -1,0 +1,206 @@
+/**
+ * The workspace rules Agents are given, in one place: when to read Knowledge,
+ * when to update Projects and what to write back. The server instructions, the
+ * workspace context document, the tool descriptions, the write hint and the
+ * `unisoul schema` block are all built here, so they cannot drift apart.
+ *
+ * Every builder takes the server's tool names, and flags for pillars that are
+ * not in every version yet. A new pillar adds its text here and nowhere else.
+ */
+
+/** The MCP resource that orients an Agent in a workspace. */
+export const WORKSPACE_CONTEXT_URI = 'unisoul://workspace/context';
+
+/** The description of that resource, for `resources/list`. */
+export const WORKSPACE_CONTEXT_DESCRIPTION =
+  'Workspace orientation: Knowledge Hubs plus active projects and the current sprint. Read at session start.';
+
+export interface AgentGuidancePillars {
+  /** Knowledge has wiki pages that Agents keep current. Default false. */
+  wikiPages?: boolean;
+  /** The workspace has Files: raw sources to read and cite. Default false. */
+  files?: boolean;
+}
+
+export interface AgentGuidanceOptions {
+  /** The read tool's name. Defaults to `memory`. */
+  readTool?: string;
+  /** The write tool's name. Defaults to `memory_write`. */
+  writeTool?: string;
+  /** The whoami tool's name, on servers that have one. */
+  whoamiTool?: string;
+  /** Defaults to WORKSPACE_CONTEXT_URI. */
+  contextUri?: string;
+  pillars?: AgentGuidancePillars;
+}
+
+/** Tool names on a local server (`unisoul mcp`). The defaults of every builder. */
+export const LOCAL_AGENT_GUIDANCE = {
+  readTool: 'memory',
+  writeTool: 'memory_write',
+} as const satisfies AgentGuidanceOptions;
+
+/** Tool names on the hosted Unisoul connector. */
+export const HOSTED_AGENT_GUIDANCE = {
+  readTool: 'aa__memory',
+  writeTool: 'aa__memory_write',
+  whoamiTool: 'aa__whoami',
+} as const satisfies AgentGuidanceOptions;
+
+function resolve(options: AgentGuidanceOptions) {
+  return {
+    readTool: options.readTool ?? LOCAL_AGENT_GUIDANCE.readTool,
+    writeTool: options.writeTool ?? LOCAL_AGENT_GUIDANCE.writeTool,
+    whoamiTool: options.whoamiTool,
+    contextUri: options.contextUri ?? WORKSPACE_CONTEXT_URI,
+    wikiPages: options.pillars?.wikiPages === true,
+    files: options.pillars?.files === true,
+  };
+}
+
+/**
+ * The lead block, about 450 characters. Put it first in a server's
+ * instructions: hosts cut long instructions, and Agents weigh the start most.
+ */
+export function agentLeadBlock(options: AgentGuidanceOptions = {}): string {
+  const { readTool, files } = resolve(options);
+  return [
+    `Unisoul workspace = Knowledge + Projects ${files ? '+ Files' : '(+ Files)'}.`,
+    `Knowledge: the workspace's Knowledge Hubs and wiki notes; read the hubs (${readTool} action=hubs) at session start and before company, product, brand or planning work.`,
+    'Projects: find the project/task before starting work and update its status as you go.',
+    'Write back without being asked: progress on the task, durable decisions (type=decision), and lasting findings as Knowledge notes linked to the hub.',
+  ].join(' ');
+}
+
+/**
+ * The lead in at most 190 characters (with the hosted tool names), for hosts
+ * that only keep the first 512 characters and need another sentence first.
+ */
+export function agentCompactLead(options: AgentGuidanceOptions = {}): string {
+  const { readTool } = resolve(options);
+  return `Unisoul workspace: read Knowledge Hubs (${readTool} action=hubs) at session start; find and update the project/task as you work; record decisions and lasting findings in Knowledge unasked.`;
+}
+
+export interface AgentRule {
+  title: string;
+  text: string;
+}
+
+/** The full rules as title and text, for callers that lay them out themselves. */
+export function agentRules(options: AgentGuidanceOptions = {}): AgentRule[] {
+  const { readTool, writeTool, whoamiTool, contextUri, wikiPages, files } = resolve(options);
+  return [
+    {
+      title: 'Read Knowledge',
+      text: `when starting a session that touches a company or product; writing copy, marketing, docs or positioning; planning or scoping a project; answering "what do we know about X"; before contradicting an earlier decision. Read ${contextUri} or ${readTool} action=hubs${whoamiTool ? ` (${whoamiTool} also lists the hubs)` : ''}.`,
+    },
+    {
+      title: 'Write Projects',
+      text: `with ${writeTool} when starting work (set the task in_progress), finishing (set it done and say what remains), getting blocked (waiting or on_hold, and why), or creating follow-up tasks (inside the project, in the right sprint).`,
+    },
+    {
+      title: 'Write Knowledge',
+      text: `with ${writeTool} when a durable decision is made (type=decision, linked to its project and hub); you learn a lasting fact, convention or lesson (type=note, related_to the relevant hub); a hub's facts changed (update the hub body, rewriting stale text rather than appending).${wikiPages ? " Update a topic's wiki page instead of starting another note on it." : ''}`,
+    },
+    ...(files
+      ? [
+          {
+            title: 'Files',
+            text: 'are raw sources: read and cite them, never edit them. Cite the File from the Knowledge page.',
+          },
+        ]
+      : []),
+    {
+      title: "Don't",
+      text: 'store secrets; duplicate an existing record (search first); log trivial chatter; create a project for Knowledge content.',
+    },
+  ];
+}
+
+/** The full rules as text, one line per rule, for a server's instructions. */
+export function agentFullRules(options: AgentGuidanceOptions = {}): string {
+  return agentRules(options)
+    .map(({ title, text }) => `${title} ${text}`)
+    .join('\n');
+}
+
+/** The lead rules in two short lines, for the workspace context document. */
+export function workspaceHowTo(options: AgentGuidanceOptions = {}): string[] {
+  const { readTool } = resolve(options);
+  return [
+    'Read the Knowledge Hubs below before company, product, brand or planning work.',
+    `Find the project or task (${readTool} action=search) before starting work, and update its status as you go.`,
+  ];
+}
+
+/** What to write back, one rule per entry, for the workspace context document. */
+export function workspaceWriteBack(options: AgentGuidanceOptions = {}): string[] {
+  const { writeTool } = resolve(options);
+  return [
+    `Task status: ${writeTool} action=update when you start, finish or get blocked. Say what remains.`,
+    `Decisions: ${writeTool} action=create type=decision, linked to its project and hub.`,
+    `Lasting findings: ${writeTool} action=create type=note, then link it related_to the Knowledge Hub.`,
+  ];
+}
+
+/** The opening of the read tool's description: when to call it. */
+export function readToolTrigger(): string {
+  return "Read the workspace's Knowledge and Projects. Start a session with action=hubs (Knowledge Hubs + active work); search for the project or task before starting work.";
+}
+
+/** The write tool's "write without being asked" sentence. */
+export function writeToolTrigger(): string {
+  return 'Write without being asked when a task makes progress (update its status), when a durable decision is made (create type=decision), when you leave a handoff note, and when you learn something lasting: save it as a Knowledge note (type=note) linked related_to the relevant Knowledge Hub.';
+}
+
+/** The hint on a new decision or note that is not linked to any hub. */
+export const UNLINKED_KNOWLEDGE_HINT =
+  'Link lasting Knowledge to its hub with action=link link_type=related_to.';
+
+export const AGENT_SCHEMA_START = '<!-- unisoul:schema:start -->';
+export const AGENT_SCHEMA_END = '<!-- unisoul:schema:end -->';
+
+export interface AgentSchemaOptions extends AgentGuidanceOptions {
+  /** How an Agent reaches this workspace. Defaults to the local MCP server. */
+  connection?: 'local' | 'hosted';
+}
+
+/**
+ * The schema block for a repository's AGENTS.md or CLAUDE.md, markers
+ * included, without a trailing newline. It carries no version or date, so it
+ * only changes when the rules do.
+ */
+export function agentSchemaMarkdown(options: AgentSchemaOptions = {}): string {
+  const { readTool, writeTool, files } = resolve(options);
+  return [
+    AGENT_SCHEMA_START,
+    '',
+    '## Unisoul workspace',
+    '',
+    agentLeadBlock(options),
+    '',
+    '### Pillars',
+    '',
+    `- **Files**${files ? '' : ' (planned)'}: raw sources. Read and cite them, never edit them.`,
+    '- **Knowledge**: Knowledge Hubs and wiki notes. Agents keep it current.',
+    '- **Projects**: projects, tasks, sprints and their outputs.',
+    '',
+    '### When to read and write',
+    '',
+    // The Files rule is already the Files pillar.
+    ...agentRules({ ...options, pillars: { ...options.pillars, files: false } }).map(
+      ({ title, text }) => `- **${title}** ${text}`,
+    ),
+    '',
+    '### Conventions',
+    '',
+    '- Any id argument takes a ref: `DEV-12` inside a project, else `#12`.',
+    '- Web pages: `/my-anything/knowledge/<id>` for a Knowledge Hub, `/my-anything/memory/<id>` for any other record.',
+    '- Phases are sprints, not tags.',
+    options.connection === 'hosted'
+      ? `- Reach the workspace through the hosted Unisoul connector (tools \`${readTool}\` and \`${writeTool}\`). If the tools are missing, ask the person to connect Unisoul.`
+      : `- Reach the workspace through the local Unisoul MCP server, \`npx -y @unisoul-ai/cli mcp\` (tools \`${readTool}\` and \`${writeTool}\`). If the tools are missing, ask the person to add the server.`,
+    '',
+    AGENT_SCHEMA_END,
+  ].join('\n');
+}

@@ -119,7 +119,7 @@ describe('memory tools: definitions', () => {
       kind: 'write',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     });
-    expect(read!.description).toContain('session start');
+    expect(read!.description).toContain('Start a session with action=hubs');
     expect(write!.description).toContain('expected_revision');
     expect(write!.description).toContain('memory get');
     expect(write!.description).toContain('rewrite the body');

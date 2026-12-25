@@ -1,9 +1,11 @@
 /**
- * The workspace context resource: the workspace's Knowledge Hubs as one
- * Markdown document. The text comes from `@unisoul-ai/memory`, so every server
- * that serves this resource returns the same document.
+ * The workspace context resource: how to use the workspace, its Knowledge Hubs
+ * and its active work as one Markdown document. The text comes from
+ * `@unisoul-ai/memory`, so every server that serves this resource returns the
+ * same document.
  */
 import {
+  WORKSPACE_CONTEXT_DESCRIPTION,
   WORKSPACE_CONTEXT_MIME_TYPE,
   WORKSPACE_CONTEXT_URI,
   workspaceContextMarkdown,
@@ -18,8 +20,7 @@ export const WORKSPACE_CONTEXT_RESOURCE = {
   uri: WORKSPACE_CONTEXT_URI,
   name: 'workspace-context',
   title: 'Workspace context',
-  description:
-    "This workspace's Knowledge Hubs: each hub with a summary and its linked records. Read it before company, product or marketing work.",
+  description: WORKSPACE_CONTEXT_DESCRIPTION,
   mimeType: WORKSPACE_CONTEXT_MIME_TYPE,
 } as const;
 

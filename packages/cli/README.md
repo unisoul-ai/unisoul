@@ -57,6 +57,17 @@ Directory commands call the hosted Unisoul directory at `https://api.unisoul.ai`
 unisoul skills fetch unisoul-knowledge --persona launch-desk   # hosted directory
 ```
 
+### Agent rules for a repository
+
+```sh
+unisoul schema                                  # print the block
+unisoul schema --write .                        # add or update it in ./AGENTS.md
+unisoul schema --client all --write .           # AGENTS.md and CLAUDE.md
+unisoul schema --check                          # exit 1 when ./AGENTS.md is missing it or out of date
+```
+
+`unisoul schema` writes the rules that tell Agents when to read Knowledge, update Projects and write back. They sit between `<!-- unisoul:schema:start -->` and `<!-- unisoul:schema:end -->`; text outside those lines is never changed, and running it again changes nothing until the rules do. `--client` picks the file: `agents` (default) and `cursor` use `AGENTS.md`, `claude` uses `CLAUDE.md`, `all` uses both. `--hosted` uses the hosted connector's tool names, so pass it to `--check` too. `--check` never writes, even with `--write <dir>`, which then only names the folder.
+
 ### Memory
 
 ```sh
