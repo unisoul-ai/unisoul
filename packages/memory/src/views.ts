@@ -28,7 +28,7 @@ import {
 } from './types.js';
 import { normalizeTaskTextFilter, normalizeUpdatedSince } from './validate.js';
 
-/** Every status any record type can hold. Used when search gets status without type. */
+/** Every built-in status any record type can hold. Projects can define more for their tasks. */
 export const MEMORY_ALL_STATUSES: readonly string[] = [
   ...new Set(Object.values(MEMORY_STATUSES_BY_TYPE).flat()),
 ];
@@ -159,14 +159,16 @@ export function sprintWithCountsView(sprint: MemorySprintWithCounts): Record<str
   };
 }
 
-/** One sprint with tasks grouped by status (in task status order). */
+/** One sprint with tasks grouped by status, in the board order of its project's statuses. */
 export function sprintDetailView(detail: MemorySprintDetail): Record<string, unknown> {
   const grouped: Record<string, Record<string, unknown>[]> = {};
-  for (const status of MEMORY_STATUSES_BY_TYPE.task) {
+  const statuses = detail.statuses?.map(({ status }) => status) ?? MEMORY_STATUSES_BY_TYPE.task;
+  for (const status of statuses) {
     grouped[status] = [];
   }
   for (const task of detail.tasks) {
-    (grouped[task.status] ??= []).push(searchItemView(task, null));
+    if (!Object.hasOwn(grouped, task.status)) grouped[task.status] = [];
+    grouped[task.status]!.push(searchItemView(task, null));
   }
   return {
     sprint: sprintWithCountsView(detail.sprint),
@@ -192,6 +194,9 @@ export function boardView(board: MemoryBoard): Record<string, unknown> {
     sprint: sprintWithCountsView(board.sprint),
     columns: board.columns.map((column) => ({
       status: column.status,
+      label: column.label,
+      ...(column.category ? { category: column.category } : {}),
+      ...(column.tone ? { tone: column.tone } : {}),
       count: column.tasks.length,
       tasks: column.tasks.map(({ task, project }) => ({
         ...searchItemView(task, null),
@@ -335,9 +340,6 @@ export async function searchOptions(
   const status = optionalString(args, 'status');
   const projectId = optionalString(args, 'project_id');
   let includeArchived = optionalBoolean(args, 'include_archived');
-  if (status !== undefined && type === undefined && !MEMORY_ALL_STATUSES.includes(status)) {
-    throw invalid('status', `status must be one of: ${MEMORY_ALL_STATUSES.join(', ')}.`);
-  }
   // Asking for archived records should not come back empty because they are hidden.
   if (status === 'archived' && includeArchived === undefined) {
     includeArchived = true;

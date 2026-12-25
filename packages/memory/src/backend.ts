@@ -155,7 +155,9 @@ export interface MemoryBackend {
    * Assignees in use on tasks that are not archived and have a text
    * `fields.assignee`: one row per member id, per Agent id, and per lowercased
    * name of the rest, with any one of the names in use and the number of those
-   * tasks whose status is not finished (`MEMORY_SPRINT_FINISHED_STATUSES`).
+   * tasks whose status is not finished. Finished depends on the task's project:
+   * a status in the `done` category of its `fields.statuses`, or `done` when the
+   * project has none (`isFinishedTaskStatus`).
    */
   listAssigneeUsage?(workspaceId: string): Awaitable<MemoryAssigneeUsage[]>;
 

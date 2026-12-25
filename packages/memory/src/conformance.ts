@@ -723,6 +723,31 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           tags: ['red'],
         }),
       ];
+      // A project with its own statuses: finished follows the category, not the name.
+      const prospects = await create({
+        type: 'project',
+        title: 'Prospects',
+        fields: {
+          statuses: [
+            { key: 'contacted', label: 'Contacted', category: 'active' },
+            { key: 'booked', label: 'Booked', category: 'done' },
+            { key: 'done', label: 'Called', category: 'waiting' },
+          ],
+        },
+      });
+      for (const [title, status] of [
+        ['Prospect one', 'contacted'],
+        ['Prospect two', 'booked'],
+        ['Prospect three', 'done'],
+      ]) {
+        await create({
+          type: 'task',
+          title,
+          status,
+          parentProjectId: prospects.id,
+          assignee: 'Ana',
+        });
+      }
       const retired = await create({
         type: 'task',
         title: 'Retired task',
@@ -779,6 +804,8 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         [{ projectId: ops.id, includeArchived: true }, null],
         [{ projectId: app.id, sort: 'priority' }, null],
         [{ status: 'in_progress' }, null],
+        [{ status: 'booked' }, null],
+        [{ type: 'task', status: 'contacted', projectId: prospects.id }, null],
         [{ priority: 'high' }, null],
         [{ priority: 'none' }, null],
         [{ assigneeId: c.agentId }, null],
@@ -829,7 +856,10 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           `summary includeArchived=${includeArchived}`,
         );
       }
-      assert.deepEqual(await own.listAssignees(ws), await fallback.listAssignees(ws));
+      const assignees = await own.listAssignees(ws);
+      assert.deepEqual(assignees, await fallback.listAssignees(ws));
+      // Page results, Prospect one and Prospect three are open.
+      assert.equal(assignees.find((option) => option.name === 'Ana')?.taskCount, 3);
       await own.settled();
       await fallback.settled();
     });
@@ -971,6 +1001,81 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       const summary = await store.getSummary();
       assert.equal(summary.byType.task, 1);
       assert.equal(summary.projects[0]!.taskCount, 1);
+      await store.close();
+    });
+
+    test('runs a project with its own task statuses end to end', async (c) => {
+      const store = new LocalMemoryStore(c.backend, {
+        workspaceId: c.workspaceId,
+        defaultActor: { name: 'Claude' },
+      });
+      const statuses = [
+        { key: 'not_contacted', label: 'Not contacted', category: 'todo' },
+        { key: 'contacted', label: 'Contacted', category: 'active', tone: 'info' },
+        { key: 'booked', label: 'Booked', category: 'done' },
+      ];
+      const project = (
+        await store.commitChange({
+          change: { kind: 'create', type: 'project', title: 'Prospects', fields: { statuses } },
+        })
+      ).record;
+      // Stored and read back as written, order included.
+      assert.deepEqual((await store.getRecord(project.id)).record.fields, { statuses });
+
+      const sprint = await store.createSprint({ projectId: project.id, name: 'Outreach' });
+      await store.startSprint({ sprintId: sprint.id });
+      const add = async (title: string, status?: string) =>
+        (
+          await store.commitChange({
+            change: {
+              kind: 'create',
+              type: 'task',
+              title,
+              parentProjectId: project.id,
+              sprintId: sprint.id,
+              ...(status ? { status } : {}),
+            },
+          })
+        ).record;
+      const acme = await add('Acme');
+      const booked = await add('Globex', 'booked');
+      assert.equal(acme.status, 'not_contacted');
+      await assert.rejects(
+        add('Initech', 'in_progress'),
+        (error: { code?: string }) => error.code === 'validation_failed',
+      );
+      assert.deepEqual(
+        (await store.search({ status: 'booked' })).items.map((item) => item.record.id),
+        [booked.id],
+      );
+      const board = await store.getBoard({ sprintId: sprint.id });
+      assert.deepEqual(
+        board.columns.map((column) => [column.status, column.tasks.length]),
+        [
+          ['not_contacted', 1],
+          ['contacted', 0],
+          ['booked', 1],
+          ['archived', 0],
+        ],
+      );
+      await assert.rejects(
+        store.commitChange({
+          change: {
+            kind: 'update',
+            id: project.id,
+            expectedRevision: 1,
+            reason: 'Drop a status in use',
+            patch: { fields: { statuses: statuses.slice(0, 2) } },
+          },
+        }),
+        /booked/,
+      );
+      const complete = await store.completeSprint({
+        sprintId: sprint.id,
+        unfinishedTo: 'backlog',
+        reason: 'End',
+      });
+      assert.deepEqual(complete.completed && complete.movedTaskIds, [acme.id]);
       await store.close();
     });
 

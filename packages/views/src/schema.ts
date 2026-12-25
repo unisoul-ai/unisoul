@@ -1,9 +1,10 @@
 import {
+  SPRINT_VIEW_COLUMNS_MAX,
   SPRINT_VIEW_EMPTY_REASONS,
   SPRINT_VIEW_PRIORITIES,
   SPRINT_VIEW_SPRINT_LABELS,
   SPRINT_VIEW_SPRINT_STATUSES,
-  SPRINT_VIEW_STATUSES,
+  SPRINT_VIEW_STATUS_CATEGORIES,
 } from './contract.js';
 
 const nullable = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type: 'null' }] });
@@ -19,7 +20,7 @@ export const SPRINT_VIEW_V1_SCHEMA = {
   $id: 'https://github.com/unisoul-ai/unisoul/blob/main/packages/views/schema/sprint-view.v1.json',
   title: 'SprintView v1',
   description:
-    'A read-only sprint board: one sprint, its tasks grouped into the six board statuses, and counts for the whole sprint.',
+    'A read-only sprint board: one sprint, its tasks grouped into columns by status (the default six, or the statuses its projects define), and counts for the whole sprint.',
   type: 'object',
   additionalProperties: false,
   required: [
@@ -40,8 +41,8 @@ export const SPRINT_VIEW_V1_SCHEMA = {
     project: nullable({ $ref: '#/$defs/project' }),
     columns: {
       type: 'array',
-      minItems: SPRINT_VIEW_STATUSES.length,
-      maxItems: SPRINT_VIEW_STATUSES.length,
+      minItems: 1,
+      maxItems: SPRINT_VIEW_COLUMNS_MAX,
       items: { $ref: '#/$defs/column' },
     },
     totals: { $ref: '#/$defs/totals' },
@@ -50,7 +51,7 @@ export const SPRINT_VIEW_V1_SCHEMA = {
     emptyReason: nullable({ enum: [...SPRINT_VIEW_EMPTY_REASONS] }),
   },
   $defs: {
-    status: { enum: [...SPRINT_VIEW_STATUSES] },
+    status: { type: 'string', minLength: 1 },
     sprint: {
       type: 'object',
       additionalProperties: false,
@@ -78,6 +79,8 @@ export const SPRINT_VIEW_V1_SCHEMA = {
       properties: {
         status: { $ref: '#/$defs/status' },
         label: string,
+        category: { enum: [...SPRINT_VIEW_STATUS_CATEGORIES] },
+        tone: string,
         count,
         tasks: { type: 'array', items: { $ref: '#/$defs/task' } },
       },
@@ -116,9 +119,7 @@ export const SPRINT_VIEW_V1_SCHEMA = {
         all: count,
         byStatus: {
           type: 'object',
-          additionalProperties: false,
-          required: [...SPRINT_VIEW_STATUSES],
-          properties: Object.fromEntries(SPRINT_VIEW_STATUSES.map((status) => [status, count])),
+          additionalProperties: count,
         },
       },
     },

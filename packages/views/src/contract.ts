@@ -6,7 +6,10 @@
 
 export const SPRINT_VIEW_SCHEMA_VERSION = 1;
 
-/** The six board statuses, in board order. Same list and order as `MEMORY_TASK_STATUSES`. */
+/**
+ * The default board statuses, in board order. Same list and order as
+ * `MEMORY_TASK_STATUSES`. A project can define others, which a board carries too.
+ */
 export const SPRINT_VIEW_STATUSES = [
   'not_started',
   'in_progress',
@@ -15,10 +18,19 @@ export const SPRINT_VIEW_STATUSES = [
   'done',
   'archived',
 ] as const;
-export type SprintViewStatus = (typeof SPRINT_VIEW_STATUSES)[number];
+export type SprintViewDefaultStatus = (typeof SPRINT_VIEW_STATUSES)[number];
+/** A default status, or the key of one a project defines. */
+export type SprintViewStatus = SprintViewDefaultStatus | (string & {});
 
-/** The column heading for each status. */
-export const SPRINT_VIEW_STATUS_LABELS: Readonly<Record<SprintViewStatus, string>> = {
+/** What a status means, whatever it is called. Same list as `MEMORY_TASK_STATUS_CATEGORIES`. */
+export const SPRINT_VIEW_STATUS_CATEGORIES = ['todo', 'active', 'waiting', 'done'] as const;
+export type SprintViewStatusCategory = (typeof SPRINT_VIEW_STATUS_CATEGORIES)[number];
+
+/** The most columns a view carries. */
+export const SPRINT_VIEW_COLUMNS_MAX = 24;
+
+/** The column heading for each default status. */
+export const SPRINT_VIEW_STATUS_LABELS: Readonly<Record<SprintViewDefaultStatus, string>> = {
   not_started: 'Not started',
   in_progress: 'In progress',
   waiting: 'Waiting',
@@ -77,6 +89,10 @@ export interface SprintViewTask {
 export interface SprintViewColumn {
   status: SprintViewStatus;
   label: string;
+  /** Set for a status a project defines. Left out for a default status. */
+  category?: SprintViewStatusCategory;
+  /** The project's colour hint, e.g. `info`, `success`, `warning`, `danger` or `neutral`. */
+  tone?: string;
   /** Tasks with this status in the whole sprint. Can be more than `tasks.length`. */
   count: number;
   tasks: SprintViewTask[];
@@ -85,7 +101,8 @@ export interface SprintViewColumn {
 export interface SprintViewTotals {
   /** Every task in the sprint. */
   all: number;
-  byStatus: Record<SprintViewStatus, number>;
+  /** At least one count per column. */
+  byStatus: Record<string, number>;
 }
 
 export interface SprintView {
@@ -95,7 +112,7 @@ export interface SprintView {
   /** null when there is no sprint to show; `emptyReason` says why. */
   sprint: SprintViewSprint | null;
   project: SprintViewProject | null;
-  /** Always the six statuses, in board order. */
+  /** 1 to 24 columns in board order: the default six, or the statuses the board's projects define. */
   columns: SprintViewColumn[];
   totals: SprintViewTotals;
   /** True when the sprint has more tasks than the board carries. */

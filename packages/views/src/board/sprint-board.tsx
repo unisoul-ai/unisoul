@@ -84,7 +84,7 @@ const headingTag = (level: number): HeadingTag =>
   `h${Math.min(Math.max(Math.trunc(level), 1), 6)}` as HeadingTag;
 
 /**
- * A read-only sprint board over a SprintView v1: the sprint, its six status
+ * A read-only sprint board over a SprintView v1: the sprint, its status
  * columns with counts for the whole sprint, and the task cards the view
  * carries. Props win over the host it is shown in (see `ViewHost`). Style it
  * with the package stylesheet.
@@ -256,7 +256,12 @@ function BoardColumn(props: {
   const Heading = headingTag(headingLevel);
   const listed = column.tasks.length;
   return (
-    <section className="usb-column" data-status={column.status} aria-labelledby={headingId}>
+    <section
+      className="usb-column"
+      data-status={column.status}
+      data-category={column.category}
+      aria-labelledby={headingId}
+    >
       <Heading className="usb-column-title" id={headingId}>
         {column.label}
         <span className="usb-count" aria-hidden="true">

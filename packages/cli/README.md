@@ -73,7 +73,7 @@ unisoul memory sprints --status current
 unisoul memory board current --project <project-id>
 ```
 
-Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. Add `--json` to any memory command for machine-readable output.
+Memory lives in `memory.db` in the library root (`--home`, `UNISOUL_HOME` or `~/.unisoul`); `--db <path>` or `UNISOUL_MEMORY_DB` picks another file. It is the same memory the MCP server's `memory` tools use, so you can see and correct what your Agents wrote. `update` (alias `write`) needs the revision you last read. `link --replace-parent` takes `--status` when the project a task moves to does not use its current status. Add `--json` to any memory command for machine-readable output.
 
 ### Edit memory in a local Markdown vault
 
@@ -85,7 +85,7 @@ unisoul memory import --vault ./memory-vault --apply --reason "Reviewed local ed
 
 Export writes plaintext into a new or empty directory. Keep it private if your memory contains personal or sensitive information. Each record uses its ID as the filename. Project records and their children sit in `project-<id>` folders. Front matter carries the ID, revision, ref, type, title, status, tags, aliases (the current ref), fields and links. The Markdown body preserves your text and adds a generated wikilink footer for linked records.
 
-Import previews creates, updates and unchanged files. With `--apply`, up to 100 changes commit in one batch. Existing records must match their stored revision before edits can apply. Edit the title, status, tags, fields or body, leaving the generated footer and record metadata intact. Use the usual memory commands to change links, parents or archive status. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
+Import previews creates, updates and unchanged files. With `--apply`, up to 100 changes commit in one batch. Existing records must match their stored revision before edits can apply. Edit the title, status, tags, fields or body, leaving the generated footer and record metadata intact. Use the usual memory commands to change links, parents or archive status. A task takes the statuses of the project it is in, including ones you add to that project's `fields.statuses` in the same import. To swap a status that tasks still use for a new one, import twice: add the new status and move the tasks, then remove the old one. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
 
 For a new note, create a Markdown file at the vault root with front matter like this. Put it in an existing `project-<id>` folder to assign it to that project.
 

@@ -122,7 +122,10 @@ function recordLine(record: MemoryRecord): string {
 
 function fieldsText(fields: Record<string, unknown>): string {
   return Object.entries(fields)
-    .map(([key, value]) => `${key}=${String(value)}`)
+    .map(
+      ([key, value]) =>
+        `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`,
+    )
     .join(', ');
 }
 
@@ -359,6 +362,7 @@ async function cmdLink(
       linkType,
       ...(values.reason !== undefined ? { reason: values.reason } : {}),
       ...(values['replace-parent'] ? { replaceParent: true } : {}),
+      ...(values.status !== undefined ? { status: values.status } : {}),
     },
   });
   const link = result.link!;

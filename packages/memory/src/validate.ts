@@ -4,6 +4,13 @@
  */
 import { containsSecret } from '@unisoul-ai/knowledge';
 import {
+  allowedTaskStatuses,
+  defaultTaskStatusForProject,
+  hasCustomStatuses,
+  normalizeProjectStatuses,
+  type MemoryStatusProject,
+} from './statuses.js';
+import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
   MEMORY_FIELD_KEYS,
@@ -277,14 +284,21 @@ export function normalizeTags(value: unknown): string[] {
 /**
  * Status for a type, defaulting when omitted. `archived` is never set
  * directly: archive and unarchive own it so archived_at and status agree.
+ * For a task, `project` is the project it is in; without one the default
+ * statuses apply.
  */
-export function normalizeStatus(type: MemoryRecordType, value: unknown): string {
+export function normalizeStatus(
+  type: MemoryRecordType,
+  value: unknown,
+  project?: MemoryStatusProject,
+): string {
   if (value === undefined || value === null) {
-    return MEMORY_DEFAULT_STATUS[type];
+    return type === 'task' ? defaultTaskStatusForProject(project) : MEMORY_DEFAULT_STATUS[type];
   }
-  const allowed = MEMORY_STATUSES_BY_TYPE[type];
+  const allowed = type === 'task' ? allowedTaskStatuses(project) : MEMORY_STATUSES_BY_TYPE[type];
   if (typeof value !== 'string' || !allowed.includes(value)) {
-    fail('status', `status for a ${type} must be one of: ${allowed.join(', ')}.`);
+    const where = type === 'task' && hasCustomStatuses(project) ? ' in this project' : '';
+    fail('status', `status for a ${type}${where} must be one of: ${allowed.join(', ')}.`);
   }
   if (value === MEMORY_ARCHIVED_STATUS) {
     fail('status', `status "archived" is set by archiving the ${type}, not by an update.`);
@@ -392,6 +406,9 @@ function fieldValue(type: MemoryRecordType, key: string, value: unknown): unknow
         }
         return value;
     }
+  }
+  if (type === 'project' && key === 'statuses') {
+    return normalizeProjectStatuses(value);
   }
   if (type === 'decision' && key === 'decided_on') {
     if (typeof value !== 'string' || !isValidMemoryDate(value)) {
@@ -551,8 +568,14 @@ export function assertNoSecrets(
   }
 }
 
-/** Full validation of a create change. Returns the stored content. */
-export function validateCreate(change: MemoryCreateChange): MemoryRecordContent {
+/**
+ * Full validation of a create change. Returns the stored content. For a task,
+ * `project` is the project it is created in, whose statuses apply.
+ */
+export function validateCreate(
+  change: MemoryCreateChange,
+  project?: MemoryStatusProject,
+): MemoryRecordContent {
   if (!isMemoryRecordType(change.type)) {
     fail('type', `type must be one of: ${MEMORY_RECORD_TYPES.join(', ')}.`);
   }
@@ -562,7 +585,7 @@ export function validateCreate(change: MemoryCreateChange): MemoryRecordContent 
     title: normalizeTitle(change.title),
     body: normalizeBody(change.body),
     tags: normalizeTags(change.tags),
-    status: normalizeStatus(type, change.status),
+    status: normalizeStatus(type, change.status, project),
     fields: normalizeFields(type, change.fields),
   };
   assertNoSecrets(content);
@@ -588,10 +611,14 @@ export function assertUpdatePatchShape(patch: unknown): asserts patch is MemoryU
   }
 }
 
-/** Apply an update patch to the current content. The type never changes. */
+/**
+ * Apply an update patch to the current content. The type never changes. For a
+ * task, `project` is the project it is in, whose statuses apply.
+ */
 export function applyUpdatePatch(
   current: MemoryRecordContent,
   patch: MemoryUpdatePatch,
+  project?: MemoryStatusProject,
 ): MemoryRecordContent {
   assertUpdatePatchShape(patch);
   const type = current.type;
@@ -600,7 +627,8 @@ export function applyUpdatePatch(
     title: patch.title === undefined ? current.title : normalizeTitle(patch.title),
     body: patch.body === undefined ? current.body : normalizeBody(patch.body),
     tags: patch.tags === undefined ? current.tags : normalizeTags(patch.tags),
-    status: patch.status === undefined ? current.status : normalizeStatus(type, patch.status),
+    status:
+      patch.status === undefined ? current.status : normalizeStatus(type, patch.status, project),
     fields:
       patch.fields === undefined
         ? current.fields

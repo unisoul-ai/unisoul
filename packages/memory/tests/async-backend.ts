@@ -189,6 +189,18 @@ export class AsyncTestBackend implements MemoryBackend {
   listAssigneeUsage(workspaceId: string): Promise<MemoryAssigneeUsage[]> {
     return this.later(async () => {
       const rows: MemoryAssigneeUsage[] = [];
+      const projects = new Map<string, MemoryRecord>();
+      for (const project of await this.inner.listRecords(workspaceId, {
+        type: 'project',
+        includeArchived: true,
+      })) {
+        for (const link of await this.inner.listLinks(workspaceId, {
+          fromId: project.id,
+          linkType: 'contains',
+        })) {
+          projects.set(link.toId, project);
+        }
+      }
       for (const task of await this.inner.listRecords(workspaceId, { type: 'task' })) {
         const name = task.fields.assignee;
         if (typeof name !== 'string' || !name) continue;
@@ -207,7 +219,7 @@ export class AsyncTestBackend implements MemoryBackend {
           row = id ? { kind, id, name, openTaskCount: 0 } : { kind, name, openTaskCount: 0 };
           rows.push(row);
         }
-        if (!isFinishedTaskStatus(task.status)) row.openTaskCount += 1;
+        if (!isFinishedTaskStatus(task.status, projects.get(task.id))) row.openTaskCount += 1;
       }
       return rows;
     });

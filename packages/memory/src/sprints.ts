@@ -3,17 +3,21 @@
  * engine so sprint moves share the task revision path; nothing here touches
  * storage.
  */
+import { addStatusCount, getStatusCategory } from './statuses.js';
 import {
+  MEMORY_ARCHIVED_STATUS,
   MEMORY_LIMITS,
-  MEMORY_SPRINT_FINISHED_STATUSES,
   MEMORY_SPRINT_LIMITS,
   MemoryError,
   type MemorySprintLabel,
   type MemorySprintPatch,
   type MemorySprintStatus,
   type MemorySprintStatusFilter,
+  type MemoryTaskStatusCategory,
 } from './types.js';
 import { isValidMemoryDate } from './validate.js';
+
+export { isFinishedTaskStatus } from './statuses.js';
 
 const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -136,12 +140,14 @@ export function sprintArchivedReason(name: string, reason: string): string {
   return `Sprint ${name} archived: ${reason}`.slice(0, MEMORY_LIMITS.reasonMax);
 }
 
-export function isFinishedTaskStatus(status: string): boolean {
-  return MEMORY_SPRINT_FINISHED_STATUSES.includes(status);
-}
-
-/** Live counts from (status, count) rows. */
-export function sprintCounts(rows: Array<{ status: string; count: number }>): {
+/**
+ * Live counts from (status, count) rows. `category` is the status's category in
+ * the tasks' project (`getStatusCategory`); without it the default statuses
+ * decide. A status with different categories in two projects takes a row each.
+ */
+export function sprintCounts(
+  rows: Array<{ status: string; count: number; category?: MemoryTaskStatusCategory | null }>,
+): {
   total: number;
   done: number;
   unfinished: number;
@@ -153,10 +159,12 @@ export function sprintCounts(rows: Array<{ status: string; count: number }>): {
   let unfinished = 0;
   for (const row of rows) {
     const count = Number(row.count);
-    byStatus[row.status] = (byStatus[row.status] ?? 0) + count;
+    addStatusCount(byStatus, row.status, count);
     total += count;
-    if (row.status === 'done') done += count;
-    if (!isFinishedTaskStatus(row.status)) unfinished += count;
+    if (row.status === MEMORY_ARCHIVED_STATUS) continue;
+    const category = row.category === undefined ? getStatusCategory(row.status) : row.category;
+    if (category === 'done') done += count;
+    else unfinished += count;
   }
   return { total, done, unfinished, byStatus };
 }

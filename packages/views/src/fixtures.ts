@@ -77,7 +77,7 @@ const board: SprintBoardInput = {
 };
 
 export const SPRINT_VIEW_V1_FIXTURES = {
-  /** A current sprint with tasks in all six columns. */
+  /** A current sprint with tasks in all six default columns. */
   full: toSprintView(board, { asOf, limit: LIMIT }),
   /** A board filtered to one project, with more tasks in the sprint than it lists. */
   truncated: toSprintView(

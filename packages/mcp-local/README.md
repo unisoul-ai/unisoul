@@ -201,7 +201,7 @@ The resource `unisoul://workspace/context` (`text/markdown`) is the same list as
 
 ### Sprint board
 
-`sprint_view` shows a sprint as a board: its tasks in six columns by status. It reads the same board as `memory` with `action=board` and writes nothing.
+`sprint_view` shows a sprint as a board: its tasks in columns by status: the default six, or the project's own statuses. It reads the same board as `memory` with `action=board` and writes nothing.
 
 | Argument     | What it picks                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------- |

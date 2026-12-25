@@ -4,13 +4,16 @@ import {
   MEMORY_SPRINT_LIMITS,
   MEMORY_SPRINT_STATUSES,
   MEMORY_TASK_PRIORITIES,
+  MEMORY_TASK_STATUS_CATEGORIES,
   MEMORY_TASK_STATUSES,
   type MemoryBoard,
 } from '@unisoul-ai/memory';
 import { describe, expect, it } from 'vitest';
 import {
+  isSprintView,
   SPRINT_VIEW_PRIORITIES,
   SPRINT_VIEW_SPRINT_STATUSES,
+  SPRINT_VIEW_STATUS_CATEGORIES,
   SPRINT_VIEW_STATUSES,
   SPRINT_VIEW_V1_SCHEMA,
   toSprintView,
@@ -86,9 +89,7 @@ describe('SprintView v1 schema', () => {
     ]);
     expect(validateJsonSchema(schemaFile, { ...view, emptyReason: 'other' })).not.toEqual([]);
     expect(validateJsonSchema(schemaFile, { ...view, asOf: 'yesterday' })).not.toEqual([]);
-    expect(validateJsonSchema(schemaFile, { ...view, columns: view.columns.slice(1) })).not.toEqual(
-      [],
-    );
+    expect(validateJsonSchema(schemaFile, { ...view, columns: [] })).not.toEqual([]);
   });
 });
 
@@ -118,7 +119,7 @@ describe('toSprintView', () => {
   });
 
   it('lists the six statuses in board order with human labels', () => {
-    // Columns given out of order, one missing, one unknown.
+    // Columns given out of order and without labels, some missing, one not a default.
     const view = toSprintView(
       board({
         columns: [
@@ -136,6 +137,7 @@ describe('toSprintView', () => {
       ['waiting', 'Waiting'],
       ['on_hold', 'On hold'],
       ['done', 'Done'],
+      ['blocked', 'Blocked'],
       ['archived', 'Archived'],
     ]);
     expect(view.columns.map((column) => column.tasks.map((item) => item.id))).toEqual([
@@ -144,11 +146,104 @@ describe('toSprintView', () => {
       [],
       [],
       ['4'],
+      ['9'],
       [],
     ]);
   });
 
+  it('uses labelled columns as they come, with category and tone where they add something', () => {
+    const view = toSprintView(
+      board({
+        sprint: { ...board().sprint, counts: { total: 3, byStatus: { booked: 2, elsewhere: 1 } } },
+        columns: [
+          { status: 'done', label: 'Done', category: 'done', tasks: [] },
+          { status: 'booked', label: 'Booked', category: 'done', tasks: [task('1', 'booked')] },
+          { status: 'waiting', label: 'Their turn', category: 'active', tone: 'info', tasks: [] },
+          { status: 'archived', label: 'Archived', tasks: [] },
+        ],
+      }),
+      { asOf: AS_OF },
+    );
+    expectValid(view);
+    expect(isSprintView(view)).toBe(true);
+    expect(view.columns.map(({ tasks, ...column }) => ({ ...column, n: tasks.length }))).toEqual([
+      { status: 'done', label: 'Done', count: 0, n: 0 },
+      { status: 'booked', label: 'Booked', category: 'done', count: 2, n: 1 },
+      {
+        status: 'waiting',
+        label: 'Their turn',
+        category: 'active',
+        tone: 'info',
+        count: 0,
+        n: 0,
+      },
+      { status: 'archived', label: 'Archived', count: 0, n: 0 },
+    ]);
+    // A status counted in the sprint but not on this board stays in the totals.
+    expect(view.totals.byStatus).toEqual({
+      booked: 2,
+      elsewhere: 1,
+      done: 0,
+      waiting: 0,
+      archived: 0,
+    });
+  });
+
+  it('keeps within 24 columns without losing a task', () => {
+    const wide = (filled: number) => {
+      const keys = Array.from({ length: 30 }, (_, n) => `s${n}`);
+      return toSprintView(
+        board({
+          sprint: {
+            ...board().sprint,
+            counts: {
+              total: filled + 1,
+              byStatus: {
+                ...Object.fromEntries(keys.slice(0, filled).map((key) => [key, 1])),
+                archived: 1,
+              },
+            },
+          },
+          columns: [
+            ...keys.map((status, n) => ({
+              status,
+              label: status,
+              category: 'active',
+              tasks: n < filled ? [task(`t${n}`, status)] : [],
+            })),
+            { status: 'archived', label: 'Archived', tasks: [task('gone', 'archived')] },
+          ],
+        }),
+        { asOf: AS_OF },
+      );
+    };
+    const tasksOn = (view: SprintView) => view.columns.flatMap(({ tasks }) => tasks);
+    const sum = (view: SprintView) =>
+      Object.values(view.totals.byStatus).reduce((total, count) => total + count, 0);
+
+    // Empty columns give way first.
+    const some = wide(10);
+    expectValid(some);
+    expect(some.columns).toHaveLength(24);
+    expect(tasksOn(some)).toHaveLength(11);
+    expect(some.columns.some(({ label }) => label === 'Other')).toBe(false);
+
+    // Then the last ones share a column, and archived stays last.
+    const all = wide(30);
+    expectValid(all);
+    expect(isSprintView(all)).toBe(true);
+    expect(all.columns).toHaveLength(24);
+    expect(all.columns.slice(-2).map(({ label, count }) => [label, count])).toEqual([
+      ['Other', 8],
+      ['Archived', 1],
+    ]);
+    expect(tasksOn(all)).toHaveLength(31);
+    expect(tasksOn(all).find(({ id }) => id === 't29')?.status).toBe('s29');
+    expect(sum(all)).toBe(all.totals.all);
+  });
+
   it('keeps the same statuses, sprint statuses and priorities as @unisoul-ai/memory', () => {
+    expect(SPRINT_VIEW_STATUS_CATEGORIES).toEqual(MEMORY_TASK_STATUS_CATEGORIES);
     expect(SPRINT_VIEW_STATUSES).toEqual(MEMORY_TASK_STATUSES);
     expect(SPRINT_VIEW_SPRINT_STATUSES).toEqual(MEMORY_SPRINT_STATUSES);
     expect(SPRINT_VIEW_PRIORITIES).toEqual(MEMORY_TASK_PRIORITIES);
@@ -381,6 +476,8 @@ describe('toSprintView with @unisoul-ai/memory', () => {
     expect(view.sprint).toMatchObject({ name: 'Sprint 1', label: 'current', status: 'active' });
     expect(view.totals.all).toBe(3);
     expect(view.columns.map((column) => column.count)).toEqual([1, 1, 0, 0, 1, 0]);
+    // Default columns carry exactly what they did before projects could define statuses.
+    expect(Object.keys(view.columns[0]!)).toEqual(['status', 'label', 'count', 'tasks']);
     expect(view.limit).toBe(500);
     expect(view.columns[0]?.tasks[0]).toMatchObject({
       title: 'One',
@@ -391,5 +488,41 @@ describe('toSprintView with @unisoul-ai/memory', () => {
       project: { ref: '#1', title: 'Development' },
     });
     expect(view.columns[0]?.tasks[0]?.url).toMatch(/^https:\/\/unisoul\.example\//);
+  });
+
+  it('maps a project board with its own statuses', async () => {
+    const memory = new InMemoryMemoryStore({ defaultActor: { name: 'Test', client: 'test' } });
+    const { record: project } = await memory.commitChange({
+      change: {
+        kind: 'create',
+        type: 'project',
+        title: 'Prospects',
+        fields: {
+          statuses: [
+            { key: 'not_contacted', label: 'Not contacted', category: 'todo' },
+            { key: 'booked', label: 'Booked', category: 'done', tone: 'success' },
+          ],
+        },
+      },
+    });
+    const sprint = await memory.createSprint({ projectId: project.id, name: 'Outreach' });
+    await memory.commitChange({
+      change: {
+        kind: 'create',
+        type: 'task',
+        title: 'Acme',
+        status: 'booked',
+        parentProjectId: project.id,
+        sprintId: sprint.id,
+      },
+    });
+    const view = toSprintView(await memory.getBoard({ sprintId: sprint.id }), { asOf: AS_OF });
+    await memory.close();
+    expectValid(view);
+    expect(view.columns.map(({ tasks, ...column }) => [column, tasks.length])).toEqual([
+      [{ status: 'not_contacted', label: 'Not contacted', category: 'todo', count: 0 }, 0],
+      [{ status: 'booked', label: 'Booked', category: 'done', tone: 'success', count: 1 }, 1],
+      [{ status: 'archived', label: 'Archived', count: 0 }, 0],
+    ]);
   });
 });

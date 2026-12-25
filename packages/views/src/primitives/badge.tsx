@@ -1,8 +1,10 @@
 import type { JSX, ReactNode } from 'react';
 import {
   SPRINT_VIEW_STATUS_LABELS,
+  type SprintViewDefaultStatus,
   type SprintViewPriority,
   type SprintViewStatus,
+  type SprintViewStatusCategory,
 } from '../contract.js';
 
 export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
@@ -27,18 +29,31 @@ export function Badge({ children, tone = 'neutral', prefix }: BadgeProps): JSX.E
 
 export interface StatusBadgeProps {
   status: SprintViewStatus;
-  /** Default: the status's own label, e.g. `In progress`. */
+  /** Default: a default status's own label, e.g. `In progress`, else the status as it is. */
   label?: string;
+  /** Colours the dot of a status a project defines. */
+  category?: SprintViewStatusCategory;
+  /** A `BadgeTone` colours the dot, over the category. Any other text has no effect. */
+  tone?: string;
   /** Read before the label by screen readers. Default `Status`. `''` for none. */
   prefix?: string;
 }
 
+const isDefault = (status: string): status is SprintViewDefaultStatus =>
+  Object.hasOwn(SPRINT_VIEW_STATUS_LABELS, status);
+
 /** A task status: a coloured dot and its label. */
-export function StatusBadge({ status, label, prefix = 'Status' }: StatusBadgeProps): JSX.Element {
+export function StatusBadge(props: StatusBadgeProps): JSX.Element {
+  const { status, label, category, tone, prefix = 'Status' } = props;
   return (
-    <span className="usb-badge usb-status" data-status={status}>
+    <span
+      className="usb-badge usb-status"
+      data-status={status}
+      data-category={category}
+      data-dot={tone}
+    >
       <Prefix text={prefix} />
-      {label ?? SPRINT_VIEW_STATUS_LABELS[status]}
+      {label ?? (isDefault(status) ? SPRINT_VIEW_STATUS_LABELS[status] : status)}
     </span>
   );
 }

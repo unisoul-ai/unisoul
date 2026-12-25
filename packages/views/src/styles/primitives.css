@@ -121,6 +121,44 @@
   background: var(--usb-status-archived);
 }
 
+/* A status a project defines: the dot follows its category, then its tone. */
+
+.usb-status[data-category='todo']::before {
+  background: var(--usb-status-not-started);
+}
+
+.usb-status[data-category='active']::before {
+  background: var(--usb-status-in-progress);
+}
+
+.usb-status[data-category='waiting']::before {
+  background: var(--usb-status-waiting);
+}
+
+.usb-status[data-category='done']::before {
+  background: var(--usb-status-done);
+}
+
+.usb-status[data-dot='neutral']::before {
+  background: var(--usb-status-not-started);
+}
+
+.usb-status[data-dot='info']::before {
+  background: var(--usb-status-in-progress);
+}
+
+.usb-status[data-dot='success']::before {
+  background: var(--usb-status-done);
+}
+
+.usb-status[data-dot='warning']::before {
+  background: var(--usb-status-waiting);
+}
+
+.usb-status[data-dot='danger']::before {
+  background: var(--usb-priority-urgent);
+}
+
 /* Button */
 
 .usb-button {
