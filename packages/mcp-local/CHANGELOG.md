@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5 - 2026-12-26
+
+- **Instructions open with the workspace rules (#51).** The server instructions start with the lead block and the full rules from `@unisoul-ai/memory`, so hosts that cut long instructions still show them. They replace the "Shared memory" paragraph and the separate Knowledge Hub line.
+- `unisoul://workspace/context` is the workspace on one page: how to use it, the Knowledge Hubs, active projects and current sprints, and what to write back, capped at 6 KB. Its description is `WORKSPACE_CONTEXT_DESCRIPTION`.
+- Uses `@unisoul-ai/memory` 0.3.5: `memory` `action=hubs` also returns active projects and current sprints, search takes `hub=exclude|only`, and hub records link to `/my-anything/knowledge/<id>` (see that changelog).
+
 ## 0.3.4 - 2026-12-25
 
 - `sprint_view` shows a sprint's tasks in columns by status: the default six, or the statuses the project defines. Its text summary counts each column by the column's label, and its description says so.

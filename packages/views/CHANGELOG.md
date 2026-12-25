@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5 - 2026-12-26
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.4 - 2026-12-25
 
 - **First public release on npm.** `"private": true` is removed, so this release publishes `@unisoul-ai/views` with the other `@unisoul-ai` packages.

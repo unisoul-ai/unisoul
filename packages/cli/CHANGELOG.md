@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 - 2026-12-26
+
+- **`unisoul schema` (#51).** Prints the rules that tell Agents when to read Knowledge, update Projects and write back, as a Markdown block between `<!-- unisoul:schema:start -->` and `<!-- unisoul:schema:end -->`. `--write <dir>` inserts or replaces only that block in `AGENTS.md` and/or `CLAUDE.md`; text outside the markers is never changed, and running it again changes nothing until the rules do. `--client` picks `agents` (default), `cursor`, `claude` or `all`. `--hosted` uses the hosted connector's tool names. `--check` writes nothing and exits 1 when the block is missing or out of date. Broken markers and files that are not UTF-8 are refused before anything is written.
+- Uses `@unisoul-ai/mcp-local` 0.3.5 (see that changelog).
+
 ## 0.3.4 - 2026-12-25
 
 - **Markdown vault export and import.** `unisoul memory export --vault <dir>` writes each record as a Markdown file with YAML front matter (ID, revision, ref, type, title, status, tags, aliases, fields and links), with project records and their children in `project-<id>` folders. `unisoul memory import --vault <dir>` previews creates, updates and unchanged files without writing; `--apply --reason "..."` commits up to 100 changes in one batch, and existing records must match their stored revision. New files without an ID create records. Removing a file does not delete a record. Import reads only the vault root and its direct project folders, skips symlinks and limits each file to 1 MiB. See the README.
