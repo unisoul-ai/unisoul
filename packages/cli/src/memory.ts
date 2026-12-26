@@ -489,34 +489,47 @@ export async function cmdMemory(
     const readStore = database ? openStore(path, true) : new InMemoryMemoryStore();
     try {
       if (action === 'export') {
-        const exported = await exportVault(readStore, root);
-        if (values.json) printJson(io, { exported });
-        else io.stdout('Exported ' + exported + ' record(s).\n');
+        const { exported, files, unavailable } = await exportVault(readStore, root);
+        if (values.json) {
+          printJson(io, { exported, files, ...(unavailable.length > 0 ? { unavailable } : {}) });
+          return 0;
+        }
+        io.stdout('Exported ' + exported + ' record(s) and ' + files + ' File(s).\n');
+        for (const name of unavailable) {
+          io.stdout('  content missing, details only: ' + JSON.stringify(name) + '\n');
+        }
         return 0;
       }
       const apply = values.apply === true;
-      const { operations, ...summary } = await planVault(
+      const { summary, hasChanges, ...plan } = await planVault(
         readStore,
         root,
         vaultReason(apply, values.reason),
       );
-      if (apply && operations.length) {
+      if (apply && hasChanges) {
         const writeStore = openStore(path);
         try {
-          await writeStore.commitBatch({ operations }, { actor: CLI_MEMORY_ACTOR });
+          await plan.apply(writeStore, CLI_MEMORY_ACTOR);
         } finally {
           await writeStore.close();
         }
       }
-      if (values.json) printJson(io, { applied: apply, ...summary });
-      else {
-        io.stdout(apply ? 'Applied vault import.\n' : 'Dry run. No records written.\n');
-        for (const [action, files] of Object.entries(summary)) {
-          io.stdout(action + ': ' + files.length + '\n');
-          if (action !== 'unchanged')
-            for (const file of files) io.stdout('  ' + JSON.stringify(file) + '\n');
-        }
+      if (values.json) {
+        printJson(io, { applied: apply, ...summary });
+        return 0;
       }
+      io.stdout(apply ? 'Applied vault import.\n' : 'Dry run. No records written.\n');
+      const { files, cite, notes, ...records } = summary;
+      const printList = (label: string, names: readonly string[]) => {
+        io.stdout(label + ': ' + names.length + '\n');
+        if (label.endsWith('unchanged')) return;
+        for (const name of names) io.stdout('  ' + JSON.stringify(name) + '\n');
+      };
+      for (const [label, names] of Object.entries(records)) printList(label, names);
+      for (const [label, names] of [...Object.entries(files), ['cite', cite] as const]) {
+        if (names.length > 0) printList(label === 'cite' ? label : 'files ' + label, names);
+      }
+      for (const note of notes) io.stdout('note: ' + note + '\n');
       return 0;
     } finally {
       await readStore.close();

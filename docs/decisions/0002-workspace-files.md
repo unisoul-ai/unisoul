@@ -50,6 +50,6 @@ Like records, Files that look like they hold a secret are refused, in their deta
 - A backend gains eight optional methods and a store gains a `blobs` option. A backend without them keeps working and refuses File calls. The conformance suite checks them unless it is told `files: false`, and `runBlobStoreConformance` checks a blob store.
 - Copying `memory.db` alone no longer copies everything: its `memory-files` folder goes with it.
 - Lint has a new kind, `broken_citation`, for a record that cites an archived File.
-- The planned vault export can write three folders, `files/`, `knowledge/` and `projects/`. A File's stored name is always safe to use as a file name, but names are not unique, so the export must tell apart Files that share one. Pages can point at `files/`, and the hash lets an import match a File it already has.
+- The CLI's vault export writes three folders, `files/`, `knowledge/` and `projects/`. A File's stored name is always a plain name, but names are not unique, so the export tells apart Files that share one. Pages point at `files/`, and the hash lets an import match a File it already has. The format is in the [CLI README](../../packages/cli/README.md#edit-memory-in-a-local-markdown-vault).
 - Search covers a File's details, not its text. Extracting text from PDFs and images, and searching it, are later decisions.
 - A File is at most 25 MiB and is held in memory while it is added or read. Larger Files would need a streaming `BlobStore`.

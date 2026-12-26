@@ -34,12 +34,16 @@ describe('unisoul schema', () => {
     expect(local.code).toBe(0);
     expect(local.stdout.startsWith(`${AGENT_SCHEMA_START}\n`)).toBe(true);
     expect(local.stdout.endsWith(`${AGENT_SCHEMA_END}\n`)).toBe(true);
-    expect(local.stdout).toContain(agentLeadBlock());
+    expect(local.stdout).toContain(agentLeadBlock({ pillars: { files: true } }));
+    expect(local.stdout).toContain('memory_write action=add_file');
     expect(local.stdout).not.toContain('aa__');
     const hosted = await run('schema', '--hosted');
     for (const name of ['aa__memory ', 'aa__memory_write', 'aa__whoami']) {
       expect(hosted.stdout).toContain(name);
     }
+    // The hosted connector does not offer the File actions yet.
+    expect(hosted.stdout).toContain('**Files** (planned)');
+    expect(hosted.stdout).not.toContain('add_file');
     expect(await readdir(cwd)).toEqual([]);
   });
 

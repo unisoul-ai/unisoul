@@ -177,9 +177,15 @@ export interface AgentSchemaOptions extends AgentGuidanceOptions {
 /**
  * The schema block for a repository's AGENTS.md or CLAUDE.md, markers
  * included, without a trailing newline. It carries no version or date, so it
- * only changes when the rules do.
+ * only changes when the rules do. `pillars.files` defaults to true for a local
+ * connection and to false for a hosted one.
  */
-export function agentSchemaMarkdown(options: AgentSchemaOptions = {}): string {
+export function agentSchemaMarkdown(input: AgentSchemaOptions = {}): string {
+  // The local server the block points to always offers the File actions.
+  const options: AgentSchemaOptions = {
+    ...input,
+    pillars: { files: input.connection !== 'hosted', ...input.pillars },
+  };
   const { readTool, writeTool, files } = resolve(options);
   return [
     AGENT_SCHEMA_START,
