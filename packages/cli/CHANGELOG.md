@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 - 2026-12-26
+
+- **Three-folder vault export and import (#57, `BRAIN-772`).** `unisoul memory export` / `import --vault` now write `files/` (File bytes plus `manifest.json` with details, SHA-256 hashes and archive state), `knowledge/` (Knowledge Hubs and Knowledge-space records, plus a generated `<hub>/index.md`) and `projects/<project>/` (a project, its records and sprints). Project-space records in no project go directly in `projects/`, and records whose store does not report a space go to `other/`. Import checks each File against its SHA-256 before writing anything, reuses Files the workspace already has by hash, restores archive state and adds missing citations. Older root and `project-<uuid>/` vaults still import.
+- **`unisoul schema` describes Files (#57).** The local schema block now documents the Files pillar. Hosted output is unchanged.
+- Uses `@unisoul-ai/memory` 0.3.7 (see that changelog). Opening `memory.db` upgrades it to schema 5.
+
 ## 0.3.6 - 2026-12-26
 
 - Uses `@unisoul-ai/mcp-local` and `@unisoul-ai/memory` 0.3.6 (see those changelogs). Opening `memory.db` upgrades it to schema 4.

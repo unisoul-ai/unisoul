@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7 - 2026-12-26
+
+- **File actions on the local server (#56, `BRAIN-770`).** The local MCP server offers the ten File actions and turns the Files pillar on in its instructions (see the `@unisoul-ai/memory` changelog). Opening `memory.db` upgrades it to schema 5.
+
 ## 0.3.6 - 2026-12-26
 
 - Uses `@unisoul-ai/memory` 0.3.6: derived `space` (`knowledge` vs `project`), per-hub `hub_index`, wikilinks (`mentions`), `aliases`, `person`/`concept`/`source` types, `references`/`supersedes` links, and `backlinks`, `neighbours`, `graph`, `path`, and `lint` actions (see that changelog). Opening `memory.db` upgrades it to schema 4.
