@@ -82,6 +82,17 @@ function mockStore(overrides: Partial<MemoryStore> = {}) {
     lint: vi.fn<MemoryStore['lint']>(),
     addHub: vi.fn<MemoryStore['addHub']>(),
     removeHub: vi.fn<MemoryStore['removeHub']>(),
+    addFile: vi.fn<MemoryStore['addFile']>(),
+    getFile: vi.fn<MemoryStore['getFile']>(),
+    getFileContent: vi.fn<MemoryStore['getFileContent']>(),
+    getFileText: vi.fn<MemoryStore['getFileText']>(),
+    listFiles: vi.fn<MemoryStore['listFiles']>(),
+    archiveFile: vi.fn<MemoryStore['archiveFile']>(),
+    unarchiveFile: vi.fn<MemoryStore['unarchiveFile']>(),
+    citeFile: vi.fn<MemoryStore['citeFile']>(),
+    unciteFile: vi.fn<MemoryStore['unciteFile']>(),
+    listFileCitations: vi.fn<MemoryStore['listFileCitations']>(),
+    listRecordFiles: vi.fn<MemoryStore['listRecordFiles']>(),
     close: vi.fn<MemoryStore['close']>(async () => undefined),
   };
   if (overrides.commitChange) store.commitChange.mockImplementation(overrides.commitChange);

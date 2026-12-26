@@ -4,6 +4,24 @@
  */
 import type { MemoryBackend } from './backend.js';
 import { MemoryEngine, type MemoryEngineOptions } from './engine.js';
+import { MemoryBlobStore } from './blob-store.js';
+import type {
+  FileAddInput,
+  FileAddResult,
+  FileCitationResult,
+  FileCitations,
+  FileCitationsOptions,
+  FileCiteInput,
+  FileCiteResult,
+  FileContent,
+  FileListOptions,
+  FileListResult,
+  FileStore,
+  FileText,
+  FileTextOptions,
+  RecordFile,
+  WorkspaceFile,
+} from './files.js';
 import { InMemoryBackend } from './in-memory.js';
 import {
   LOCAL_WORKSPACE_ID,
@@ -92,7 +110,7 @@ export interface MemorySprintAssignInput {
 
 /**
  * Agent memory: projects, tasks, notes and decisions with revisions, links and
- * sprints. Every write goes through `commitChange` or a sprint method and is
+ * sprints, and the Files they cite (`FileStore`). Every write goes through `commitChange` or a sprint method and is
  * all-or-nothing. Nothing is ever deleted; records are archived and links are
  * soft-removed.
  *
@@ -103,7 +121,7 @@ export interface MemorySprintAssignInput {
  *
  * Errors the caller can act on are `MemoryError`s with a stable `code`.
  */
-export interface MemoryStore {
+export interface MemoryStore extends FileStore {
   commitChange(input: CommitChangeInput): Promise<CommitResult>;
   /** The record plus its active links, labelled for the reader. Archived records are returned. */
   getRecord(id: string, scope?: MemoryScope): Promise<MemoryRecordWithLinks>;
@@ -458,6 +476,68 @@ export class LocalMemoryStore implements MemoryStore {
     );
   }
 
+  addFile(input: FileAddInput, context?: MemoryWriteContext): Promise<FileAddResult> {
+    return this.run(() => this.engine.addFile(this.ws(context), this.actor(context?.actor), input));
+  }
+
+  getFile(id: string, scope?: MemoryScope): Promise<WorkspaceFile> {
+    return this.run(() => this.engine.getFile(this.ws(scope), id));
+  }
+
+  getFileContent(id: string, scope?: MemoryScope): Promise<FileContent> {
+    return this.run(() => this.engine.getFileContent(this.ws(scope), id));
+  }
+
+  getFileText(id: string, options?: FileTextOptions, scope?: MemoryScope): Promise<FileText> {
+    return this.run(() => this.engine.getFileText(this.ws(scope), id, options));
+  }
+
+  listFiles(options?: FileListOptions, scope?: MemoryScope): Promise<FileListResult> {
+    return this.run(() => this.engine.listFiles(this.ws(scope), options));
+  }
+
+  archiveFile(
+    input: { fileId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<WorkspaceFile> {
+    return this.run(() =>
+      this.engine.archiveFile(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  unarchiveFile(input: { fileId: string }, context?: MemoryWriteContext): Promise<WorkspaceFile> {
+    return this.run(() =>
+      this.engine.unarchiveFile(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  citeFile(input: FileCiteInput, context?: MemoryWriteContext): Promise<FileCiteResult> {
+    return this.run(() =>
+      this.engine.citeFile(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  unciteFile(
+    input: { recordId: string; fileId: string; reason: string },
+    context?: MemoryWriteContext,
+  ): Promise<FileCitationResult> {
+    return this.run(() =>
+      this.engine.unciteFile(this.ws(context), this.actor(context?.actor), input),
+    );
+  }
+
+  listFileCitations(
+    fileId: string,
+    options?: FileCitationsOptions,
+    scope?: MemoryScope,
+  ): Promise<FileCitations> {
+    return this.run(() => this.engine.listFileCitations(this.ws(scope), fileId, options));
+  }
+
+  listRecordFiles(recordId: string, scope?: MemoryScope): Promise<RecordFile[]> {
+    return this.run(() => this.engine.listRecordFiles(this.ws(scope), recordId));
+  }
+
   async close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
@@ -470,6 +550,6 @@ export class LocalMemoryStore implements MemoryStore {
 /** A MemoryStore that lives in process memory. For tests and short-lived embeds. */
 export class InMemoryMemoryStore extends LocalMemoryStore {
   constructor(options: LocalMemoryStoreOptions = {}) {
-    super(new InMemoryBackend(), options);
+    super(new InMemoryBackend(), { ...options, blobs: options.blobs ?? new MemoryBlobStore() });
   }
 }

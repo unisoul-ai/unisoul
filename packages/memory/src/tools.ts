@@ -4,6 +4,18 @@
  * `callMemoryTool()`; the result is a plain JSON payload or a typed error.
  */
 import { UNLINKED_KNOWLEDGE_HINT, readToolTrigger, writeToolTrigger } from './agent-guidance.js';
+import {
+  FILE_READ_ACTION_ARGS,
+  FILE_READ_SCHEMA_PROPERTIES,
+  FILE_WRITE_ACTION_ARGS,
+  FILE_WRITE_REQUIRED_ARGS,
+  FILE_WRITE_SCHEMA_PROPERTIES,
+  fileReadDescription,
+  fileWriteDescription,
+  runFileRead,
+  runFileWrite,
+} from './file-tools.js';
+import { recordFileView } from './files.js';
 import { hasUnlinkedKnowledge, listActiveWork, listKnowledgeHubs } from './hubs.js';
 import { backlinksView, graphView, neighboursView, pathView } from './graph.js';
 import { hubIndexView } from './hub-index.js';
@@ -585,15 +597,43 @@ export interface MemoryToolDefinition {
   annotations: MemoryToolAnnotations;
 }
 
-/** The two tool definitions in MCP shape (name, description, inputSchema, annotations). */
-export function memoryToolDefinitions(options: { prefix?: string } = {}): MemoryToolDefinition[] {
+/** A tool schema with the File actions and their arguments added. */
+function withFileActions<T extends { properties: Record<string, unknown> }>(
+  schema: T,
+  actions: Readonly<Record<string, readonly string[]>>,
+  properties: Record<string, unknown>,
+): T {
+  const { action } = schema.properties as { action: { type: string; enum: string[] } };
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      action: { ...action, enum: [...action.enum, ...Object.keys(actions)] },
+      ...properties,
+    },
+  };
+}
+
+/**
+ * The two tool definitions in MCP shape (name, description, inputSchema,
+ * annotations). `files` adds the File actions, for a server whose store supports
+ * them; pass the same flag to `callMemoryTool`. Default false.
+ */
+export function memoryToolDefinitions(
+  options: { prefix?: string; files?: boolean } = {},
+): MemoryToolDefinition[] {
   const names = memoryToolNames(options.prefix);
+  const files = options.files === true;
   return [
     {
       name: names.read,
       kind: 'read',
-      description: readDescription(names),
-      inputSchema: MEMORY_READ_SCHEMA,
+      description: files
+        ? `${readDescription(names)} ${fileReadDescription(names)}`
+        : readDescription(names),
+      inputSchema: files
+        ? withFileActions(MEMORY_READ_SCHEMA, FILE_READ_ACTION_ARGS, FILE_READ_SCHEMA_PROPERTIES)
+        : MEMORY_READ_SCHEMA,
       annotations: {
         title: 'Knowledge and Projects',
         readOnlyHint: true,
@@ -605,8 +645,12 @@ export function memoryToolDefinitions(options: { prefix?: string } = {}): Memory
     {
       name: names.write,
       kind: 'write',
-      description: writeDescription(names),
-      inputSchema: MEMORY_WRITE_SCHEMA,
+      description: files
+        ? `${writeDescription(names)} ${fileWriteDescription(names)}`
+        : writeDescription(names),
+      inputSchema: files
+        ? withFileActions(MEMORY_WRITE_SCHEMA, FILE_WRITE_ACTION_ARGS, FILE_WRITE_SCHEMA_PROPERTIES)
+        : MEMORY_WRITE_SCHEMA,
       annotations: {
         title: 'Write Knowledge and Projects',
         readOnlyHint: false,
@@ -634,6 +678,8 @@ export interface MemoryToolContext extends MemoryWriteContext {
   actor?: MemoryActor;
   /** Tool names used in messages that point at the other tool. Defaults to unprefixed. */
   names?: MemoryToolNames;
+  /** Answer the File actions. The same flag as for `memoryToolDefinitions`. Default false. */
+  files?: boolean;
 }
 
 /** Error details safe for the Agent, with a current record in tool shape. */
@@ -725,7 +771,7 @@ function missingArgsError(
   action: string,
   args: Record<string, unknown>,
 ): MemoryError | null {
-  const required = MEMORY_WRITE_REQUIRED_ARGS[action] ?? [];
+  const required = MEMORY_WRITE_REQUIRED_ARGS[action] ?? FILE_WRITE_REQUIRED_ARGS[action] ?? [];
   const missing = required.filter((key) => {
     if (key === 'reason' && action === 'sprint_complete' && args.dry_run === true) return false;
     const value = args[key];
@@ -780,6 +826,7 @@ async function runRead(
         is_company_hub: Boolean(found.hub),
         ...(found.space ? { space: found.space } : {}),
         ...(found.hub ? { company_hub: hubView(found.hub) } : {}),
+        ...(found.files ? { files: found.files.map(recordFileView) } : {}),
       };
     }
     case 'history': {
@@ -1425,7 +1472,11 @@ export async function callMemoryTool(
     };
   }
   const args = (rawArgs ?? {}) as Record<string, unknown>;
-  const table = kind === 'read' ? MEMORY_READ_ACTION_ARGS : MEMORY_WRITE_ACTION_ARGS;
+  const fileTable = kind === 'read' ? FILE_READ_ACTION_ARGS : FILE_WRITE_ACTION_ARGS;
+  const table = {
+    ...(kind === 'read' ? MEMORY_READ_ACTION_ARGS : MEMORY_WRITE_ACTION_ARGS),
+    ...(context.files === true ? fileTable : {}),
+  };
   const action = typeof args.action === 'string' ? args.action : '';
   if (!Object.hasOwn(table, action)) {
     return {
@@ -1447,10 +1498,18 @@ export async function callMemoryTool(
   };
   try {
     if (kind === 'read') {
+      if (Object.hasOwn(fileTable, action)) {
+        const scope =
+          context.workspaceId === undefined ? undefined : { workspaceId: context.workspaceId };
+        return { ok: true, payload: await runFileRead(store, action, args, scope) };
+      }
       return { ok: true, payload: await runRead(store, action, args, context) };
     }
     const missing = missingArgsError(tool, action, args);
     if (missing) throw missing;
+    if (Object.hasOwn(fileTable, action)) {
+      return { ok: true, payload: await runFileWrite(store, action, args, writeContext) };
+    }
     if (action === 'batch') {
       return { ok: true, payload: await runBatch(store, tool, args, writeContext, names) };
     }

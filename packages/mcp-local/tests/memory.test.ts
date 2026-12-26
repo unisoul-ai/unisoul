@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -240,6 +240,54 @@ describe('memory tools', () => {
     const bad = await session.call(T.memory, { action: 'search', hub: 'all' });
     expect(bad).toMatchObject({ isError: true, data: { error: { code: 'validation_failed' } } });
     await session.close();
+  });
+
+  it('keeps Files next to the database and cites them across sessions', async () => {
+    const first = await startSession();
+    const list = await first.request('tools/list');
+    const actions = (
+      list.result?.tools as Array<{
+        name: string;
+        inputSchema: { properties: Record<string, { enum?: string[] }> };
+      }>
+    )
+      .filter((tool) => tool.name === T.memory || tool.name === T.memoryWrite)
+      .flatMap((tool) => tool.inputSchema.properties.action!.enum!);
+    expect(actions).toEqual(expect.arrayContaining(['files', 'file_content', 'add_file']));
+    expect(SERVER_INSTRUCTIONS).toContain(`${T.memoryWrite} action=cite_file`);
+
+    const added = await first.call(T.memoryWrite, {
+      action: 'add_file',
+      filename: 'interview.md',
+      mime_type: 'text/markdown',
+      content: '# Interview',
+    });
+    expect(added).toMatchObject({ isError: false, data: { created: true } });
+    const { id, sha256 } = added.data.file;
+    const source = await first.call(T.memoryWrite, {
+      action: 'create',
+      type: 'source',
+      title: 'Interview',
+      fields: { file_id: id },
+    });
+    expect(source.isError).toBe(false);
+    await first.close();
+    const blobs = readdirSync(join(first.home, 'memory-files'), { recursive: true }).map(String);
+    expect(blobs.some((path) => path.endsWith(sha256))).toBe(true);
+
+    const second = await startSession({ home: first.home });
+    const content = await second.call(T.memory, { action: 'file_content', file_id: id });
+    expect(content.data.text).toBe('# Interview');
+    const citations = await second.call(T.memory, { action: 'file_citations', file_id: id });
+    expect(citations.data.citations).toMatchObject([
+      { origin: 'source_field', record: { title: 'Interview' } },
+    ]);
+    const refused = await second.call(T.memory, { action: 'file', file_id: 'interview.md' });
+    expect(refused).toMatchObject({
+      isError: true,
+      data: { error: { code: 'validation_failed' } },
+    });
+    await second.close();
   });
 
   it('links records to the web when UNISOUL_MEMORY_WEB_URL is set', async () => {

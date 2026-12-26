@@ -1,4 +1,5 @@
 /** Agent memory types and constants. No storage imports, so any store can share them. */
+import type { RecordFile, WorkspaceFile } from './files.js';
 
 export const MEMORY_RECORD_TYPES = [
   'project',
@@ -111,7 +112,7 @@ export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly strin
   decision: ['decided_on', 'space'],
   person: ['role', 'org', 'space'],
   concept: ['space'],
-  source: ['url', 'author', 'published_on', 'space'],
+  source: ['url', 'author', 'published_on', 'file_id', 'space'],
 };
 
 /** Link types a caller can create and remove. */
@@ -185,6 +186,8 @@ export const MEMORY_ERROR_CODES = [
   'sprint_completed',
   /** Sprints: a sprint rule was broken (wrong project, not a task, wrong status). */
   'sprint_rule_violation',
+  /** Files: the bytes are missing from storage or no longer match the File's hash. */
+  'file_content_unavailable',
 ] as const;
 export type MemoryErrorCode = (typeof MEMORY_ERROR_CODES)[number];
 
@@ -251,6 +254,8 @@ export interface SourceFields {
   author?: string;
   /** YYYY-MM-DD */
   published_on?: string;
+  /** The File this source is about. Kept as a citation of that File. */
+  file_id?: string;
   space?: MemorySpace;
 }
 
@@ -566,6 +571,8 @@ export interface MemoryRecordWithLinks {
   hub?: MemoryHub | null;
   /** The record's derived space. Set by the stores in this package. */
   space?: MemorySpace;
+  /** The Files the record cites. Absent when it cites none. */
+  files?: RecordFile[];
 }
 
 /**
@@ -1147,6 +1154,7 @@ export const MEMORY_LINT_KINDS = [
   'superseded_active',
   'superseded_linked',
   'broken_link',
+  'broken_citation',
   'orphan_page',
   'empty_page',
   'stale_page',
@@ -1182,6 +1190,8 @@ export interface MemoryLintFinding {
   detail: string;
   /** `broken_link` only: the wikilink. */
   link?: MemoryUnresolvedLink;
+  /** `broken_citation` only: the archived File. */
+  file?: Pick<WorkspaceFile, 'id' | 'filename' | 'title'>;
   /** The other record involved, for example the decision that supersedes this one. */
   related?: MemoryGraphRecord;
 }

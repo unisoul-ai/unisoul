@@ -864,7 +864,7 @@ const tools: LocalTool[] = [
 const MEMORY_TOOL_KEYS: Record<MemoryToolKind, ToolKey> = { read: 'memory', write: 'memoryWrite' };
 const memoryNames = { read: TOOL_NAMES.memory, write: TOOL_NAMES.memoryWrite };
 
-for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
+for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX, files: true })) {
   const kind = definition.kind;
   tools.push({
     key: MEMORY_TOOL_KEYS[kind],
@@ -878,6 +878,7 @@ for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
       const result = await callMemoryTool(context.memory(), kind, args.raw(), {
         actor: context.memoryActor(),
         names: memoryNames,
+        files: true,
       });
       if (!result.ok) {
         throw new ToolError(result.error.code, result.error.message, result.error.details);

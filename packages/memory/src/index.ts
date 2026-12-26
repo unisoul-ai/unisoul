@@ -95,6 +95,56 @@ export {
 export { compareHubs } from './backend.js';
 export { InMemoryBackend } from './in-memory.js';
 export {
+  LocalBlobStore,
+  MemoryBlobStore,
+  assertBlobRef,
+  blobSha256,
+  type BlobRef,
+  type BlobStore,
+  type LocalBlobStoreOptions,
+} from './blob-store.js';
+export {
+  FILE_CITATION_ORIGINS,
+  WORKSPACE_FILE_LIMITS,
+  compareFiles,
+  fileCitationMatches,
+  fileCitationView,
+  fileCitationsView,
+  fileMatches,
+  isTextMimeType,
+  normalizeFilename,
+  normalizeMimeType,
+  readFileText,
+  recordFileView,
+  workspaceFileView,
+  type FileAddInput,
+  type FileAddResult,
+  type FileCitation,
+  type FileCitationOrigin,
+  type FileCitationQuery,
+  type FileCitationResult,
+  type FileCitations,
+  type FileCitationsOptions,
+  type FileCiteInput,
+  type FileCiteResult,
+  type FileContent,
+  type FileFind,
+  type FileListOptions,
+  type FileListResult,
+  type FileStore,
+  type FileText,
+  type FileTextOptions,
+  type FileTextSlice,
+  type RecordFile,
+  type WorkspaceFile,
+  type WorkspaceFileArchive,
+} from './files.js';
+export {
+  FILE_READ_ACTION_ARGS,
+  FILE_WRITE_ACTION_ARGS,
+  FILE_WRITE_REQUIRED_ARGS,
+} from './file-tools.js';
+export {
   AGENT_SCHEMA_END,
   AGENT_SCHEMA_START,
   HOSTED_AGENT_GUIDANCE,
@@ -183,6 +233,7 @@ export { normalizeNotionMarkup } from './notion.js';
 export {
   CREATED_IN_PROJECT_REASON,
   MEMORY_DEFAULT_REASONS,
+  SOURCE_FILE_CHANGED_REASON,
   WIKILINK_ADDED_REASON,
   WIKILINK_REMOVED_REASON,
   MemoryEngine,
@@ -205,6 +256,7 @@ export {
   type MemoryStore,
 } from './store.js';
 export {
+  defaultBlobStore,
   defaultMemoryDbPath,
   isDefaultMemoryDbPath,
   isUnderUnisoulHome,

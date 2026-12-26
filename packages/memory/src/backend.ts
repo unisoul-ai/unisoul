@@ -17,6 +17,13 @@ import type {
   MemoryRevision,
   MemorySprint,
 } from './types.js';
+import type {
+  FileCitation,
+  FileCitationQuery,
+  FileFind,
+  WorkspaceFile,
+  WorkspaceFileArchive,
+} from './files.js';
 import type { RecordFind } from './record-filter.js';
 
 export interface RecordQuery {
@@ -185,6 +192,24 @@ export interface MemoryBackend {
    * id. Hubs whose record is archived are included; the engine hides them.
    */
   listHubs?(workspaceId: string): Awaitable<MemoryHub[]>;
+
+  // Files. Optional as a group, like Knowledge Hubs: a backend implements all
+  // eight or none. Rows hold metadata only; the bytes are in a BlobStore. There
+  // is deliberately no update: only the archive columns of a File can change.
+
+  getFile?(workspaceId: string, id: string): Awaitable<WorkspaceFile | null>;
+  /** The File with these bytes, archived included. At most one per workspace. */
+  getFileByHash?(workspaceId: string, sha256: string): Awaitable<WorkspaceFile | null>;
+  insertFile?(file: WorkspaceFile): Awaitable<void>;
+  /** Set or clear the archive columns, and nothing else. */
+  setFileArchive?(workspaceId: string, id: string, archive: WorkspaceFileArchive): Awaitable<void>;
+  /** The Files matching every condition (`fileMatches`), in `compareFiles` order, at most `limit`. */
+  findFiles?(workspaceId: string, find: FileFind): Awaitable<WorkspaceFile[]>;
+  insertFileCitation?(citation: FileCitation): Awaitable<void>;
+  /** Replace the stored citation with the same id. */
+  updateFileCitation?(citation: FileCitation): Awaitable<void>;
+  /** Oldest first: creation time, then id. */
+  listFileCitations?(workspaceId: string, query?: FileCitationQuery): Awaitable<FileCitation[]>;
 
   /** Release resources. Optional. */
   close?(): Awaitable<void>;

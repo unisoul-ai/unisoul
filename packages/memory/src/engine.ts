@@ -60,6 +60,32 @@ import {
   normalizeRecordTypes,
   walkGraph,
 } from './graph.js';
+import { blobSha256, type BlobStore } from './blob-store.js';
+import {
+  WORKSPACE_FILE_LIMITS,
+  fileFindFromOptions,
+  isTextMimeType,
+  normalizeFileId,
+  normalizeFileInput,
+  readFileText,
+  sourceFileId,
+  type FileAddInput,
+  type FileAddResult,
+  type FileCitation,
+  type FileCitationOrigin,
+  type FileCitationResult,
+  type FileCitations,
+  type FileCitationsOptions,
+  type FileCiteInput,
+  type FileCiteResult,
+  type FileContent,
+  type FileListOptions,
+  type FileListResult,
+  type FileText,
+  type FileTextOptions,
+  type RecordFile,
+  type WorkspaceFile,
+} from './files.js';
 import { buildLintReport, type LintRecord } from './lint.js';
 import { deriveMemorySpace, normalizeSpaceFilter } from './space.js';
 import { memorySprintUrl, normalizeWebBaseUrl, recordUrl } from './urls.js';
@@ -198,6 +224,9 @@ export const CREATED_IN_PROJECT_REASON = 'Created inside this project.';
 export const WIKILINK_ADDED_REASON = 'Wikilink in the body.';
 export const WIKILINK_REMOVED_REASON =
   'The wikilink is no longer in the body or no longer resolves.';
+
+/** The reason stored when a source stops naming a File in `fields.file_id`. */
+export const SOURCE_FILE_CHANGED_REASON = 'The source no longer names this File.';
 
 type Actor = NormalizedActor;
 interface LinkEnds {
@@ -456,6 +485,11 @@ export interface MemoryEngineOptions {
     workspaceId: string,
     actor: NormalizedActor,
   ) => NormalizedActor | void | Promise<NormalizedActor | void>;
+  /**
+   * Where File bytes live. Without it, Files can be listed and cited but not
+   * added or read. The local stores set a default.
+   */
+  blobs?: BlobStore;
 }
 
 export class MemoryEngine {
@@ -466,6 +500,7 @@ export class MemoryEngine {
   private readonly members: MemoryEngineOptions['members'];
   private readonly agents: MemoryEngineOptions['agents'];
   private readonly authorizeWriteHook: MemoryEngineOptions['authorizeWrite'];
+  private readonly blobs: BlobStore | undefined;
   /** The transaction handle of the write running in this async context. */
   private readonly txContext = new AsyncLocalStorage<MemoryBackend>();
   /** Set while a public operation runs, so nested calls skip the queue and the write check. */
@@ -487,6 +522,7 @@ export class MemoryEngine {
     this.members = options.members;
     this.agents = options.agents;
     this.authorizeWriteHook = options.authorizeWrite;
+    this.blobs = options.blobs;
   }
 
   /** One timestamp per write, strictly after the previous one, like a database `now()`. */
@@ -1138,6 +1174,7 @@ export class MemoryEngine {
     };
     await this.db.insertRecord(record);
     await this.writeRevision(workspaceId, actor, record, 'create', null, now);
+    await this.syncSourceFile(workspaceId, actor, null, record, now);
     const unresolved = await this.syncMentions(workspaceId, actor, record, now);
     await this.linkMentionsOf(workspaceId, actor, record, memoryRecordNames(record), now);
     return { record, revision: record.revision, ...unresolved };
@@ -1225,6 +1262,7 @@ export class MemoryEngine {
     const { next, extras } = await this.patched(workspaceId, current, change.patch!);
     const record = await this.saveRecord(actor, current, next, 'keep', now, null, extras);
     await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
+    await this.syncSourceFile(workspaceId, actor, sourceFileId(current), record, now);
     const unresolved = await this.updateMentions(workspaceId, actor, current, record, now);
     return { record, revision: record.revision, ...unresolved };
   }
@@ -1919,12 +1957,14 @@ export class MemoryEngine {
         }
       }
       const hub = this.db.getHub ? await this.db.getHub(workspaceId, id) : null;
+      const files = await this.recordFiles(workspaceId, id);
       return {
         record: await this.present(workspaceId, record, hubIds),
         linksOut,
         linksIn,
         hub,
         space: deriveMemorySpace(record, { isCompanyHub: hub !== null, inProject }),
+        ...(files.length > 0 ? { files } : {}),
       };
     });
   }
@@ -2178,6 +2218,432 @@ export class MemoryEngine {
     });
   }
 
+  // -------------------------------------------------------------------- Files
+
+  /** The backend's File methods, or a refusal when it has none. */
+  private fileStorage() {
+    const db = this.db;
+    if (
+      !db.getFile ||
+      !db.getFileByHash ||
+      !db.insertFile ||
+      !db.setFileArchive ||
+      !db.findFiles ||
+      !db.insertFileCitation ||
+      !db.updateFileCitation ||
+      !db.listFileCitations
+    ) {
+      throw new MemoryError('validation_failed', 'This store does not support Files yet.', {
+        field: 'action',
+      });
+    }
+    return {
+      getFile: db.getFile.bind(db),
+      getFileByHash: db.getFileByHash.bind(db),
+      insertFile: db.insertFile.bind(db),
+      setFileArchive: db.setFileArchive.bind(db),
+      findFiles: db.findFiles.bind(db),
+      insertFileCitation: db.insertFileCitation.bind(db),
+      updateFileCitation: db.updateFileCitation.bind(db),
+      listFileCitations: db.listFileCitations.bind(db),
+    };
+  }
+
+  private blobStorage(): BlobStore {
+    if (!this.blobs) {
+      throw new MemoryError(
+        'validation_failed',
+        'This store has nowhere to keep the content of Files.',
+        { field: 'action' },
+      );
+    }
+    return this.blobs;
+  }
+
+  private async loadFile(
+    workspaceId: string,
+    id: string,
+    field = 'file_id',
+  ): Promise<WorkspaceFile> {
+    const found = await this.fileStorage().getFile(workspaceId, id);
+    if (!found) {
+      throw new MemoryError('not_found', 'No File with that id in this workspace.', { field, id });
+    }
+    return found;
+  }
+
+  private assertFileNotArchived(file: WorkspaceFile): void {
+    if (file.archivedAt) {
+      throw new MemoryError(
+        'record_archived',
+        `The File "${file.title ?? file.filename}" is archived. Unarchive it first.`,
+        { id: file.id },
+      );
+    }
+  }
+
+  async addFile(workspaceId: string, actor: Actor, input: FileAddInput): Promise<FileAddResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      this.fileStorage();
+      const blobs = this.blobStorage();
+      const { bytes, ...details } = normalizeFileInput(input);
+      const sha256 = blobSha256(bytes);
+      // Before the transaction, so a slow upload holds no lock and no File ever
+      // points at bytes that are not there. If the write then fails, the blob
+      // stays: another File may have just started to use it.
+      await blobs.put({ workspaceId, sha256 }, bytes);
+      return this.write(workspaceId, async (now) => {
+        const files = this.fileStorage();
+        const existing = await files.getFileByHash(workspaceId, sha256);
+        if (existing) return { file: existing, created: false };
+        const file: WorkspaceFile = {
+          id: this.newId(),
+          workspaceId,
+          ...details,
+          sizeBytes: bytes.length,
+          sha256,
+          createdAt: now,
+          createdByAgentConnectionId: actor.agentConnectionId,
+          createdByName: actor.name,
+          createdByUserId: actor.userId,
+          archivedAt: null,
+          archivedByAgentConnectionId: null,
+          archivedByName: null,
+          archivedByUserId: null,
+          archivedReason: null,
+        };
+        await files.insertFile(file);
+        return { file, created: true };
+      });
+    });
+  }
+
+  async getFile(workspaceId: string, id: string): Promise<WorkspaceFile> {
+    return this.op(() => this.loadFile(workspaceId, normalizeFileId(id)));
+  }
+
+  async getFileContent(workspaceId: string, id: string): Promise<FileContent> {
+    return this.op(async () => {
+      const file = await this.getFile(workspaceId, id);
+      const bytes = await this.blobStorage().get({ workspaceId, sha256: file.sha256 });
+      if (!bytes || blobSha256(bytes) !== file.sha256) {
+        throw new MemoryError(
+          'file_content_unavailable',
+          bytes
+            ? 'The stored content of this File is damaged: it no longer matches its hash. Add the original again to repair it.'
+            : 'The content of this File is missing from storage. Add the original again to restore it.',
+          { id: file.id, sha256: file.sha256 },
+        );
+      }
+      return { file, bytes };
+    });
+  }
+
+  async getFileText(
+    workspaceId: string,
+    id: string,
+    options: FileTextOptions = {},
+  ): Promise<FileText> {
+    return this.op(async () => {
+      const file = await this.getFile(workspaceId, id);
+      if (!isTextMimeType(file.mimeType)) {
+        throw new MemoryError(
+          'validation_failed',
+          `This File is ${file.mimeType}, which cannot be read as text.`,
+          { field: 'file_id', mimeType: file.mimeType },
+        );
+      }
+      const { bytes } = await this.getFileContent(workspaceId, id);
+      return { file, ...readFileText(bytes, options) };
+    });
+  }
+
+  async listFiles(workspaceId: string, options: FileListOptions = {}): Promise<FileListResult> {
+    return this.op(async () => {
+      const { find, page } = fileFindFromOptions(options);
+      return page(await this.fileStorage().findFiles(workspaceId, find));
+    });
+  }
+
+  async archiveFile(
+    workspaceId: string,
+    actor: Actor,
+    input: { fileId: string; reason: string },
+  ): Promise<WorkspaceFile> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      const id = normalizeFileId(input?.fileId);
+      const reason = normalizeReason(input?.reason, true)!;
+      return this.write(workspaceId, async (now) => {
+        const file = await this.loadFile(workspaceId, id);
+        this.assertFileNotArchived(file);
+        const archive = {
+          archivedAt: now,
+          archivedByAgentConnectionId: actor.agentConnectionId,
+          archivedByName: actor.name,
+          archivedByUserId: actor.userId,
+          archivedReason: reason,
+        };
+        await this.fileStorage().setFileArchive(workspaceId, id, archive);
+        return { ...file, ...archive };
+      });
+    });
+  }
+
+  async unarchiveFile(
+    workspaceId: string,
+    actor: Actor,
+    input: { fileId: string },
+  ): Promise<WorkspaceFile> {
+    return this.op(async () => {
+      await this.authorize(workspaceId, actor);
+      const id = normalizeFileId(input?.fileId);
+      return this.write(workspaceId, async () => {
+        const file = await this.loadFile(workspaceId, id);
+        if (!file.archivedAt) {
+          throw new MemoryError(
+            'validation_failed',
+            `The File "${file.title ?? file.filename}" is not archived.`,
+            { field: 'file_id' },
+          );
+        }
+        const archive = {
+          archivedAt: null,
+          archivedByAgentConnectionId: null,
+          archivedByName: null,
+          archivedByUserId: null,
+          archivedReason: null,
+        };
+        await this.fileStorage().setFileArchive(workspaceId, id, archive);
+        return { ...file, ...archive };
+      });
+    });
+  }
+
+  // ----------------------------------------------------------- file citations
+
+  /** The record's active citation of the File, or null. */
+  private async citationOf(
+    workspaceId: string,
+    recordId: string,
+    fileId: string,
+  ): Promise<FileCitation | null> {
+    const found = await this.fileStorage().listFileCitations(workspaceId, { recordId, fileId });
+    return found[0] ?? null;
+  }
+
+  private async insertCitation(
+    actor: Actor,
+    record: MemoryRecord,
+    file: WorkspaceFile,
+    origin: FileCitationOrigin,
+    reason: string | null,
+    now: Date,
+  ): Promise<FileCitation> {
+    const citation: FileCitation = {
+      id: this.newId(),
+      workspaceId: record.workspaceId,
+      recordId: record.id,
+      fileId: file.id,
+      origin,
+      reason,
+      createdAt: now,
+      createdByAgentConnectionId: actor.agentConnectionId,
+      createdByName: actor.name,
+      createdByUserId: actor.userId,
+      removedAt: null,
+      removedByAgentConnectionId: null,
+      removedByName: null,
+      removedByUserId: null,
+      removedReason: null,
+    };
+    await this.fileStorage().insertFileCitation(citation);
+    return citation;
+  }
+
+  private async removeCitation(
+    actor: Actor,
+    citation: FileCitation,
+    reason: string,
+    now: Date,
+  ): Promise<FileCitation> {
+    const removed: FileCitation = {
+      ...citation,
+      removedAt: now,
+      removedByAgentConnectionId: actor.agentConnectionId,
+      removedByName: actor.name,
+      removedByUserId: actor.userId,
+      removedReason: reason,
+    };
+    await this.fileStorage().updateFileCitation(removed);
+    return removed;
+  }
+
+  /**
+   * Keep the citation behind a source's `fields.file_id` in step with it, in the
+   * same transaction. `previous` is the File it named before this write. A
+   * citation someone made by hand is left alone.
+   */
+  private async syncSourceFile(
+    workspaceId: string,
+    actor: Actor,
+    previous: string | null,
+    record: MemoryRecord,
+    now: Date,
+  ): Promise<void> {
+    const next = sourceFileId(record);
+    if (next === previous) return;
+    if (previous) {
+      const old = await this.citationOf(workspaceId, record.id, previous);
+      if (old?.origin === 'source_field') {
+        await this.removeCitation(actor, old, SOURCE_FILE_CHANGED_REASON, now);
+      }
+    }
+    if (!next) return;
+    const file = await this.loadFile(workspaceId, next, 'fields.file_id');
+    this.assertFileNotArchived(file);
+    if (!(await this.citationOf(workspaceId, record.id, next))) {
+      await this.insertCitation(actor, record, file, 'source_field', null, now);
+    }
+  }
+
+  async citeFile(workspaceId: string, actor: Actor, input: FileCiteInput): Promise<FileCiteResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      const recordId = await this.recordId(workspaceId, input?.recordId, 'id');
+      const fileId = normalizeFileId(input?.fileId);
+      const reason = normalizeReason(input?.reason, false);
+      const result = await this.write(workspaceId, async (now) => {
+        const record = await this.loadRecord(workspaceId, recordId);
+        this.assertNotArchived(record);
+        const file = await this.loadFile(workspaceId, fileId);
+        this.assertFileNotArchived(file);
+        const existing = await this.citationOf(workspaceId, recordId, fileId);
+        const citation =
+          existing ?? (await this.insertCitation(actor, record, file, 'cited', reason, now));
+        return { citation, file, record, created: !existing };
+      });
+      return { ...result, record: await this.present(workspaceId, result.record) };
+    });
+  }
+
+  async unciteFile(
+    workspaceId: string,
+    actor: Actor,
+    input: { recordId: string; fileId: string; reason: string },
+  ): Promise<FileCitationResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      const recordId = await this.recordId(workspaceId, input?.recordId, 'id');
+      const fileId = normalizeFileId(input?.fileId);
+      const reason = normalizeReason(input?.reason, true)!;
+      const result = await this.write(workspaceId, async (now) => {
+        const record = await this.loadRecord(workspaceId, recordId);
+        this.assertNotArchived(record);
+        // An archived File can be let go of: that is how lint is answered.
+        const file = await this.loadFile(workspaceId, fileId);
+        const existing = await this.citationOf(workspaceId, recordId, fileId);
+        if (!existing) {
+          throw new MemoryError('not_found', 'This record does not cite that File.', {
+            field: 'file_id',
+          });
+        }
+        if (sourceFileId(record) === fileId) {
+          throw new MemoryError(
+            'validation_failed',
+            'This source names the File in fields.file_id. Change or clear that field instead.',
+            { field: 'fields.file_id' },
+          );
+        }
+        return { citation: await this.removeCitation(actor, existing, reason, now), file, record };
+      });
+      return { ...result, record: await this.present(workspaceId, result.record) };
+    });
+  }
+
+  async listFileCitations(
+    workspaceId: string,
+    fileId: string,
+    options: FileCitationsOptions = {},
+  ): Promise<FileCitations> {
+    return this.op(async () => {
+      const includeArchived = optionalFlag(options.includeArchived, 'include_archived');
+      const file = await this.getFile(workspaceId, fileId);
+      const all = await this.fileStorage().listFileCitations(workspaceId, { fileId: file.id });
+      const records = await this.recordsById(
+        workspaceId,
+        all.map(({ recordId }) => recordId),
+        includeArchived,
+      );
+      const visible = all.filter(({ recordId }) => records.has(recordId));
+      const listed = visible.slice(0, WORKSPACE_FILE_LIMITS.citationsMax);
+      const names = await this.graphRecords(
+        workspaceId,
+        new Set(listed.map(({ recordId }) => records.get(recordId)!)),
+        await this.graphContext(workspaceId),
+      );
+      return {
+        file,
+        total: visible.length,
+        citations: listed.map((citation) => ({ citation, record: names.get(citation.recordId)! })),
+        truncated: visible.length > listed.length,
+      };
+    });
+  }
+
+  async listRecordFiles(workspaceId: string, rawId: string): Promise<RecordFile[]> {
+    return this.op(async () => {
+      this.fileStorage();
+      const id = await this.recordId(workspaceId, rawId, 'id');
+      await this.loadRecord(workspaceId, id);
+      return this.recordFiles(workspaceId, id);
+    });
+  }
+
+  /** The Files a record cites. None when the backend has no Files. */
+  private async recordFiles(workspaceId: string, recordId: string): Promise<RecordFile[]> {
+    const citations = (await this.db.listFileCitations?.(workspaceId, { recordId })) ?? [];
+    const files = await this.filesById(
+      workspaceId,
+      citations.map(({ fileId }) => fileId),
+    );
+    return citations.map((citation) => ({ citation, file: files.get(citation.fileId)! }));
+  }
+
+  /** Files by id, archived included, in chunks that stay under a database's bind limit. */
+  private async filesById(
+    workspaceId: string,
+    ids: readonly string[],
+  ): Promise<Map<string, WorkspaceFile>> {
+    const unique = [...new Set(ids)];
+    const out = new Map<string, WorkspaceFile>();
+    for (let start = 0; start < unique.length; start += LOCAL_ID_LIST_MAX) {
+      for (const file of await this.fileStorage().findFiles(workspaceId, {
+        ids: unique.slice(start, start + LOCAL_ID_LIST_MAX),
+        includeArchived: true,
+      })) {
+        out.set(file.id, file);
+      }
+    }
+    return out;
+  }
+
+  /** Record id to the archived Files it cites, for lint. */
+  private async archivedCitedFiles(workspaceId: string): Promise<Map<string, WorkspaceFile[]>> {
+    const citations = (await this.db.listFileCitations?.(workspaceId, {})) ?? [];
+    const files = await this.filesById(
+      workspaceId,
+      citations.map(({ fileId }) => fileId),
+    );
+    const out = new Map<string, WorkspaceFile[]>();
+    for (const { recordId, fileId } of citations) {
+      const file = files.get(fileId)!;
+      if (file.archivedAt) out.set(recordId, [...(out.get(recordId) ?? []), file]);
+    }
+    return out;
+  }
+
   // -------------------------------------------------------------- graph reads
 
   /** Hubs and containment. Pass `links` when every active link is already loaded. */
@@ -2418,6 +2884,7 @@ export class MemoryEngine {
       const live = all.filter((record) => record.archivedAt === null);
       const context = await this.graphContext(workspaceId, links);
       const views = await this.graphRecords(workspaceId, live, context);
+      const archivedFiles = await this.archivedCitedFiles(workspaceId);
       const records: LintRecord[] = [];
       for (const record of live) {
         const { targets, unresolved } = await this.resolveWikilinks(
@@ -2431,6 +2898,7 @@ export class MemoryEngine {
           view: views.get(record.id)!,
           mentions: [...targets.keys()],
           unresolved,
+          archivedFiles: archivedFiles.get(record.id) ?? [],
         });
       }
       return buildLintReport({

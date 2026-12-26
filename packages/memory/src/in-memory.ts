@@ -9,6 +9,16 @@ import {
   type RecordQuery,
   type SprintQuery,
 } from './backend.js';
+import {
+  compareFiles,
+  fileCitationMatches,
+  fileMatches,
+  type FileCitation,
+  type FileCitationQuery,
+  type FileFind,
+  type WorkspaceFile,
+  type WorkspaceFileArchive,
+} from './files.js';
 import { parseSearchQuery, scoreText } from './search-query.js';
 import type { MemoryHub, MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from './types.js';
 
@@ -19,6 +29,8 @@ interface State {
   sprints: Map<string, MemorySprint>;
   /** Knowledge Hubs by `<workspace id>:<record id>`. */
   hubs: Map<string, MemoryHub>;
+  files: Map<string, WorkspaceFile>;
+  citations: Map<string, FileCitation>;
   /** Next record number per workspace. */
   counters: Map<string, number>;
 }
@@ -30,6 +42,8 @@ function emptyState(): State {
     links: new Map(),
     sprints: new Map(),
     hubs: new Map(),
+    files: new Map(),
+    citations: new Map(),
     counters: new Map(),
   };
 }
@@ -224,6 +238,72 @@ export class InMemoryBackend implements MemoryBackend {
     return [...this.state.hubs.values()]
       .filter((hub) => hub.workspaceId === workspaceId)
       .sort(compareHubs)
+      .map(copy);
+  }
+
+  getFile(workspaceId: string, id: string): WorkspaceFile | null {
+    const found = this.state.files.get(id);
+    return found?.workspaceId === workspaceId ? copy(found) : null;
+  }
+
+  getFileByHash(workspaceId: string, sha256: string): WorkspaceFile | null {
+    for (const file of this.state.files.values()) {
+      if (file.workspaceId === workspaceId && file.sha256 === sha256) return copy(file);
+    }
+    return null;
+  }
+
+  insertFile(file: WorkspaceFile): void {
+    if (this.state.files.has(file.id) || this.getFileByHash(file.workspaceId, file.sha256)) {
+      throw new Error(`duplicate file ${file.id}`);
+    }
+    this.state.files.set(file.id, copy(file));
+  }
+
+  setFileArchive(workspaceId: string, id: string, archive: WorkspaceFileArchive): void {
+    const found = this.getFile(workspaceId, id);
+    if (!found) return;
+    this.state.files.set(id, {
+      ...found,
+      archivedAt: archive.archivedAt,
+      archivedByAgentConnectionId: archive.archivedByAgentConnectionId,
+      archivedByName: archive.archivedByName,
+      archivedByUserId: archive.archivedByUserId ?? null,
+      archivedReason: archive.archivedReason,
+    });
+  }
+
+  findFiles(workspaceId: string, find: FileFind): WorkspaceFile[] {
+    return [...this.state.files.values()]
+      .filter((file) => file.workspaceId === workspaceId && fileMatches(file, find))
+      .sort(compareFiles)
+      .slice(0, find.limit)
+      .map(copy);
+  }
+
+  insertFileCitation(citation: FileCitation): void {
+    const { workspaceId, recordId, fileId } = citation;
+    if (!this.getRecord(workspaceId, recordId) || !this.getFile(workspaceId, fileId)) {
+      throw new Error('a citation needs a record and a file in its workspace');
+    }
+    if (this.listFileCitations(workspaceId, { recordId, fileId }).length > 0) {
+      throw new Error(`duplicate citation of ${fileId} by ${recordId}`);
+    }
+    this.state.citations.set(citation.id, copy(citation));
+  }
+
+  updateFileCitation(citation: FileCitation): void {
+    this.state.citations.set(citation.id, copy(citation));
+  }
+
+  listFileCitations(workspaceId: string, query: FileCitationQuery = {}): FileCitation[] {
+    return [...this.state.citations.values()]
+      .filter((item) => item.workspaceId === workspaceId && fileCitationMatches(item, query))
+      .sort(
+        (left, right) =>
+          left.createdAt.getTime() - right.createdAt.getTime() ||
+          (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+      )
       .map(copy);
   }
 }

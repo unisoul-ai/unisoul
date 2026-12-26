@@ -19,6 +19,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Awaitable, MemoryBackend } from './backend.js';
+import { MemoryBlobStore, blobSha256, type BlobStore } from './blob-store.js';
+import { fileMatches, type FileCitation, type FileFind, type WorkspaceFile } from './files.js';
 import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { hasUnlinkedKnowledge, listActiveWork } from './hubs.js';
 import { LocalMemoryStore } from './store.js';
@@ -57,6 +59,11 @@ export interface MemoryConformanceOptions {
    * `listHubs`). Default true; pass false for a backend that has none yet.
    */
   hubs?: boolean;
+  /**
+   * Check File and citation storage (`getFile` to `listFileCitations`). Default
+   * true; pass false for a backend that has none yet.
+   */
+  files?: boolean;
   describe: (name: string, fn: () => void) => void;
   it: (name: string, fn: () => Promise<void>) => void;
 }
@@ -1733,5 +1740,356 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         assert.equal((await store.getSummary({ hub: 'exclude', includeArchived: true })).total, 6);
       });
     }
+
+    // -------------------------------------------------------------------- Files
+
+    if (options.files !== false) {
+      let made = 0;
+      const fileOf = (c: Context, values: Partial<WorkspaceFile> = {}): WorkspaceFile => {
+        made += 1;
+        return {
+          id: randomUUID(),
+          workspaceId: c.workspaceId,
+          filename: `file-${made}.txt`,
+          mimeType: 'text/plain',
+          sizeBytes: 5,
+          sha256: blobSha256(Buffer.from(`file ${made}`)),
+          sourceUrl: null,
+          title: null,
+          summary: null,
+          tags: [],
+          createdAt: at(made),
+          createdByAgentConnectionId: c.agentId,
+          createdByName: 'Claude',
+          createdByUserId: null,
+          archivedAt: null,
+          archivedByAgentConnectionId: null,
+          archivedByName: null,
+          archivedByUserId: null,
+          archivedReason: null,
+          ...values,
+        };
+      };
+      const citationOf = (
+        record: MemoryRecord,
+        file: WorkspaceFile,
+        values: Partial<FileCitation> = {},
+      ): FileCitation => ({
+        id: randomUUID(),
+        workspaceId: record.workspaceId,
+        recordId: record.id,
+        fileId: file.id,
+        origin: 'cited',
+        reason: 'p. 2',
+        createdAt: at(600),
+        createdByAgentConnectionId: null,
+        createdByName: 'Claude',
+        createdByUserId: null,
+        removedAt: null,
+        removedByAgentConnectionId: null,
+        removedByName: null,
+        removedByUserId: null,
+        removedReason: null,
+        ...values,
+      });
+      const normalizeFile = (file: WorkspaceFile | null) =>
+        file && {
+          ...file,
+          createdByUserId: file.createdByUserId ?? null,
+          archivedByUserId: file.archivedByUserId ?? null,
+        };
+      const normalizeCitation = (citation: FileCitation) => ({
+        ...citation,
+        createdByUserId: citation.createdByUserId ?? null,
+        removedByUserId: citation.removedByUserId ?? null,
+      });
+      const insertFiles = (c: Context, files: WorkspaceFile[]) =>
+        c.backend.transaction(files[0]!.workspaceId, async (tx) => {
+          for (const file of files) await tx.insertFile!(file);
+        });
+
+      test('stores Files and changes only their archive columns', async (c) => {
+        const { backend, workspaceId, otherWorkspaceId } = c;
+        for (const method of [
+          'getFile',
+          'getFileByHash',
+          'insertFile',
+          'setFileArchive',
+          'findFiles',
+          'insertFileCitation',
+          'updateFileCitation',
+          'listFileCitations',
+        ] as const) {
+          assert.equal(typeof backend[method], 'function', `the backend has no ${method}`);
+        }
+        const file = fileOf(c, {
+          filename: 'Café plan.csv',
+          mimeType: 'text/csv',
+          sizeBytes: 26_214_400,
+          sourceUrl: 'https://example.com/plan.csv',
+          title: 'Plan',
+          summary: 'Line one\nLine two',
+          tags: ['alpha', 'beta'],
+        });
+        await insertFiles(c, [file]);
+        assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, file.id)), file);
+        assert.deepEqual(
+          normalizeFile(await backend.getFileByHash!(workspaceId, file.sha256)),
+          file,
+        );
+        assert.equal(await backend.getFile!(otherWorkspaceId, file.id), null);
+        assert.equal(await backend.getFileByHash!(otherWorkspaceId, file.sha256), null);
+        assert.equal(await backend.getFile!(workspaceId, randomUUID()), null);
+
+        const archive = {
+          archivedAt: at(700),
+          archivedByAgentConnectionId: c.agentId,
+          archivedByName: 'Claude',
+          archivedByUserId: null,
+          archivedReason: 'Old',
+        };
+        const setArchive = (ws: string, values: typeof archive | Record<string, null>) =>
+          backend.transaction(ws, async (tx) => {
+            // A whole File with other details: they must not be written.
+            const next = { ...fileOf(c, { filename: 'other.txt' }), ...values };
+            await tx.setFileArchive!(ws, file.id, next);
+          });
+        await setArchive(otherWorkspaceId, archive);
+        assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, file.id)), file);
+        await setArchive(workspaceId, archive);
+        assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, file.id)), {
+          ...file,
+          ...archive,
+        });
+        await setArchive(workspaceId, {
+          archivedAt: null,
+          archivedByAgentConnectionId: null,
+          archivedByName: null,
+          archivedReason: null,
+        });
+        assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, file.id)), file);
+      });
+
+      test('keeps one File per hash in a workspace, and rolls Files back', async (c) => {
+        const file = fileOf(c);
+        await insertFiles(c, [file]);
+        await assert.rejects(insertFiles(c, [fileOf(c, { sha256: file.sha256 })]));
+        await insertFiles(c, [
+          fileOf(c, {
+            sha256: file.sha256,
+            workspaceId: c.otherWorkspaceId,
+            createdByAgentConnectionId: null,
+          }),
+        ]);
+        const lost = fileOf(c);
+        await assert.rejects(
+          c.backend.transaction(c.workspaceId, async (tx) => {
+            await tx.insertFile!(lost);
+            throw new Error('stop');
+          }),
+          /stop/,
+        );
+        assert.equal(await c.backend.getFile!(c.workspaceId, lost.id), null);
+      });
+
+      test('finds Files the way fileMatches defines, newest first', async (c) => {
+        const same = at(900);
+        const files = [
+          fileOf(c, { filename: 'Report.pdf', mimeType: 'application/pdf', tags: ['q3'] }),
+          fileOf(c, { title: 'ÉTUDE of churn', tags: ['q3', 'churn'], createdAt: same }),
+          fileOf(c, { summary: '100% of_users', createdAt: same }),
+          fileOf(c, { sourceUrl: 'https://example.com/Report', createdAt: same }),
+          fileOf(c, { mimeType: 'image/png', archivedAt: at(901), archivedByName: 'Claude' }),
+        ];
+        await insertFiles(c, files);
+        await insertFiles(c, [
+          fileOf(c, { workspaceId: c.otherWorkspaceId, createdByAgentConnectionId: null }),
+        ]);
+        const order = (left: WorkspaceFile, right: WorkspaceFile) =>
+          right.createdAt.getTime() - left.createdAt.getTime() || (left.id < right.id ? 1 : -1);
+        const finds: FileFind[] = [
+          {},
+          { includeArchived: true },
+          { limit: 2 },
+          { tag: 'q3' },
+          { tag: 'q3', limit: 1 },
+          { tag: 'q' },
+          { mimeType: 'text/plain' },
+          { mimeType: 'image/*', includeArchived: true },
+          { terms: ['report'] },
+          { terms: ['étude', 'churn'] },
+          // Wildcards of a database's LIKE are ordinary characters here.
+          { terms: ['0% of_u'] },
+          { terms: ['%'] },
+          { ids: [files[0]!.id, files[4]!.id, randomUUID()], includeArchived: true },
+          { ids: [] },
+          ...files.map((after) => ({ after, includeArchived: true })),
+          { after: files[2]!, limit: 1, terms: ['e'] },
+        ];
+        for (const find of finds) {
+          assert.deepEqual(
+            (await c.backend.findFiles!(c.workspaceId, find)).map(({ id }) => id),
+            files
+              .filter((file) => fileMatches(file, find))
+              .sort(order)
+              .slice(0, find.limit)
+              .map(({ id }) => id),
+            JSON.stringify(find),
+          );
+        }
+      });
+
+      test('stores citations and lists them from either end', async (c) => {
+        const { backend, workspaceId, otherWorkspaceId } = c;
+        const [one, two] = [await c.insert(), await c.insert()];
+        const [report, data] = [fileOf(c), fileOf(c)];
+        await insertFiles(c, [report, data]);
+        const add = (citation: FileCitation) =>
+          backend.transaction(citation.workspaceId, async (tx) => {
+            await tx.insertFileCitation!(citation);
+          });
+        const list = async (query?: Parameters<NonNullable<typeof backend.listFileCitations>>[1]) =>
+          (await backend.listFileCitations!(workspaceId, query)).map(normalizeCitation);
+        const later = citationOf(one!, report!, {
+          createdAt: at(602),
+          createdByAgentConnectionId: c.agentId,
+        });
+        const first = citationOf(two!, report!, { createdAt: at(601), origin: 'source_field' });
+        const other = citationOf(one!, data!, { createdAt: at(603), reason: null });
+        for (const citation of [later, first, other]) await add(citation);
+        assert.deepEqual(await list(), [first, later, other]);
+        assert.deepEqual(await list({ fileId: report!.id }), [first, later]);
+        assert.deepEqual(await list({ recordId: one!.id }), [later, other]);
+        assert.deepEqual(await list({ recordId: one!.id, fileId: data!.id }), [other]);
+        assert.deepEqual(await backend.listFileCitations!(otherWorkspaceId), []);
+
+        // One active citation per pair; a removed one leaves room for another.
+        await assert.rejects(add(citationOf(one!, report!)));
+        await assert.rejects(add(citationOf(one!, fileOf(c))));
+        const removed = {
+          ...later,
+          removedAt: at(604),
+          removedByName: 'Claude',
+          removedReason: 'Wrong file',
+        };
+        await backend.transaction(workspaceId, async (tx) => {
+          await tx.updateFileCitation!(removed);
+        });
+        assert.deepEqual(await list({ fileId: report!.id }), [first]);
+        assert.deepEqual(await list({ fileId: report!.id, activeOnly: false }), [first, removed]);
+        await add(citationOf(one!, report!, { createdAt: at(605) }));
+        assert.equal((await list({ fileId: report!.id })).length, 2);
+      });
+
+      test('runs Files and citations end to end on the engine', async (c) => {
+        const store = new LocalMemoryStore(c.backend, {
+          workspaceId: c.workspaceId,
+          defaultActor: { name: 'Claude', agentConnectionId: c.agentId },
+          blobs: new MemoryBlobStore(),
+        });
+        const input = { filename: 'notes.md', mimeType: 'text/markdown', content: '# Notes' };
+        const added = await Promise.all([store.addFile(input), store.addFile(input)]);
+        assert.deepEqual(added.map(({ created }) => created).sort(), [false, true]);
+        const { file } = added[0]!;
+        assert.equal(file.id, added[1]!.file.id);
+        assert.equal((await store.getFileText(file.id)).text, '# Notes');
+        const source = await store.commitChange({
+          change: {
+            kind: 'create',
+            type: 'source',
+            title: 'Meeting notes',
+            fields: { file_id: file.id },
+          },
+        });
+        const [cited] = await store.listRecordFiles(source.record.id);
+        assert.equal(cited!.citation.origin, 'source_field');
+        await store.archiveFile({ fileId: file.id, reason: 'Old' });
+        assert.deepEqual((await store.listFiles()).items, []);
+        assert.equal((await store.listFileCitations(file.id)).total, 1);
+        assert.equal((await store.lint()).counts.broken_citation, 1);
+      });
+    }
+  });
+}
+
+export interface BlobStoreConformanceOptions {
+  /** Shown in test names. */
+  name: string;
+  /** A store for one test. Every test uses its own workspace ids. */
+  make: () => Awaitable<BlobStore>;
+  describe: (name: string, fn: () => void) => void;
+  it: (name: string, fn: () => Promise<void>) => void;
+}
+
+/** Register the conformance tests for one BlobStore. */
+export function runBlobStoreConformance(options: BlobStoreConformanceOptions): void {
+  const { describe, it } = options;
+  const bytes = Uint8Array.from([0, 255, 13, 10, 128, 0]);
+  const refOf = (content: Uint8Array) => ({
+    workspaceId: randomUUID(),
+    sha256: blobSha256(content),
+  });
+  const same = (left: Uint8Array | null, right: Uint8Array) =>
+    assert.deepEqual(left && [...left], [...right]);
+
+  describe(`blob store conformance (${options.name})`, () => {
+    it('returns the bytes it was given, and copies of them', async () => {
+      const store = await options.make();
+      const ref = refOf(bytes);
+      assert.equal(await store.get(ref), null);
+      assert.equal(await store.has(ref), false);
+      const given = Uint8Array.from(bytes);
+      await store.put(ref, given);
+      given.fill(7);
+      const read = (await store.get(ref))!;
+      same(read, bytes);
+      read.fill(7);
+      same(await store.get(ref), bytes);
+      assert.equal(await store.has(ref), true);
+    });
+
+    it('takes the same blob again, also at the same time', async () => {
+      const store = await options.make();
+      const ref = refOf(bytes);
+      await Promise.all([store.put(ref, bytes), store.put(ref, bytes), store.put(ref, bytes)]);
+      await store.put(ref, bytes);
+      same(await store.get(ref), bytes);
+    });
+
+    it('keeps workspaces apart', async () => {
+      const store = await options.make();
+      const ref = refOf(bytes);
+      await store.put(ref, bytes);
+      const other = { ...ref, workspaceId: randomUUID() };
+      assert.equal(await store.has(other), false);
+      assert.equal(await store.get(other), null);
+    });
+
+    it('refuses bytes that do not match the address, and addresses that are not one', async () => {
+      const store = await options.make();
+      const ref = refOf(bytes);
+      await assert.rejects(async () => store.put(ref, Uint8Array.from([1])));
+      assert.equal(await store.has(ref), false);
+      for (const bad of [
+        { ...ref, workspaceId: '..' },
+        { ...ref, sha256: '../../etc/passwd' },
+        { ...ref, sha256: ref.sha256.toUpperCase() + '/' },
+      ]) {
+        await assert.rejects(async () => store.put(bad, bytes));
+        await assert.rejects(async () => store.get(bad));
+        await assert.rejects(async () => store.has(bad));
+      }
+    });
+
+    it('deletes a blob, when it can delete', async () => {
+      const store = await options.make();
+      if (!store.delete) return;
+      const ref = refOf(bytes);
+      await store.put(ref, bytes);
+      await store.delete(ref);
+      await store.delete(ref);
+      assert.equal(await store.has(ref), false);
+      assert.equal(await store.get(ref), null);
+    });
   });
 }
