@@ -94,7 +94,7 @@ describe('unisoul init and validate', () => {
     expect((await run(['frobnicate'])).code).toBe(2);
     expect((await run(['--nope'])).code).toBe(2);
     expect((await run(['--help'])).code).toBe(0);
-    expect((await run(['--version'])).stdout).toBe('0.3.5\n');
+    expect((await run(['--version'])).stdout).toBe('0.3.6\n');
   });
 
   it('reports the version in package.json', async () => {
