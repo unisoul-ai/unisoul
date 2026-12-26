@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.6 - 2026-12-26
+
+- **Derived Knowledge vs Project space (#53).** Every record now carries a derived `space` (`'knowledge'` or `'project'`) on read, with optional explicit override via `fields.space` for non-project/task types. `search` and `getSummary` accept `space: 'knowledge' | 'project'`; without `space`, results are unchanged. New exports: `deriveMemorySpace`, `isMemorySpace`, `MEMORY_SPACES`.
+- **Per-hub topic index (#53).** New `getHubIndex` / `memory` `action=hub_index` returns the Knowledge pages linked to a Knowledge Hub, grouped by type and topic (plus linked projects). New exports: `hubIndexView`, `hubIndexMarkdown`.
+- **Wikilinks, aliases, and Knowledge types (#54).** `[[Title]]`, `[[#12]]`, `[[KEY-12]]`, and `[[target|label]]` in record bodies sync derived `mentions` links inside the write transaction, returning missing or ambiguous targets in `unresolvedLinks` / `unresolved_links`. Records support up to 10 `aliases`. Added Knowledge record types `person`, `concept`, and `source`, plus link types `references` and `supersedes` (with cycle rejection). Use `MEMORY_MANUAL_LINK_TYPES` for write tools since `mentions` is derived-only.
+- **Graph reads and wiki lint (#54).** Added `memory` actions `backlinks`, `neighbours`, `graph`, `path`, and `lint` (read-only checks for `superseded_active`, `superseded_linked`, `broken_link`, `orphan_page`, `empty_page`, and `stale_page`). `MemoryStore` adds `getBacklinks`, `getGraph`, `getPath`, and `lint`. Optional `MemoryBackend.findRecordsByName` accelerates wikilink lookup.
+- **SQLite schema 4 (#54).** Opening a local SQLite database upgrades it to schema 4 (widened type/link CHECKs and `aliases` column) in one transaction. An older version cannot open an upgraded file afterwards.
+
 ## 0.3.5 - 2026-12-26
 
 - **Knowledge Hubs kept apart from other records (#50).** Every search hit has `isCompanyHub`, and `memory` `action=search` items carry `is_company_hub`, as `get` already does. `search` and `getSummary` take `hub: 'exclude' | 'only'`; on search it applies before paging, so pages stay full. With `hub`, the summary (`total`, `byType`, `byStatus`, the project list and each project's `taskCount`) covers the workspace without its hubs, or only its hubs. Any other value fails with `validation_failed` on field `hub`.

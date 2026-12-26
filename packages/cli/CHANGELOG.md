@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6 - 2026-12-26
+
+- Uses `@unisoul-ai/mcp-local` and `@unisoul-ai/memory` 0.3.6 (see those changelogs). Opening `memory.db` upgrades it to schema 4.
+
 ## 0.3.5 - 2026-12-26
 
 - **`unisoul schema` (#51).** Prints the rules that tell Agents when to read Knowledge, update Projects and write back, as a Markdown block between `<!-- unisoul:schema:start -->` and `<!-- unisoul:schema:end -->`. `--write <dir>` inserts or replaces only that block in `AGENTS.md` and/or `CLAUDE.md`; text outside the markers is never changed, and running it again changes nothing until the rules do. `--client` picks `agents` (default), `cursor`, `claude` or `all`. `--hosted` uses the hosted connector's tool names. `--check` writes nothing and exits 1 when the block is missing or out of date. Broken markers and files that are not UTF-8 are refused before anything is written.

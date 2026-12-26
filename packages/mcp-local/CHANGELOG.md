@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6 - 2026-12-26
+
+- Uses `@unisoul-ai/memory` 0.3.6: derived `space` (`knowledge` vs `project`), per-hub `hub_index`, wikilinks (`mentions`), `aliases`, `person`/`concept`/`source` types, `references`/`supersedes` links, and `backlinks`, `neighbours`, `graph`, `path`, and `lint` actions (see that changelog). Opening `memory.db` upgrades it to schema 4.
+
 ## 0.3.5 - 2026-12-26
 
 - **Instructions open with the workspace rules (#51).** The server instructions start with the lead block and the full rules from `@unisoul-ai/memory`, so hosts that cut long instructions still show them. They replace the "Shared memory" paragraph and the separate Knowledge Hub line.
