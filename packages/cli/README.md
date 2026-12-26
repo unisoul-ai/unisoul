@@ -94,23 +94,56 @@ unisoul memory import --vault ./memory-vault
 unisoul memory import --vault ./memory-vault --apply --reason "Reviewed local edits"
 ```
 
-Export writes plaintext into a new or empty directory. Keep it private if your memory contains personal or sensitive information. Each record uses its ID as the filename. Project records and their children sit in `project-<id>` folders. Front matter carries the ID, revision, ref, type, title, status, tags, aliases (the current ref), fields and links. The Markdown body preserves your text and adds a generated wikilink footer for linked records.
+Export writes plaintext into a new or empty directory. Keep it private if your memory contains personal or sensitive information. A vault has three folders, one for each pillar of the workspace:
 
-Import previews creates, updates and unchanged files. With `--apply`, up to 100 changes commit in one batch. Existing records must match their stored revision before edits can apply. Edit the title, status, tags, fields or body, leaving the generated footer and record metadata intact. Use the usual memory commands to change links, parents or archive status. A task takes the statuses of the project it is in, including ones you add to that project's `fields.statuses` in the same import. To swap a status that tasks still use for a new one, import twice: add the new status and move the tasks, then remove the old one. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
+```text
+files/                        raw sources: the bytes of every File
+  manifest.json               their details, hashes and archive state
+knowledge/
+  <id>.md                     Knowledge Hubs and every other Knowledge record
+  <hub>/index.md              a generated index of each hub, linked to its pages
+projects/
+  <project>/<id>.md           a project with its tasks, and its notes and decisions
+  <project>/sprints/<sprint>.md
+  <id>.md                     tasks, and notes marked as project work, that are in no project
+  sprints/<sprint>.md         sprints that are not of one project
+other/<id>.md                 records whose space the store does not say (the local store always does)
+```
 
-For a new note, create a Markdown file at the vault root with front matter like this. Put it in an existing `project-<id>` folder to assign it to that project.
+A record is in exactly one folder, chosen by its space (Knowledge or Project), so a person, concept or source is in `knowledge/` even when a project contains it. Folders are named after the title or the hub's slug. When two share a name, both get the start of their ID.
+
+**Records.** Front matter carries the ID, revision, ref, type, title, status, tags, aliases (the current ref, then the record's own), fields and links, and for the records that have them `hub`, `sprint` and `files` (the Files it cites). The Markdown body keeps your text and wikilinks and adds a generated wikilink footer for linked records.
+
+**Files.** `manifest.json` lists each File with its `path` in the folder, `id`, `sha256`, `size_bytes`, `filename`, `mime_type`, `source_url`, `title`, `summary`, `tags`, `created_at`, `created_by` and `archived` (null, or `at`, `by` and `reason`). Files that share a name get the start of their hash in `path`, and characters some systems refuse become `_`. `filename` is always the real name.
+
+Import previews its changes. With `--apply`, up to 100 record and sprint changes commit in one batch.
+
+- **Edits.** Existing records must match their stored revision. Edit the title, status, tags, aliases, fields or body, leaving the generated footer and other metadata intact. In a sprint file, edit the name, slug, goal, dates or position. Use the usual memory commands to change links, parents, hubs, sprint status or archive status. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
+- **Task statuses.** A task takes the statuses of the project it is in, including ones you add to that project's `fields.statuses` in the same import. To swap a status that tasks still use for a new one, import twice: add the new status and move the tasks, then remove the old one.
+- **Files never change.** Content that does not match its `sha256` stops the import before anything is written. A File the workspace has, by hash, is used as it is: import only sets its archive state to the vault's, and restores content that is missing or damaged. Any other File in the manifest is added, with a new ID and date. Files in the folder that are not in the manifest are ignored and listed as a note; add them with the `memory_write` tool's `add_file`.
+- **Citations.** Import adds citations that a record's `files` lists and the workspace does not have, and never removes one. A source's `fields.file_id` is pointed at the File with the same content in this workspace. An archived record or File cannot get a new citation; that is a note.
+- **Order.** Files are added first, then the records in one batch, then citations, then Files are archived. If a later step fails, the earlier ones stay. Export again before you retry, so that new records are not created twice.
+
+For a new page, create a Markdown file in `knowledge/` with front matter like this. Put a new task, note or decision in the folder of an existing project to assign it to that project.
 
 ```markdown
 ---
 type: note
 title: Example note
 tags: [example]
+files:
+  - path: files/report.pdf
+    reason: p. 12
 ---
 
 This is the note body.
 ```
 
-A file without an ID creates a new record on each apply. After applying new files, export to a fresh directory to get their IDs before the next import. Import reads only the root and its direct project folders, skips symlinks and limits each file to 1 MiB. Keep the vault directory stable while the CLI runs. This workflow edits the originating local database and does not restore IDs or links into another database.
+A file without an ID creates a new record on each apply. After applying new files, export to a fresh directory to get their IDs before the next import. Import skips symlinks and limits each Markdown file to 1 MiB. Keep the vault directory stable while the CLI runs.
+
+This workflow edits the originating local database. It does not restore records, their IDs or their links into another database. Files are the exception: a vault with only its `files/` folder imports into any workspace.
+
+**Older vaults.** Before the three folders, export wrote records at the root and in `project-<id>/` folders. Import still reads those as it did, also next to the new folders. They do not list a record's own aliases or citations, so an import from one leaves both alone, and a new file at the root still becomes a new record.
 
 ### Agent Handoff
 

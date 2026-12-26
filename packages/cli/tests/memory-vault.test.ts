@@ -83,8 +83,8 @@ describe('memory vault through the CLI executable', () => {
     ).record;
     const note = json('add', 'note', 'Archived example').record;
     json('archive', note.id, '--reason', 'Fixture');
-    expect(json('export', '--vault', 'vault')).toEqual({ exported: 3 });
-    const file = join(root, 'vault', 'project-' + project.id, task.id + '.md');
+    expect(json('export', '--vault', 'vault')).toEqual({ exported: 3, files: 0 });
+    const file = join(root, 'vault', 'projects', 'synthetic-project', task.id + '.md');
     const markdown = readFileSync(file, 'utf8');
     expect(markdown).toContain('aliases:');
     expect(markdown).toContain('priority: high');
@@ -116,7 +116,7 @@ describe('memory vault through the CLI executable', () => {
       'Two lines\nwith a linked project.',
     ).record;
     json('export', '--vault', 'vault');
-    const name = join('project-' + project.id, task.id + '.md');
+    const name = join('projects', 'synthetic-project', task.id + '.md');
     const file = join(root, 'vault', name);
     const original = readFileSync(file, 'utf8');
     expect(original).toContain('[[' + project.id + ']]');
@@ -141,7 +141,7 @@ describe('memory vault through the CLI executable', () => {
   it('normalizes CRLF in unlinked records and new files', () => {
     const note = json('add', 'note', 'Unlinked note', '--body', 'First line\nSecond line').record;
     json('export', '--vault', 'vault');
-    const name = note.id + '.md';
+    const name = join('knowledge', note.id + '.md');
     const file = join(root, 'vault', name);
     const original = readFileSync(file, 'utf8');
     writeFileSync(file, original.replace(/\r?\n/g, '\r\n'));
@@ -174,7 +174,7 @@ describe('memory vault through the CLI executable', () => {
     mkdirSync(parent);
     symlinkSync(parent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
     const vault = join(linkedParent, 'vault');
-    expect(json('export', '--vault', vault)).toEqual({ exported: 0 });
+    expect(json('export', '--vault', vault)).toEqual({ exported: 0, files: 0 });
     writeFileSync(join(vault, 'new.md'), '---\ntype: note\ntitle: Fixture\n---\nLocal text');
     expect(json('import', '--vault', vault)).toMatchObject({
       applied: false,
@@ -192,7 +192,7 @@ describe('memory vault through the CLI executable', () => {
 
   it('previews without creating a database and skips symlinks', () => {
     const vault = join(root, 'vault');
-    expect(json('export', '--vault', vault)).toEqual({ exported: 0 });
+    expect(json('export', '--vault', vault)).toEqual({ exported: 0, files: 0 });
     expect(existsSync(db)).toBe(false);
     writeFileSync(join(vault, 'new.md'), '---\ntype: note\ntitle: Fixture\n---\nLocal text');
     writeFileSync(join(root, 'outside.md'), 'Invalid outside file');
@@ -206,6 +206,9 @@ describe('memory vault through the CLI executable', () => {
       create: ['new.md'],
       update: [],
       unchanged: [],
+      cite: [],
+      files: { add: [], restore: [], archive: [], unarchive: [], unchanged: [] },
+      notes: [],
     });
     expect(existsSync(db)).toBe(false);
     expect(run('import', '--vault', vault, '--apply').stderr).toContain('reason is required');
@@ -232,7 +235,7 @@ describe('memory vault through the CLI executable', () => {
   it('checks revisions before applying a mixed batch and records an update reason', () => {
     const note = json('add', 'note', 'Original').record;
     json('export', '--vault', 'vault');
-    const file = join(root, 'vault', note.id + '.md');
+    const file = join(root, 'vault', 'knowledge', note.id + '.md');
     const edited = readFileSync(file, 'utf8').replace('title: Original', 'title: Edited');
     writeFileSync(file, edited);
     writeFileSync(
@@ -240,7 +243,7 @@ describe('memory vault through the CLI executable', () => {
       '---\ntype: note\ntitle: Fixture\n---\nLocal text',
     );
     const before = readFileSync(db);
-    expect(json('import', '--vault', 'vault').update).toEqual([note.id + '.md']);
+    expect(json('import', '--vault', 'vault').update).toEqual([join('knowledge', note.id + '.md')]);
     expect(readFileSync(db)).toEqual(before);
     json('update', note.id, '--title', 'Concurrent', '--revision', '1', '--reason', 'Another edit');
     expect(run('import', '--vault', 'vault', '--apply', '--reason', 'Stale edit').stderr).toContain(
@@ -252,7 +255,7 @@ describe('memory vault through the CLI executable', () => {
     expect(json('import', '--vault', 'vault', '--apply', '--reason', 'Import edit')).toMatchObject({
       applied: true,
       create: ['new.md'],
-      update: [note.id + '.md'],
+      update: [join('knowledge', note.id + '.md')],
     });
     const updated = json('show', note.id, '--history');
     expect(updated.record).toMatchObject({ title: 'Edited', revision: 3 });
@@ -272,7 +275,7 @@ describe('memory vault through the CLI executable', () => {
       const task = await create({ type: 'task', title: 'Acme', parentProjectId: project.id });
       await store.close();
       json('export', '--vault', 'vault');
-      const folder = join(root, 'vault', `project-${project.id}`);
+      const folder = join(root, 'vault', 'projects', 'leads');
       const edit = (id: string, from: string | RegExp, to: string) => {
         const file = join(folder, `${id}.md`);
         const before = readFileSync(file, 'utf8');
