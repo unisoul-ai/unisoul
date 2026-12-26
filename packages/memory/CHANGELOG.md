@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.7 - 2026-12-26
+
+- **Immutable workspace Files (#56, `BRAIN-770`, ADR 0002).** New `workspace_files` store for raw source Files: bytes, SHA-256, filename, MIME type, source URL, title, summary and tags never change, and a File can only be archived or unarchived. One File per SHA-256 in a workspace. Bytes live behind a pluggable `BlobStore` (`put`, `get`, `has`, optional `delete`) with `MemoryBlobStore` and `LocalBlobStore` (a `memory-files/` folder next to `memory.db`). A File is at most 25 MiB.
+- **Citations (#56).** Records cite Files, indexed both ways (`listRecordFiles`, `listFileCitations`). A `source` record's `fields.file_id` is kept in step as a citation. Lint gains `broken_citation` for a record that cites an archived File, and errors gain `file_content_unavailable`.
+- **File actions (#56).** `files`, `file`, `file_content`, `file_citations`, `record_files`, `add_file`, `archive_file`, `unarchive_file`, `cite_file` and `uncite_file`. They are off unless a server passes `files: true`; the local MCP server does.
+- **SQLite schema 5 (#56).** Additive; opening a local database upgrades it in place.
+- **Conformance (#56).** `runMemoryBackendConformance` checks the eight optional File backend methods unless told `files: false`, and `runBlobStoreConformance` checks a blob store.
+- **Schema Files default (#57, `BRAIN-772`).** `agentSchemaMarkdown` turns the Files pillar on by default for a local connection and leaves it off for hosted.
+
 ## 0.3.6 - 2026-12-26
 
 - **Derived Knowledge vs Project space (#53).** Every record now carries a derived `space` (`'knowledge'` or `'project'`) on read, with optional explicit override via `fields.space` for non-project/task types. `search` and `getSummary` accept `space: 'knowledge' | 'project'`; without `space`, results are unchanged. New exports: `deriveMemorySpace`, `isMemorySpace`, `MEMORY_SPACES`.
