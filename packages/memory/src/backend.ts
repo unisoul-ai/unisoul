@@ -161,6 +161,15 @@ export interface MemoryBackend {
    */
   listAssigneeUsage?(workspaceId: string): Awaitable<MemoryAssigneeUsage[]>;
 
+  /**
+   * The records, archived included, whose title or one of whose aliases equals
+   * one of `names`. Names come as `memoryNameKey` returns them: NFC, single
+   * spaces, trimmed, lower case. It may return more records than match (the
+   * engine compares again) but never fewer. Wikilinks resolve through it;
+   * without it the engine loads every record of the workspace.
+   */
+  findRecordsByName?(workspaceId: string, names: readonly string[]): Awaitable<MemoryRecord[]>;
+
   // Knowledge Hubs. Optional as a group: a backend implements all four or
   // none. Without them the workspace has no hubs and hub writes are refused.
   // The conformance suite checks them unless it is told the backend has none.

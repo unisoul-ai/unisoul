@@ -94,27 +94,27 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 
 ## Tools
 
-| Tool                      | What it does                                                                                                                              |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_personas`           | List the personas in the local library. With `query`, find one from what the person remembers.                                            |
-| `get_persona`             | Read one persona: `SOUL.md` in full, the knowledge index, and an adoption receipt. With `skill`, read one pinned skill's files.           |
-| `validate_persona`        | Check a persona without changing it.                                                                                                      |
-| `create_persona`          | Create a persona. Knowledge entries pass the sensitive-content checks.                                                                    |
-| `update_persona`          | Change fields. `skills` and `apps` replace the whole list.                                                                                |
-| `knowledge_search`        | Search knowledge. Returns summaries. With no query or filter, also returns the index.                                                     |
-| `knowledge_get`           | Read one entry in full.                                                                                                                   |
-| `knowledge_write`         | `create`, `refine` or `record_evidence`, all through `KnowledgeService`.                                                                  |
-| `directory_list_personas` | List public personas.                                                                                                                     |
-| `directory_fetch_persona` | Save a public persona into the local library. Revoked versions are refused.                                                               |
-| `directory_list_skills`   | List public skills with licence and scan status.                                                                                          |
-| `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                            |
-| `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`.                                        |
-| `memory_write`            | Write shared memory: create, update, archive and link records, plan and merge sprints, add and remove Knowledge Hubs, and `batch` writes. |
-| `sprint_view`             | Show a sprint as a board. Read-only. Hosts with MCP Apps show the board; every host gets a text summary.                                  |
-| `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                               |
-| `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                          |
-| `read_task`               | The runner reads the task it was woken to do.                                                                                             |
-| `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                                      |
+| Tool                      | What it does                                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_personas`           | List the personas in the local library. With `query`, find one from what the person remembers.                                                                      |
+| `get_persona`             | Read one persona: `SOUL.md` in full, the knowledge index, and an adoption receipt. With `skill`, read one pinned skill's files.                                     |
+| `validate_persona`        | Check a persona without changing it.                                                                                                                                |
+| `create_persona`          | Create a persona. Knowledge entries pass the sensitive-content checks.                                                                                              |
+| `update_persona`          | Change fields. `skills` and `apps` replace the whole list.                                                                                                          |
+| `knowledge_search`        | Search knowledge. Returns summaries. With no query or filter, also returns the index.                                                                               |
+| `knowledge_get`           | Read one entry in full.                                                                                                                                             |
+| `knowledge_write`         | `create`, `refine` or `record_evidence`, all through `KnowledgeService`.                                                                                            |
+| `directory_list_personas` | List public personas.                                                                                                                                               |
+| `directory_fetch_persona` | Save a public persona into the local library. Revoked versions are refused.                                                                                         |
+| `directory_list_skills`   | List public skills with licence and scan status.                                                                                                                    |
+| `directory_pin_skill`     | Download, verify and pin one skill revision. Revoked and source-fetch-only skills are refused.                                                                      |
+| `memory`                  | Read shared memory: `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`, `hub_index`, `backlinks`, `neighbours`, `graph`, `path`, `lint`. |
+| `memory_write`            | Write shared memory: create, update, archive and link records, plan and merge sprints, add and remove Knowledge Hubs, and `batch` writes.                           |
+| `sprint_view`             | Show a sprint as a board. Read-only. Hosts with MCP Apps show the board; every host gets a text summary.                                                            |
+| `dispatch_task`           | Hand one task to a handoff target this Agent is granted (for example a Claude Code routine). Never retried.                                                         |
+| `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                                                    |
+| `read_task`               | The runner reads the task it was woken to do.                                                                                                                       |
+| `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                                                                |
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 

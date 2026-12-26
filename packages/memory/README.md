@@ -1,6 +1,6 @@
 # @unisoul-ai/memory
 
-Shared memory for Agents: projects, tasks, notes and decisions that every Agent on a machine can read and write. Every change is a revision with who made it and why, nothing is ever deleted, and two Agents editing the same record cannot overwrite each other. Runs locally in one SQLite file, with no Unisoul account.
+Shared memory for Agents: projects, tasks, notes, decisions, people, concepts and sources that every Agent on a machine can read and write, linked into one graph. Every change is a revision with who made it and why, nothing is ever deleted, and two Agents editing the same record cannot overwrite each other. Runs locally in one SQLite file, with no Unisoul account.
 
 ## Install
 
@@ -20,8 +20,11 @@ Most people use memory through the [local MCP server](../mcp-local) (`memory` an
 | `task`     | `not_started` (default), `in_progress`, `waiting`, `on_hold`, `done`, `archived` | `priority` (`urgent`, `high`, `medium`, `low`, or none), `area`, `assignee`, `due`, `order` |
 | `note`     | `active`                                                                         | `space` (`knowledge` or `project`; normally left out)                                       |
 | `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`, `space`                                                                       |
+| `person`   | `active`                                                                         | `role`, `org`, `space`                                                                      |
+| `concept`  | `active`                                                                         | `space`                                                                                     |
+| `source`   | `active`                                                                         | `url` (http or https), `author`, `published_on`, `space`                                    |
 
-Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 characters), up to 20 lower-case tags and a revision number.
+Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 characters), up to 20 lower-case tags, up to 10 `aliases` (other names for wikilinks, left out when there are none) and a revision number.
 
 - **Numbers and refs.** Every record gets a `number`, unique in the workspace and never reused. Projects get a `key` (2 to 6 upper-case letters or digits, starting with a letter), derived from the title when not given: initials of two or more words (Website relaunch -> `WR`, up to 6), else the first three characters of the one word (Development -> `DEV`); leading digits are dropped and anything shorter than 2 characters becomes `PRJ`; deduped with a number (`DEV2`). The rule is the same as the hosted service's. A record inside a project has the ref `<key>-<number>` (`DEV-12`), any other record `#<number>`. Every id argument takes a uuid, `DEV-12`, `#12` or `12`, and a project also resolves by its key written in capitals (`DEV`); because numbers are workspace-wide, a task moved to another project keeps its number and its old ref still resolves.
 - **Priority.** A task without a priority has none (reads return `priority: null`); `fields.priority: null` clears it. Search `priority: 'none'` finds those tasks, and `sort: 'priority'` lists urgent first and no priority after low.
@@ -30,17 +33,37 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
 
 - **Revisions.** Every create, update, archive and unarchive writes a revision with a snapshot of the record, a SHA-256 of the snapshot, the actor, the client and the reason. Updates need the revision you last read (`expectedRevision`) and a reason; a stale revision fails with `revision_conflict` and returns the current record.
 - **Archive, never delete.** Archiving hides a record from search and blocks edits. `archived` is set by archiving, never by an update, and unarchive restores the status the record had before.
-- **Links.** `contains` (a project contains tasks, notes and decisions; one parent each, `replaceParent` moves a record), `depends_on` (task to task, cycles refused) and `related_to` (any two records, stored once, shown from both ends). Unlinking keeps the link row with who removed it and why.
+- **Links.** Unlinking keeps the link row with who removed it and why. Link changes never bump a record's revision.
+
+  | Link type    | From, to                                                                              | Read from the other end |
+  | ------------ | ------------------------------------------------------------------------------------- | ----------------------- |
+  | `contains`   | project to any other type; one parent each, `replaceParent` moves a record            | part of                 |
+  | `depends_on` | task to task, cycles refused                                                          | blocks                  |
+  | `related_to` | any two records, stored once, shown from both ends                                    | related                 |
+  | `references` | any record to a `source`                                                              | referenced by           |
+  | `supersedes` | new decision to old decision, cycles refused. The old one's status is yours to change | superseded by           |
+  | `mentions`   | derived from the `[[wikilinks]]` in the body; cannot be made or removed by hand       | mentioned by            |
+
+- **Wikilinks.** `[[Title]]`, `[[#12]]`, `[[DEV-12]]` and `[[target|label]]` in a body become `mentions` links, in the same transaction as every create, update and unarchive: new ones are added, ones no longer in the body are soft-removed, and other link types are never touched. Code spans, fenced code and `\[[escaped]]` links are ignored.
+  - **Refs** resolve exactly. `KEY-n` needs a key a project in the workspace has, or one the record's project had before, so `[[GPT-5]]` is a name and not record 5.
+  - **Names** match titles in any case, then `aliases`. A live record comes before an archived one, and another record before the page itself.
+  - **Unresolved** targets (nothing, or several records, have that name) come back in the write result as `unresolvedLinks`: `[{ target, reason: 'missing' | 'ambiguous', line }]`. A batch reports them as they stand after its last operation.
+  - **Later pages.** When a record is created, renamed or given an alias, pages already naming it are linked. They are found with the text search, so a name with no searchable word waits for that page's next write.
+  - **Renames** do not rewrite bodies. Links to the old title stay until the page naming it is next saved, and lint reports them. Add the old title as an alias to keep them.
+  - **Older bodies**, saved before this version, get their links when they are next saved.
+- **Graph reads.** `getBacklinks` returns a record's incoming links grouped by type, with the line of each mention. `getGraph` returns the records within 1 to 3 links as `{ nodes, edges }`, at most 200 nodes, filtered by `linkTypes` and `types` (a record the filter leaves out is not passed through either). `getPath` finds a shortest path of up to 4 links. All follow links in both directions and leave out archived records unless `includeArchived` is set; `getBacklinks` and `getGraph` take `includeRemoved` for removed links. `truncated` says when a cap cut something off.
+- **Lint.** `lint({ id?, staleDays?, limit? })` lists what needs tidying and changes nothing. See [Graph and lint actions](#graph-and-lint-actions).
 - **Sprints.** A project's tasks can be grouped into sprints: `planned`, then `active` (one per project), then `completed`. Completing a sprint moves unfinished tasks to the backlog or the next sprint without changing their status. Completed sprints are read-only; only planned sprints can be archived.
 - **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`; active sources are refused (complete them first).
 - **Sprint labels.** Stored statuses stay `planned`, `active` and `completed`. Reads add `label`: active is `Current`, the first planned sprint by position (in its project, or among workspace sprints) is `Next`, later planned sprints are `Future`, completed is `Done`. Sprint filters take `current`, `next`, `future` and `done` too.
 - **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs: the entry points Agents read before company, product or marketing work. A workspace can have several, for example one per company that shares it. `addHub({ id, slug?, displayOrder? })` adds one, or changes the slug or order of a record that already is one; `removeHub({ id })` removes the hub entry and leaves the record alone; `listHubs()` returns them by `displayOrder`, then by when they were added. A new hub goes last. Slugs are optional and unique in the workspace. Archived records are refused, and an archived hub is hidden from the list until it is unarchived. `getRecord` returns `hub` (the entry, or `null`) and every search hit has `isCompanyHub`; both stay set while a hub is archived. `search` and `getSummary` take `hub`: `exclude` leaves hubs out, `only` covers just them, and without it all records count. A hub links to projects, personas and docs with ordinary `related_to` links.
 - **Knowledge and Project spaces.** Every record is in one space, `knowledge` or `project`, derived when it is read, so nothing is moved or rewritten. The first rule that applies wins:
-  1. An explicit marker: `fields.space` on a note or decision (`null` clears it).
+  1. An explicit marker: `fields.space` on anything but a project or task (`null` clears it).
   2. A Knowledge Hub is knowledge, whatever its type and wherever it sits.
   3. Projects and tasks are project, also when a hub links to them.
   4. A note or decision contained in a project is project, also when a hub links to it.
   5. Every other note or decision is knowledge, linked to a hub or not.
+  6. People, concepts and sources are knowledge, also inside a project: they outlive it.
 
   `search` and `getSummary` take `space`; without it all records count, as before. `getRecord` returns `space`, and search hits carry it when the search filtered by it. `deriveMemorySpace` is the rule on its own. Storage backends need no change: the engine applies the filter.
 
@@ -54,7 +77,7 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
 - **Batches.** `commitBatch` runs up to 100 operations. Atomic (the default) runs them in one transaction (SQLite) or with a snapshot and rollback (in-memory): the first failure saves nothing and its error names the operation `index`. With `atomic: false` each operation commits or fails on its own. An operation can set `clientRef` (letters, digits, `_ . : -`), and later operations use `@<clientRef>` in any id. The `batch` tool result maps each `client_ref` to its id and ref in `refs`.
 - **Notion markup.** `normalizeNotionMarkup(md)` turns Notion-flavoured markup into Markdown: `<b>`, `<i>`, `<s>` and `<code>` into emphasis, `<toggle>`/`<details>` into a heading and its content, `<callout>` into a blockquote, `<mention-*>`/`<page url>` into links; `<br>` and colour spans are dropped and unknown tags kept. It is pure and idempotent. The tools take `body_format: 'notion'` to run it before saving.
 - **Search.** Full-text search over title and body (SQLite FTS5 with stemming; title matches rank higher). Quoted phrases, `or` and `-word` work, and a query that is exactly a ref puts that record first. Without a query, search lists records newest-updated first, or by `fields.order` inside a project, or by priority with `sort: 'priority'`. Filters: type, status, priority (or `none`), tag, project, assignee, `assigneeId`, `assignedToMe`, area, `updatedSince`, sprint (`backlog`, `active`/`current`, `next`, `future` or a slug).
-- **No secrets.** Writes whose title, body or tags look like a secret or credential are refused with `secret_detected` (the check from `@unisoul-ai/knowledge`).
+- **No secrets.** Writes whose title, body, tags or aliases, or a person's or source's fields, look like a secret or credential are refused with `secret_detected` (the check from `@unisoul-ai/knowledge`).
 
 ## Store API
 
@@ -97,7 +120,7 @@ await memory.close();
 
 `InMemoryMemoryStore` has the same behaviour without a file, for tests.
 
-Opening an older database upgrades it in place. Schema 2: records are numbered per workspace by creation time, projects get keys from their titles, and a task's free-text assignee is linked to an Agent when exactly one Agent that wrote to the memory has that name. The text stays. Schema 3 adds the Knowledge Hub table and changes no existing data.
+Opening an older database upgrades it in place. Schema 2: records are numbered per workspace by creation time, projects get keys from their titles, and a task's free-text assignee is linked to an Agent when exactly one Agent that wrote to the memory has that name. The text stays. Schema 3 adds the Knowledge Hub table and changes no existing data. Schema 4 adds `aliases`, the `person`, `concept` and `source` types and the new link types; it rebuilds the records and links tables with every row unchanged.
 
 Several processes can open the same file at once (for example the MCP server and the CLI). Writes take SQLite's write lock, so they never interleave, and revisions catch edits made from stale reads.
 
@@ -166,6 +189,23 @@ interface MemoryStore {
     input: MemoryHubRemoveInput,
     context?: MemoryWriteContext,
   ): Promise<MemoryHubRemoveResult>;
+  getBacklinks(
+    id: string,
+    options?: MemoryBacklinksOptions, // linkTypes, includeArchived, includeRemoved
+    scope?: MemoryScope,
+  ): Promise<MemoryBacklinks>;
+  getGraph(
+    id: string,
+    options?: MemoryGraphOptions, // depth, limit, types, and the options above
+    scope?: MemoryScope,
+  ): Promise<MemoryGraph>;
+  getPath(
+    fromId: string,
+    toId: string,
+    options?: MemoryPathOptions, // depth, linkTypes, includeArchived
+    scope?: MemoryScope,
+  ): Promise<MemoryPath>;
+  lint(options?: MemoryLintOptions, scope?: MemoryScope): Promise<MemoryLintReport>;
   close(): Promise<void>;
 }
 ```
@@ -185,6 +225,10 @@ const store = new LocalMemoryStore(new MyPostgresBackend(pool), { workspaceId })
 A backend method may answer directly or with a promise. `transaction(workspaceId, fn)` runs `fn` against a transaction handle and commits only if it settles without an error. Writes to one workspace must be serialized (one connection, a write lock, or a per-workspace advisory lock), because the engine checks its rules by reading, then writing. A backend that isolates its own transactions sets `concurrency: 'concurrent'`, and the store lets calls overlap; otherwise the store runs them one at a time.
 
 Searches, the summary and the assignee list cover a whole workspace. By default the engine loads the workspace's records and filters them itself, which is fine for one person's SQLite file. A backend on a shared database should also implement the optional `findRecords`, `summarizeRecords` and `listAssigneeUsage`, so the database filters, sorts, pages and counts instead. `findRecords` gets a `RecordFilter`, a sort (`recent`, `priority` or `order`), a cursor key and a limit; `recordFilterPredicate` and `compareRecordSortKeys` are the reference for what each means. Every condition in the filter must be applied, including `excludeIds`, which `hub: 'exclude'` uses.
+
+Wikilinks look records up by name. Without help the engine loads the workspace's records whenever it saves a body that has wikilinks to names, so a shared database should also implement the optional `findRecordsByName(workspaceId, names)`: every record, archived included, whose title or an alias equals one of the names once both are written as `memoryNameKey` writes them (NFC, single spaces, trimmed, lower case). It may return extra records but must not miss any.
+
+A backend must store `aliases` (absent or `[]` when there are none), the seven record types and the six link types. One that checks types in the database needs those checks widened before it runs this version, or saving a body with a wikilink fails.
 
 Knowledge Hubs need four more backend methods: `getHub`, `upsertHub`, `deleteHub` and `listHubs`, over one row per workspace and record. They are optional as a group, so a backend written before them keeps working: it has no hubs and refuses hub writes until it implements them. The conformance suite checks them by default; pass `hubs: false` to skip those tests for a backend that has none yet.
 
@@ -226,7 +270,7 @@ if (result.ok) {
 
 | Tool           | Actions                                                                                                                                                                                                                                |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`, `hub_index`                                                                                                                                             |
+| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`, `hub_index`, `backlinks`, `neighbours`, `graph`, `path`, `lint`                                                                                         |
 | `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `add_company_hub`, `remove_company_hub`, `batch` |
 
 Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them, and a call missing required arguments gets one error naming all of them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
@@ -253,7 +297,30 @@ Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool desc
 
 `reason` is optional for `link`, `sprint_create`, `sprint_start`, `sprint_assign` and `sprint_merge`; the stored reason is then the action name.
 
-New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority`, `priority: none`, `hub` (`exclude` or `only`) and `space` (`knowledge` or `project`) on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
+New arguments: `aliases` on create and in an update's `patch`; `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority`, `priority: none`, `hub` (`exclude` or `only`) and `space` (`knowledge` or `project`) on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
+
+### Graph and lint actions
+
+| Action       | Arguments                                                                                                        | Returns                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `backlinks`  | `id`, `link_types?`, `include_archived?`, `include_removed?`                                                     | `record`, `total`, `backlinks` (one entry per `link_type` with `label`, `count` and `links`) |
+| `neighbours` | `id`, `depth?` (1 to 3), `link_types?`, `types?`, `limit?`, `include_archived?`, `include_removed?`              | `record`, `neighbours` (each with its `depth`), `truncated`                                  |
+| `graph`      | the same as `neighbours`                                                                                         | `root_id`, `nodes`, `edges` (`{ id, from, to, link_type, reason }`), `truncated`             |
+| `path`       | `from_id`, `to_id`, `depth?` (1 to 4), `link_types?`, `include_archived?`                                        | `found`, `length`, `nodes`, `edges`                                                          |
+| `lint`       | `id?` (a hub or other record: only it and what it links to), `stale_days?` (default 180), `limit?` (default 200) | `summary`, `checked`, `total`, `counts` by kind, `findings`, `truncated`                     |
+
+Records in these results are `{ id, ref, type, title, status, archived, is_company_hub, space, url }`; `url` is `null` without `webBaseUrl`. A `mentions` backlink adds `mention: { line, text }`. Writes with unresolved wikilinks add `unresolved_links`.
+
+A lint finding is `{ kind, severity, record, detail, link?, related? }`, most serious first. `record` is the one to fix. Archived records are not checked.
+
+| Kind                | Severity           | Found when                                                                                                                                                                     |
+| ------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `superseded_active` | `error`, `warning` | Error: a decision that is no longer only proposed `supersedes` this one, whose status is not `superseded`. Warning: a Knowledge page tagged `superseded` that is still active. |
+| `superseded_linked` | `warning`          | A Knowledge page is `related_to` or mentions a superseded decision, and is not linked to the one that replaced it.                                                             |
+| `broken_link`       | `warning`          | A wikilink in any record names nothing, or several records (`link.reason`).                                                                                                    |
+| `orphan_page`       | `warning`          | A Knowledge page, other than a hub, has no link to or from any record that is not archived.                                                                                    |
+| `empty_page`        | `warning`          | A Knowledge page has no body. A person or source with a field set is not empty.                                                                                                |
+| `stale_page`        | `info`             | A Knowledge page has not been updated for `stale_days`. Superseded decisions are left out.                                                                                     |
 
 ### Knowledge Hubs
 

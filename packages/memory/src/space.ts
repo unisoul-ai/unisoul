@@ -39,12 +39,13 @@ export interface MemorySpaceContext {
 /**
  * The space of a record. The first rule that applies wins:
  *
- * 1. An explicit marker, `fields.space` (notes and decisions only).
+ * 1. An explicit marker, `fields.space` (every type but projects and tasks).
  * 2. A Knowledge Hub is knowledge, whatever its type and wherever it sits.
  * 3. Projects and tasks are project, also when a hub links to them.
  * 4. A note or decision contained in a project is project, also when a hub
  *    links to it.
  * 5. Every other note or decision is knowledge, linked to a hub or not.
+ * 6. People, concepts and sources are knowledge wherever they sit.
  *
  * So a hub link alone never changes the answer: a note it could make knowledge
  * already is (rule 5), and containment outranks it (rule 4).
@@ -53,8 +54,11 @@ export function deriveMemorySpace(
   record: { type: MemoryRecordType; fields: MemoryFields },
   context: MemorySpaceContext,
 ): MemorySpace {
-  const page = record.type === 'note' || record.type === 'decision';
-  if (page && isMemorySpace(record.fields.space)) return record.fields.space;
+  if (record.type === 'project' || record.type === 'task') {
+    return context.isCompanyHub ? 'knowledge' : 'project';
+  }
+  if (isMemorySpace(record.fields.space)) return record.fields.space;
   if (context.isCompanyHub) return 'knowledge';
-  return page && !context.inProject ? 'knowledge' : 'project';
+  const followsProject = record.type === 'note' || record.type === 'decision';
+  return followsProject && context.inProject ? 'project' : 'knowledge';
 }

@@ -1,6 +1,14 @@
 /** Agent memory types and constants. No storage imports, so any store can share them. */
 
-export const MEMORY_RECORD_TYPES = ['project', 'task', 'note', 'decision'] as const;
+export const MEMORY_RECORD_TYPES = [
+  'project',
+  'task',
+  'note',
+  'decision',
+  'person',
+  'concept',
+  'source',
+] as const;
 export type MemoryRecordType = (typeof MEMORY_RECORD_TYPES)[number];
 
 export const MEMORY_PROJECT_STATUSES = ['planned', 'active', 'paused', 'done', 'archived'] as const;
@@ -40,6 +48,10 @@ export interface MemoryStatusColumn {
 
 export const MEMORY_NOTE_STATUSES = ['active'] as const;
 export const MEMORY_DECISION_STATUSES = ['proposed', 'accepted', 'superseded'] as const;
+/** People, concepts and sources, like notes, are only ever active (or archived). */
+export const MEMORY_PERSON_STATUSES = ['active'] as const;
+export const MEMORY_CONCEPT_STATUSES = ['active'] as const;
+export const MEMORY_SOURCE_STATUSES = ['active'] as const;
 
 /** Statuses per record type. For tasks, the defaults: a project can define its own. */
 export const MEMORY_STATUSES_BY_TYPE: Readonly<Record<MemoryRecordType, readonly string[]>> = {
@@ -47,6 +59,9 @@ export const MEMORY_STATUSES_BY_TYPE: Readonly<Record<MemoryRecordType, readonly
   task: MEMORY_TASK_STATUSES,
   note: MEMORY_NOTE_STATUSES,
   decision: MEMORY_DECISION_STATUSES,
+  person: MEMORY_PERSON_STATUSES,
+  concept: MEMORY_CONCEPT_STATUSES,
+  source: MEMORY_SOURCE_STATUSES,
 };
 
 export const MEMORY_DEFAULT_STATUS: Readonly<Record<MemoryRecordType, string>> = {
@@ -54,6 +69,9 @@ export const MEMORY_DEFAULT_STATUS: Readonly<Record<MemoryRecordType, string>> =
   task: 'not_started',
   note: 'active',
   decision: 'proposed',
+  person: 'active',
+  concept: 'active',
+  source: 'active',
 };
 
 /** Status set by archive for types that carry an `archived` status. */
@@ -91,9 +109,22 @@ export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly strin
   task: ['priority', 'area', 'assignee', 'due', 'order'],
   note: ['space'],
   decision: ['decided_on', 'space'],
+  person: ['role', 'org', 'space'],
+  concept: ['space'],
+  source: ['url', 'author', 'published_on', 'space'],
 };
 
-export const MEMORY_LINK_TYPES = ['contains', 'depends_on', 'related_to'] as const;
+/** Link types a caller can create and remove. */
+export const MEMORY_MANUAL_LINK_TYPES = [
+  'contains',
+  'depends_on',
+  'related_to',
+  'references',
+  'supersedes',
+] as const;
+export type MemoryManualLinkType = (typeof MEMORY_MANUAL_LINK_TYPES)[number];
+/** Every link type. `mentions` is derived: the engine keeps it in step with the body's wikilinks. */
+export const MEMORY_LINK_TYPES = [...MEMORY_MANUAL_LINK_TYPES, 'mentions'] as const;
 export type MemoryLinkType = (typeof MEMORY_LINK_TYPES)[number];
 
 export const MEMORY_CHANGE_KINDS = ['create', 'update', 'archive', 'unarchive'] as const;
@@ -105,6 +136,12 @@ export const MEMORY_LIMITS = {
   tagMax: 40,
   tagsMax: 20,
   areaMax: 80,
+  /** Other names of a record, for wikilinks. */
+  aliasMax: 120,
+  aliasesMax: 10,
+  /** Person role and org, source author. */
+  fieldTextMax: 200,
+  sourceUrlMax: 2_000,
   /** Statuses one project can define. */
   statusesMax: 20,
   statusKeyMax: 40,
@@ -198,6 +235,25 @@ export interface DecisionFields {
   space?: MemorySpace;
 }
 
+export interface PersonFields {
+  role?: string;
+  org?: string;
+  space?: MemorySpace;
+}
+
+export interface ConceptFields {
+  space?: MemorySpace;
+}
+
+export interface SourceFields {
+  /** An http(s) address. */
+  url?: string;
+  author?: string;
+  /** YYYY-MM-DD */
+  published_on?: string;
+  space?: MemorySpace;
+}
+
 export type MemoryFields = Record<string, unknown>;
 
 /** Patch values: `null` clears an optional field (priority included: the task then has none). */
@@ -239,10 +295,12 @@ export interface MemoryCreateChange {
   title: string;
   body?: string;
   tags?: string[];
+  /** Other names `[[wikilinks]]` find this record by. */
+  aliases?: string[];
   status?: string;
   fields?: MemoryFields;
   /**
-   * Optional parent project (task, note or decision only). The record and its
+   * Optional parent project (any type but a project). The record and its
    * active `contains` link are written in one transaction.
    */
   parentProjectId?: string;
@@ -286,6 +344,8 @@ export interface MemoryUpdatePatch {
   title?: string;
   body?: string;
   tags?: string[];
+  /** Replaces the whole list; an empty list clears it. */
+  aliases?: string[];
   status?: string;
   fields?: MemoryFieldsPatch;
   /** Projects only: a new key. Old refs keep resolving by number. */
@@ -375,6 +435,8 @@ export interface MemoryRecordContent {
   tags: string[];
   status: string;
   fields: MemoryFields;
+  /** Other names `[[wikilinks]]` find the record by. Absent when it has none. */
+  aliases?: string[];
 }
 
 export interface MemorySnapshot extends MemoryRecordContent {
@@ -440,10 +502,37 @@ export interface CommitResult {
   link?: MemoryLink;
   /** The old parent link soft-removed by `link` with `replaceParent: true`. */
   replacedLink?: MemoryLink;
+  /**
+   * Create, update and unarchive: the body's `[[wikilinks]]` that name no
+   * record, or more than one. Absent when every one resolved.
+   */
+  unresolvedLinks?: MemoryUnresolvedLink[];
 }
 
-/** Reader-facing labels: contains / part of, depends on / blocks, related. */
-export type MemoryLinkLabel = 'contains' | 'part of' | 'depends on' | 'blocks' | 'related';
+/** Why a wikilink has no `mentions` link: nothing, or more than one record, has that name. */
+export type MemoryUnresolvedReason = 'missing' | 'ambiguous';
+
+export interface MemoryUnresolvedLink {
+  /** The text between the brackets, without the label. */
+  target: string;
+  reason: MemoryUnresolvedReason;
+  /** The first body line with it, from 1. */
+  line: number;
+}
+
+/** Reader-facing labels: outgoing / incoming per link type; `related` both ways. */
+export type MemoryLinkLabel =
+  | 'contains'
+  | 'part of'
+  | 'depends on'
+  | 'blocks'
+  | 'related'
+  | 'references'
+  | 'referenced by'
+  | 'supersedes'
+  | 'superseded by'
+  | 'mentions'
+  | 'mentioned by';
 
 export interface MemoryLinkView {
   linkId: string;
@@ -930,6 +1019,183 @@ export interface MemoryHubIndex {
   /** When a page was last updated, or null when there are none. */
   updatedAt: Date | null;
   /** There are more pages than the index lists. Counts and totals still cover them. */
+  truncated: boolean;
+}
+
+// ------------------------------------------------------------------ graph
+
+/** A record as graph reads and lint findings name it: no body. */
+export interface MemoryGraphRecord {
+  id: string;
+  ref: string | null;
+  type: MemoryRecordType;
+  title: string;
+  status: string;
+  archived: boolean;
+  isCompanyHub: boolean;
+  space: MemorySpace;
+  /** Web link, or null when the store has no web base URL. */
+  url: string | null;
+}
+
+export interface MemoryGraphReadOptions {
+  /** Also follow and return archived records. Default false. The record asked for is always returned. */
+  includeArchived?: boolean;
+  /** Only links of these types. Default: every type. */
+  linkTypes?: MemoryLinkType[];
+}
+
+export interface MemoryBacklinksOptions extends MemoryGraphReadOptions {
+  /** Also return links that were removed. Default false. */
+  includeRemoved?: boolean;
+}
+
+export interface MemoryBacklink {
+  linkId: string;
+  reason: string | null;
+  createdAt: Date;
+  createdByName: string;
+  /** Set only on a removed link. */
+  removedAt: Date | null;
+  /** The record the link comes from. */
+  from: MemoryGraphRecord;
+  /**
+   * `mentions` only: the first body line with the wikilink, from 1. null when
+   * the body no longer names the record that way (it was renamed since).
+   */
+  mention?: { line: number; text: string } | null;
+}
+
+/** Incoming links of one record, grouped by link type. `related_to` has no direction, so all count. */
+export interface MemoryBacklinks {
+  record: MemoryGraphRecord;
+  total: number;
+  /** Link types with at least one link, in `MEMORY_LINK_TYPES` order. Links oldest first. */
+  groups: Array<{
+    linkType: MemoryLinkType;
+    label: MemoryLinkLabel;
+    count: number;
+    links: MemoryBacklink[];
+  }>;
+  /** There are more links than listed (`MEMORY_GRAPH_LIMITS.backlinksMax`). Counts cover them all. */
+  truncated: boolean;
+}
+
+export const MEMORY_GRAPH_LIMITS = {
+  depthDefault: 1,
+  depthMax: 3,
+  pathDepthMax: 4,
+  /** Nodes in one graph read, the start record included. */
+  nodesMax: 200,
+  edgesMax: 1_000,
+  backlinksMax: 500,
+} as const;
+
+export interface MemoryGraphOptions extends MemoryBacklinksOptions {
+  /** How many links away to go, 1 to 3. Default 1. */
+  depth?: number;
+  /** Only records of these types; the read does not pass through others. */
+  types?: MemoryRecordType[];
+  /** At most this many nodes, up to 200 (the default). */
+  limit?: number;
+}
+
+export interface MemoryGraphNode extends MemoryGraphRecord {
+  /** Links from the start record: 0 for itself. */
+  depth: number;
+}
+
+export interface MemoryGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  linkType: MemoryLinkType;
+  reason: string | null;
+  removed: boolean;
+}
+
+/** The records around one record, and every matching link between them. */
+export interface MemoryGraph {
+  rootId: string;
+  depth: number;
+  /** The start record first, then nearest first. */
+  nodes: MemoryGraphNode[];
+  edges: MemoryGraphEdge[];
+  /** Records or links were left out because of a cap. */
+  truncated: boolean;
+}
+
+export interface MemoryPathOptions extends MemoryGraphReadOptions {
+  /** The longest path to look for, 1 to 4 (the default). */
+  depth?: number;
+}
+
+/** A shortest path between two records, following links in either direction. */
+export interface MemoryPath {
+  found: boolean;
+  /** Links on the path, or null when there is none within the depth. */
+  length: number | null;
+  /** From the first record to the last. Empty when there is no path. */
+  nodes: MemoryGraphNode[];
+  /** One link between each pair of neighbours, in path order. */
+  edges: MemoryGraphEdge[];
+}
+
+// ------------------------------------------------------------------- lint
+
+export const MEMORY_LINT_KINDS = [
+  'superseded_active',
+  'superseded_linked',
+  'broken_link',
+  'orphan_page',
+  'empty_page',
+  'stale_page',
+] as const;
+export type MemoryLintKind = (typeof MEMORY_LINT_KINDS)[number];
+
+/** Most serious first. */
+export const MEMORY_LINT_SEVERITIES = ['error', 'warning', 'info'] as const;
+export type MemoryLintSeverity = (typeof MEMORY_LINT_SEVERITIES)[number];
+
+export const MEMORY_LINT_LIMITS = {
+  staleDaysDefault: 180,
+  staleDaysMax: 3_650,
+  findingsDefault: 200,
+  findingsMax: 500,
+} as const;
+
+export interface MemoryLintOptions {
+  /** Check only this record (normally a Knowledge Hub) and the records linked to it. */
+  id?: string;
+  /** Days without an update before a Knowledge page is stale. Default 180. */
+  staleDays?: number;
+  /** At most this many findings, up to 500. Default 200. Counts cover them all. */
+  limit?: number;
+}
+
+export interface MemoryLintFinding {
+  kind: MemoryLintKind;
+  severity: MemoryLintSeverity;
+  /** The record to fix. */
+  record: MemoryGraphRecord;
+  /** What is wrong and how to fix it, in one or two sentences. */
+  detail: string;
+  /** `broken_link` only: the wikilink. */
+  link?: MemoryUnresolvedLink;
+  /** The other record involved, for example the decision that supersedes this one. */
+  related?: MemoryGraphRecord;
+}
+
+export interface MemoryLintReport {
+  /** One sentence for a person or an Agent. */
+  summary: string;
+  checked: { records: number; knowledgePages: number };
+  staleDays: number;
+  total: number;
+  /** Every kind, zero included. */
+  counts: Record<MemoryLintKind, number>;
+  /** Most serious first. */
+  findings: MemoryLintFinding[];
   truncated: boolean;
 }
 

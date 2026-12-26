@@ -282,6 +282,37 @@ export function normalizeTags(value: unknown): string[] {
   return out;
 }
 
+/** Comparison form of a title, alias or wikilink: one space between words, any case. */
+export function memoryNameKey(value: string): string {
+  return value.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Trimmed, one per name whatever its case. 1 to 120 chars each, at most 10. */
+export function normalizeAliases(value: unknown): string[] {
+  if (value === undefined || value === null) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    fail('aliases', 'aliases must be a list of text.');
+  }
+  const out = new Map<string, string>();
+  for (const raw of value as unknown[]) {
+    const alias = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+    if (alias.length < 1 || alias.length > MEMORY_LIMITS.aliasMax) {
+      fail('aliases', `each alias must be text of 1 to ${MEMORY_LIMITS.aliasMax} characters.`);
+    }
+    if (/[[\]|]/.test(alias)) {
+      fail('aliases', 'an alias cannot contain [, ] or |, which end a [[wikilink]].');
+    }
+    const key = memoryNameKey(alias);
+    if (!out.has(key)) out.set(key, alias);
+  }
+  if (out.size > MEMORY_LIMITS.aliasesMax) {
+    fail('aliases', `at most ${MEMORY_LIMITS.aliasesMax} aliases.`);
+  }
+  return [...out.values()];
+}
+
 /**
  * Status for a type, defaulting when omitted. `archived` is never set
  * directly: archive and unarchive own it so archived_at and status agree.
@@ -423,6 +454,25 @@ function fieldValue(type: MemoryRecordType, key: string, value: unknown): unknow
     }
     return value;
   }
+  if (type === 'person' && (key === 'role' || key === 'org')) {
+    return freeText(value, key, MEMORY_LIMITS.fieldTextMax);
+  }
+  if (type === 'source') {
+    if (key === 'author') return freeText(value, key, MEMORY_LIMITS.fieldTextMax);
+    if (key === 'url') {
+      const url = freeText(value, key, MEMORY_LIMITS.sourceUrlMax);
+      if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+        fail('fields.url', 'fields.url must be an http(s) address.');
+      }
+      return url;
+    }
+    if (key === 'published_on') {
+      if (typeof value !== 'string' || !isValidMemoryDate(value)) {
+        fail('fields.published_on', 'fields.published_on must be a date in YYYY-MM-DD form.');
+      }
+      return value;
+    }
+  }
   return fail(`fields.${key}`, `fields.${key} is not a field of a ${type}.`);
 }
 
@@ -557,13 +607,20 @@ export function normalizeActor(actor: MemoryActor | undefined): NormalizedActor 
 
 /** Secrets and credentials only; business data and internal URLs are allowed. */
 export function assertNoSecrets(
-  content: Pick<MemoryRecordContent, 'title' | 'body' | 'tags'>,
+  content: Pick<MemoryRecordContent, 'title' | 'body' | 'tags'> &
+    Partial<Pick<MemoryRecordContent, 'aliases' | 'type' | 'fields'>>,
 ): void {
   const parts: Array<[string, string]> = [
     ['title', content.title],
     ['body', content.body],
     ['tags', content.tags.join('\n')],
+    ['aliases', content.aliases?.join('\n') ?? ''],
   ];
+  if (content.type === 'person' || content.type === 'source') {
+    for (const [key, value] of Object.entries(content.fields ?? {})) {
+      if (typeof value === 'string') parts.push([`fields.${key}`, value]);
+    }
+  }
   for (const [field, text] of parts) {
     if (text && containsSecret(text)) {
       throw new MemoryError(
@@ -587,6 +644,7 @@ export function validateCreate(
     fail('type', `type must be one of: ${MEMORY_RECORD_TYPES.join(', ')}.`);
   }
   const type = change.type;
+  const aliases = normalizeAliases(change.aliases);
   const content: MemoryRecordContent = {
     type,
     title: normalizeTitle(change.title),
@@ -594,6 +652,7 @@ export function validateCreate(
     tags: normalizeTags(change.tags),
     status: normalizeStatus(type, change.status, project),
     fields: normalizeFields(type, change.fields),
+    ...(aliases.length > 0 ? { aliases } : {}),
   };
   assertNoSecrets(content);
   return content;
@@ -604,7 +663,7 @@ export function assertUpdatePatchShape(patch: unknown): asserts patch is MemoryU
   if (!isPlainObject(patch)) {
     fail('patch', 'patch must be an object.');
   }
-  const allowed = ['title', 'body', 'tags', 'status', 'fields', 'key', 'assignee'];
+  const allowed = ['title', 'body', 'tags', 'aliases', 'status', 'fields', 'key', 'assignee'];
   for (const key of Object.keys(patch)) {
     if (!allowed.includes(key)) {
       fail(`patch.${key}`, `patch.${key} cannot be changed. Allowed: ${allowed.join(', ')}.`);
@@ -613,7 +672,7 @@ export function assertUpdatePatchShape(patch: unknown): asserts patch is MemoryU
   if (Object.values(patch).every((value) => value === undefined)) {
     fail(
       'patch',
-      'patch is empty: change at least one of title, body, tags, status, fields, key or assignee.',
+      'patch is empty: change at least one of title, body, tags, aliases, status, fields, key or assignee.',
     );
   }
 }
@@ -629,6 +688,7 @@ export function applyUpdatePatch(
 ): MemoryRecordContent {
   assertUpdatePatchShape(patch);
   const type = current.type;
+  const aliases = patch.aliases === undefined ? current.aliases : normalizeAliases(patch.aliases);
   const next: MemoryRecordContent = {
     type,
     title: patch.title === undefined ? current.title : normalizeTitle(patch.title),
@@ -640,6 +700,7 @@ export function applyUpdatePatch(
       patch.fields === undefined
         ? current.fields
         : mergeFieldsPatch(type, current.fields, patch.fields),
+    ...(aliases && aliases.length > 0 ? { aliases } : {}),
   };
   assertNoSecrets(next);
   return next;

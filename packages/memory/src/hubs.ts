@@ -302,7 +302,7 @@ export async function listActiveWork(
 }
 
 /**
- * True when one of these records is a decision or note with no link to any
+ * True when one of these records is a Knowledge page (not a project or task) with no link to any
  * Knowledge Hub, in a workspace that has hubs. Hubs themselves do not count.
  */
 export async function hasUnlinkedKnowledge(
@@ -310,7 +310,7 @@ export async function hasUnlinkedKnowledge(
   records: ReadonlyArray<{ id: string; type: MemoryRecordType }>,
   scope?: MemoryScope,
 ): Promise<boolean> {
-  const knowledge = records.filter(({ type }) => type === 'decision' || type === 'note');
+  const knowledge = records.filter(({ type }) => type !== 'project' && type !== 'task');
   if (knowledge.length === 0) return false;
   const hubs = new Set((await store.listHubs({}, scope)).map((entry) => entry.record.id));
   if (hubs.size === 0) return false;

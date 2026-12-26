@@ -11,10 +11,14 @@ import {
   type CommitResult,
   type MemoryActor,
   type MemoryAssigneeOption,
+  type MemoryBacklinks,
+  type MemoryBacklinksOptions,
   type MemoryBatchInput,
   type MemoryBatchResult,
   type MemoryBoard,
   type MemoryBoardInput,
+  type MemoryGraph,
+  type MemoryGraphOptions,
   type MemoryHistoryOptions,
   type MemoryHubAddInput,
   type MemoryHubAddResult,
@@ -24,7 +28,11 @@ import {
   type MemoryHubListOptions,
   type MemoryHubRemoveInput,
   type MemoryHubRemoveResult,
+  type MemoryLintOptions,
+  type MemoryLintReport,
   type MemoryParentProject,
+  type MemoryPath,
+  type MemoryPathOptions,
   type MemoryRecordWithLinks,
   type MemoryRevision,
   type MemoryScope,
@@ -181,6 +189,24 @@ export interface MemoryStore {
     context?: MemoryWriteContext,
   ): Promise<MemoryHubRemoveResult>;
 
+  /** The record's incoming links, grouped by type. `mentions` carry the line they are on. */
+  getBacklinks(
+    id: string,
+    options?: MemoryBacklinksOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryBacklinks>;
+  /** The records within 1 to 3 links of a record, and the links between them. */
+  getGraph(id: string, options?: MemoryGraphOptions, scope?: MemoryScope): Promise<MemoryGraph>;
+  /** A shortest path of up to 4 links between two records. */
+  getPath(
+    fromId: string,
+    toId: string,
+    options?: MemoryPathOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryPath>;
+  /** Broken wikilinks, orphan, empty and stale pages, and superseded decisions still in use. */
+  lint(options?: MemoryLintOptions, scope?: MemoryScope): Promise<MemoryLintReport>;
+
   /** Release the store. Further calls fail. */
   close(): Promise<void>;
 }
@@ -323,6 +349,31 @@ export class LocalMemoryStore implements MemoryStore {
     return this.run(() =>
       this.engine.removeHub(this.ws(context), this.actor(context?.actor), input),
     );
+  }
+
+  getBacklinks(
+    id: string,
+    options?: MemoryBacklinksOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryBacklinks> {
+    return this.run(() => this.engine.getBacklinks(this.ws(scope), id, options));
+  }
+
+  getGraph(id: string, options?: MemoryGraphOptions, scope?: MemoryScope): Promise<MemoryGraph> {
+    return this.run(() => this.engine.getGraph(this.ws(scope), id, options));
+  }
+
+  getPath(
+    fromId: string,
+    toId: string,
+    options?: MemoryPathOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryPath> {
+    return this.run(() => this.engine.getPath(this.ws(scope), fromId, toId, options));
+  }
+
+  lint(options?: MemoryLintOptions, scope?: MemoryScope): Promise<MemoryLintReport> {
+    return this.run(() => this.engine.lint(this.ws(scope), options));
   }
 
   getSprint(ref: MemorySprintRefInput, scope?: MemoryScope): Promise<MemorySprintDetail> {

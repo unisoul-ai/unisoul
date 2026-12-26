@@ -22,10 +22,12 @@ import type { Awaitable, MemoryBackend } from './backend.js';
 import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { hasUnlinkedKnowledge, listActiveWork } from './hubs.js';
 import { LocalMemoryStore } from './store.js';
-import type { NormalizedActor } from './validate.js';
-import { MEMORY_HUB_FILTERS, MEMORY_SPACES, MemoryError } from './types.js';
+import { memoryNameKey, type NormalizedActor } from './validate.js';
+import { memoryRecordNames } from './wikilinks.js';
+import { MEMORY_HUB_FILTERS, MEMORY_LINK_TYPES, MEMORY_SPACES, MemoryError } from './types.js';
 import type {
   MemoryActor,
+  MemoryCreateChange,
   MemoryHub,
   MemoryHubIndex,
   MemoryLink,
@@ -90,6 +92,7 @@ function normalizeRecord(record: MemoryRecord | null): Record<string, unknown> |
     key: rest.key ?? null,
     assigneeUserId: rest.assigneeUserId ?? null,
     assigneeAgentConnectionId: rest.assigneeAgentConnectionId ?? null,
+    aliases: rest.aliases ?? [],
   };
 }
 
@@ -116,7 +119,12 @@ function normalizeHub(hub: MemoryHub | null): Record<string, unknown> | null {
   return hub ? { ...hub, addedByUserId: hub.addedByUserId ?? null } : null;
 }
 
-const OPTIONAL_QUERIES = ['findRecords', 'summarizeRecords', 'listAssigneeUsage'] as const;
+const OPTIONAL_QUERIES = [
+  'findRecords',
+  'summarizeRecords',
+  'listAssigneeUsage',
+  'findRecordsByName',
+] as const;
 
 /** The same backend without its optional queries, so the engine falls back to its own. */
 function withoutOptionalQueries(backend: MemoryBackend): MemoryBackend {
@@ -915,6 +923,162 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       assert.equal(assignees.find((option) => option.name === 'Ana')?.taskCount, 3);
       await own.settled();
       await fallback.settled();
+    });
+
+    // ------------------------------------------------------------------ graph
+
+    test('stores aliases, the knowledge types and every link type', async (c) => {
+      const aliased = await c.insert({ aliases: ['Acme', 'ACME Pty Ltd'] });
+      const load = async (id: string) =>
+        normalizeRecord(await c.backend.getRecord(c.workspaceId, id));
+      assert.deepEqual(await load(aliased.id), normalizeRecord(aliased));
+      const { aliases: _aliases, ...rest } = aliased;
+      const cleared: MemoryRecord = { ...rest, revision: 2 };
+      await c.backend.transaction(c.workspaceId, async (tx) => {
+        await tx.updateRecord(cleared);
+      });
+      assert.deepEqual(await load(aliased.id), normalizeRecord(cleared));
+      for (const type of ['person', 'concept', 'source'] as const) {
+        const record = await c.insert({ type });
+        assert.deepEqual(await load(record.id), normalizeRecord(record));
+      }
+      const from = await c.insert({ type: 'project' });
+      const to = await c.insert();
+      for (const linkType of MEMORY_LINK_TYPES) {
+        const link = c.link(from.id, to.id, { linkType });
+        await c.backend.transaction(c.workspaceId, async (tx) => {
+          await tx.insertLink(link);
+        });
+        assert.deepEqual(
+          (await c.backend.listLinks(c.workspaceId, { linkType })).map(normalizeLink),
+          [normalizeLink(link)],
+        );
+      }
+    });
+
+    test('finds records by title and alias, when it has that query', async (c) => {
+      if (!c.backend.findRecordsByName) return;
+      const title = await c.insert({ title: '  Café   Plan ' });
+      const alias = await c.insert({ title: 'Other', aliases: ['x', 'Café plan'] });
+      const archived = await c.insert({ title: 'CAFÉ PLAN', archivedAt: at(900) });
+      await c.insert({ title: 'Café plans' });
+      await c.insert({
+        title: 'Café plan',
+        workspaceId: c.otherWorkspaceId,
+        createdByAgentConnectionId: null,
+        updatedByAgentConnectionId: null,
+      });
+      const name = memoryNameKey('Café plan');
+      const found = await c.backend.findRecordsByName(c.workspaceId, [name, 'nothing']);
+      assert.equal(
+        found.every((record) => record.workspaceId === c.workspaceId),
+        true,
+      );
+      // It may return more; the engine compares again.
+      assert.deepEqual(
+        found
+          .filter((record) => memoryRecordNames(record).includes(name))
+          .map((record) => record.id)
+          .sort(),
+        [title.id, alias.id, archived.id].sort(),
+      );
+    });
+
+    test('keeps mentions links in step with wikilinks, and reads the graph', async (c) => {
+      const store = new LocalMemoryStore(c.backend, {
+        workspaceId: c.workspaceId,
+        defaultActor: { agentConnectionId: c.agentId, name: 'Claude' },
+      });
+      const create = async (
+        type: MemoryCreateChange['type'],
+        title: string,
+        extra: Partial<MemoryCreateChange> = {},
+      ) => store.commitChange({ change: { kind: 'create', type, title, ...extra } });
+      const mentions = async (id: string) =>
+        (await store.getRecord(id)).linksOut
+          .filter((link) => link.linkType === 'mentions')
+          .map((link) => link.other.id)
+          .sort();
+
+      const pricing = (await create('note', 'Pricing', { aliases: ['Price list'] })).record;
+      const project = (await create('project', 'Launch', { key: 'LCH' })).record;
+      const task = (await create('task', 'Ship', { parentProjectId: project.id })).record;
+      const page = await create('note', 'Overview', {
+        body: `See [[pricing]], [[price list|prices]] and [[${task.ref}]].\nThen [[Roadmap page]].`,
+      });
+      assert.deepEqual(page.unresolvedLinks, [
+        { target: 'Roadmap page', reason: 'missing', line: 2 },
+      ]);
+      assert.deepEqual(await mentions(page.record.id), [pricing.id, task.id].sort());
+
+      // A page created later under that title is linked, without a new revision.
+      const roadmap = (await create('note', 'Roadmap page')).record;
+      assert.equal((await mentions(page.record.id)).includes(roadmap.id), true);
+      assert.equal((await store.getRecord(page.record.id)).record.revision, 1);
+
+      const backlinks = await store.getBacklinks(roadmap.id);
+      assert.deepEqual(
+        backlinks.groups.map(({ linkType, links }) => [linkType, links[0]!.from.id]),
+        [['mentions', page.record.id]],
+      );
+      assert.deepEqual(backlinks.groups[0]!.links[0]!.mention, {
+        line: 2,
+        text: 'Then [[Roadmap page]].',
+      });
+
+      const graph = await store.getGraph(pricing.id, { depth: 3 });
+      assert.deepEqual(
+        graph.nodes.map((node) => [node.id, node.depth]).sort(),
+        [
+          [pricing.id, 0],
+          [page.record.id, 1],
+          [task.id, 2],
+          [roadmap.id, 2],
+          [project.id, 3],
+        ].sort(),
+      );
+      assert.equal(graph.edges.length, 4);
+      assert.equal((await store.getPath(pricing.id, project.id)).length, 3);
+
+      // Out of the body, out of the links. The manual link stays.
+      await store.commitChange({
+        change: {
+          kind: 'link',
+          fromId: page.record.id,
+          toId: pricing.id,
+          linkType: 'related_to',
+        },
+      });
+      await store.commitChange({
+        change: {
+          kind: 'update',
+          id: page.record.id,
+          expectedRevision: 1,
+          reason: 'Shorter',
+          patch: { body: 'See [[Nowhere]].' },
+        },
+      });
+      assert.deepEqual(await mentions(page.record.id), []);
+      assert.equal((await store.getBacklinks(pricing.id)).groups[0]!.linkType, 'related_to');
+
+      const report = await store.lint();
+      assert.deepEqual(
+        report.findings
+          .filter((finding) => finding.kind === 'broken_link')
+          .map((finding) => [finding.record.id, finding.link!.target]),
+        [[page.record.id, 'Nowhere']],
+      );
+      assert.deepEqual(
+        report.findings
+          .filter((finding) => finding.kind === 'orphan_page')
+          .map((finding) => finding.record.id),
+        [roadmap.id],
+      );
+      await assert.rejects(
+        store.getGraph(pricing.id, {}, { workspaceId: c.otherWorkspaceId }),
+        (error: unknown) => error instanceof MemoryError && error.code === 'not_found',
+      );
+      assert.equal((await store.lint({}, { workspaceId: c.otherWorkspaceId })).total, 0);
     });
 
     // ----------------------------------------------------------------- spaces

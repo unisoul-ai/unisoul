@@ -42,8 +42,9 @@ export const MEMORY_DB_FILE = 'memory.db';
  * 1: records, revisions, links, project sprints, FTS.
  * 2: record numbers and project keys, linked assignees, workspace sprints, sprint merge.
  * 3: Knowledge Hubs.
+ * 4: aliases, knowledge types (person, concept, source) and graph link types.
  */
-export const MEMORY_SQLITE_SCHEMA_VERSION = 3;
+export const MEMORY_SQLITE_SCHEMA_VERSION = 4;
 
 /**
  * The default database path: `$UNISOUL_MEMORY_DB`, else `memory.db` inside
@@ -355,6 +356,120 @@ CREATE INDEX IF NOT EXISTS memory_hubs_list_idx
   ON memory_hubs (workspace_id, display_order, added_at);
 `;
 
+/**
+ * Version 4: aliases, the person, concept and source types, and the references,
+ * supersedes and mentions link types. SQLite cannot change a CHECK, so both
+ * tables are rebuilt with every row (and rowid, which the search index points
+ * at) unchanged. Foreign keys must be off while it runs: dropping the old
+ * records table would otherwise cascade to revisions, links and hubs.
+ */
+const SCHEMA_V4 = `
+CREATE TABLE memory_records_v4 (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  type TEXT NOT NULL
+    CHECK (type IN ('project', 'task', 'note', 'decision', 'person', 'concept', 'source')),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL,
+  fields TEXT NOT NULL DEFAULT '{}',
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_name TEXT NOT NULL,
+  created_by_user_id TEXT,
+  updated_at TEXT NOT NULL,
+  updated_by_agent_connection_id TEXT,
+  updated_by_name TEXT NOT NULL,
+  updated_by_user_id TEXT,
+  archived_at TEXT,
+  sprint_id TEXT,
+  number INTEGER,
+  key TEXT
+    CHECK (key IS NULL OR (length(key) BETWEEN 2 AND 6 AND key GLOB '[A-Z]*' AND key NOT GLOB '*[^A-Z0-9]*')),
+  assignee_user_id TEXT,
+  assignee_agent_connection_id TEXT
+    CHECK (assignee_user_id IS NULL OR assignee_agent_connection_id IS NULL),
+  aliases TEXT NOT NULL DEFAULT '[]',
+  UNIQUE (id, workspace_id)
+);
+INSERT INTO memory_records_v4 (
+  rowid,
+  id, workspace_id, type, title, body, tags, status, fields, revision, created_at,
+  created_by_agent_connection_id, created_by_name, created_by_user_id, updated_at,
+  updated_by_agent_connection_id, updated_by_name, updated_by_user_id, archived_at, sprint_id,
+  number, key, assignee_user_id, assignee_agent_connection_id
+)
+SELECT
+  rowid,
+  id, workspace_id, type, title, body, tags, status, fields, revision, created_at,
+  created_by_agent_connection_id, created_by_name, created_by_user_id, updated_at,
+  updated_by_agent_connection_id, updated_by_name, updated_by_user_id, archived_at, sprint_id,
+  number, key, assignee_user_id, assignee_agent_connection_id
+FROM memory_records;
+DROP TABLE memory_records;
+ALTER TABLE memory_records_v4 RENAME TO memory_records;
+CREATE INDEX memory_records_list_idx
+  ON memory_records (workspace_id, type, archived_at, updated_at DESC);
+CREATE INDEX memory_records_sprint_idx ON memory_records (sprint_id);
+CREATE UNIQUE INDEX memory_records_number_uniq ON memory_records (workspace_id, number);
+CREATE UNIQUE INDEX memory_records_project_key_uniq
+  ON memory_records (workspace_id, key) WHERE type = 'project' AND key IS NOT NULL;
+CREATE TRIGGER memory_records_fts_insert AFTER INSERT ON memory_records BEGIN
+  INSERT INTO memory_records_fts (rowid, title, body) VALUES (new.rowid, new.title, new.body);
+END;
+CREATE TRIGGER memory_records_fts_delete AFTER DELETE ON memory_records BEGIN
+  INSERT INTO memory_records_fts (memory_records_fts, rowid, title, body)
+    VALUES ('delete', old.rowid, old.title, old.body);
+END;
+CREATE TRIGGER memory_records_fts_update AFTER UPDATE OF title, body ON memory_records BEGIN
+  INSERT INTO memory_records_fts (memory_records_fts, rowid, title, body)
+    VALUES ('delete', old.rowid, old.title, old.body);
+  INSERT INTO memory_records_fts (rowid, title, body) VALUES (new.rowid, new.title, new.body);
+END;
+
+CREATE TABLE memory_links_v4 (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  to_id TEXT NOT NULL,
+  link_type TEXT NOT NULL CHECK (
+    link_type IN ('contains', 'depends_on', 'related_to', 'references', 'supersedes', 'mentions')
+  ),
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_name TEXT NOT NULL,
+  created_by_user_id TEXT,
+  removed_at TEXT,
+  removed_by_agent_connection_id TEXT,
+  removed_by_name TEXT,
+  removed_by_user_id TEXT,
+  removed_reason TEXT,
+  FOREIGN KEY (from_id, workspace_id) REFERENCES memory_records (id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (to_id, workspace_id) REFERENCES memory_records (id, workspace_id) ON DELETE CASCADE
+);
+INSERT INTO memory_links_v4 (
+  id, workspace_id, from_id, to_id, link_type, reason, created_at,
+  created_by_agent_connection_id, created_by_name, created_by_user_id, removed_at,
+  removed_by_agent_connection_id, removed_by_name, removed_by_user_id, removed_reason
+)
+SELECT
+  id, workspace_id, from_id, to_id, link_type, reason, created_at,
+  created_by_agent_connection_id, created_by_name, created_by_user_id, removed_at,
+  removed_by_agent_connection_id, removed_by_name, removed_by_user_id, removed_reason
+FROM memory_links;
+DROP TABLE memory_links;
+ALTER TABLE memory_links_v4 RENAME TO memory_links;
+CREATE UNIQUE INDEX memory_links_active_uniq
+  ON memory_links (from_id, to_id, link_type) WHERE removed_at IS NULL;
+CREATE UNIQUE INDEX memory_links_single_parent_uniq
+  ON memory_links (to_id) WHERE link_type = 'contains' AND removed_at IS NULL;
+CREATE INDEX memory_links_to_idx ON memory_links (workspace_id, to_id);
+CREATE INDEX memory_links_from_idx ON memory_links (workspace_id, from_id);
+`;
+
 type Row = Record<string, SQLInputValue>;
 
 const RECORD_COLUMNS = [
@@ -381,6 +496,7 @@ const RECORD_COLUMNS = [
   'key',
   'assignee_user_id',
   'assignee_agent_connection_id',
+  'aliases',
 ] as const;
 
 const LINK_COLUMNS = [
@@ -457,10 +573,12 @@ function recordRow(record: MemoryRecord): Row {
     key: record.key ?? null,
     assignee_user_id: record.assigneeUserId ?? null,
     assignee_agent_connection_id: record.assigneeAgentConnectionId ?? null,
+    aliases: JSON.stringify(record.aliases ?? []),
   };
 }
 
 function toRecord(row: Record<string, unknown>): MemoryRecord {
+  const aliases = JSON.parse(row.aliases as string) as string[];
   return {
     id: row.id as string,
     workspaceId: row.workspace_id as string,
@@ -485,6 +603,7 @@ function toRecord(row: Record<string, unknown>): MemoryRecord {
     key: text(row.key),
     assigneeUserId: text(row.assignee_user_id),
     assigneeAgentConnectionId: text(row.assignee_agent_connection_id),
+    ...(aliases.length > 0 ? { aliases } : {}),
   };
 }
 
@@ -786,6 +905,9 @@ export class SqliteBackend implements MemoryBackend {
       );
     }
     if (version < MEMORY_SQLITE_SCHEMA_VERSION) {
+      const orphans = () => this.db.prepare('PRAGMA foreign_key_check').all().length;
+      // Version 4 rebuilds the records table. SQLite ignores this pragma inside a transaction.
+      this.db.exec('PRAGMA foreign_keys = OFF');
       this.db.exec('BEGIN IMMEDIATE');
       try {
         // Re-read under the write lock: another process may have migrated first.
@@ -803,11 +925,20 @@ export class SqliteBackend implements MemoryBackend {
         if (current < 3) {
           this.db.exec(SCHEMA_V3);
         }
+        if (current < 4) {
+          const before = orphans();
+          this.db.exec(SCHEMA_V4);
+          if (orphans() > before) {
+            throw new Error('The memory database upgrade would lose links. Nothing was changed.');
+          }
+        }
         this.db.exec(`PRAGMA user_version = ${MEMORY_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
       } catch (error) {
         this.db.exec('ROLLBACK');
         throw error;
+      } finally {
+        this.db.exec('PRAGMA foreign_keys = ON');
       }
     }
   }
