@@ -142,6 +142,18 @@ export {
   type WorkspaceContextOptions,
 } from './hubs.js';
 export {
+  HUB_INDEX_EXCERPT_CHARS,
+  HUB_INDEX_PAGES_MAX,
+  hubIndexMarkdown,
+  hubIndexView,
+} from './hub-index.js';
+export {
+  deriveMemorySpace,
+  isMemorySpace,
+  normalizeSpaceFilter,
+  type MemorySpaceContext,
+} from './space.js';
+export {
   knowledgeRecordUrl,
   memoryRecordUrl,
   memorySprintUrl,

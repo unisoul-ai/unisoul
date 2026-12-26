@@ -5,6 +5,7 @@
  */
 import { UNLINKED_KNOWLEDGE_HINT, readToolTrigger, writeToolTrigger } from './agent-guidance.js';
 import { hasUnlinkedKnowledge, listActiveWork, listKnowledgeHubs } from './hubs.js';
+import { hubIndexView } from './hub-index.js';
 import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
@@ -19,6 +20,7 @@ import {
   MEMORY_PROJECT_STATUSES,
   MEMORY_LINK_TYPES,
   MEMORY_RECORD_TYPES,
+  MEMORY_SPACES,
   MEMORY_SPRINT_LIMITS,
   MEMORY_TASK_PRIORITIES,
   MemoryError,
@@ -87,6 +89,7 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
     'assigned_to_me',
     'sort',
     'hub',
+    'space',
   ],
   get: ['id'],
   history: ['id', 'limit', 'before_revision'],
@@ -95,6 +98,7 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
   board: ['sprint_id', 'sprint', 'project_id'],
   assignees: [],
   hubs: [],
+  hub_index: ['id', 'include_archived', 'markdown'],
 };
 
 export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]>> = {
@@ -224,7 +228,7 @@ function readDescription(names: MemoryToolNames): string {
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
     `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to.`,
-    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records, plus active_projects and current_sprints; read the hubs before company, product, brand or planning work. get and search items return is_company_hub; search takes hub=exclude|only. Write with ${names.write}.`,
+    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records, plus active_projects and current_sprints; read the hubs before company, product, brand or planning work. get and search items return is_company_hub; search takes hub=exclude|only. action=hub_index: the Knowledge pages linked to one hub (id), grouped by type and by topic (tag), with excerpts and link counts; markdown=true adds it as an index.md. search takes space=knowledge|project: knowledge is hubs plus notes and decisions outside projects, project is projects, tasks and what projects contain; get returns space. Write with ${names.write}.`,
   ].join(' ');
 }
 
@@ -295,6 +299,17 @@ const MEMORY_READ_SCHEMA = {
       description:
         'search: exclude leaves out Knowledge Hubs, only returns just them; omit for all records.',
     },
+    space: {
+      type: 'string',
+      enum: [...MEMORY_SPACES],
+      description:
+        'search: only Knowledge (hubs, and notes and decisions outside projects) or only Project records; omit for all records.',
+    },
+    markdown: {
+      type: 'boolean',
+      default: false,
+      description: 'hub_index: also return the index as a Markdown document.',
+    },
     scope: {
       type: 'string',
       enum: ['workspace', 'all'],
@@ -350,7 +365,7 @@ const MEMORY_WRITE_SCHEMA = {
     fields: {
       type: 'object',
       description:
-        'project: statuses, its own task statuses in board order ([{key, label, category: todo|active|waiting|done, tone?}]; null returns to the defaults). task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD).',
+        'project: statuses, its own task statuses in board order ([{key, label, category: todo|active|waiting|done, tone?}]; null returns to the defaults). task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD). note and decision: space (knowledge|project), only to override where the record belongs; null returns to the derived space.',
     },
     parent_project_id: {
       ...ID_SCHEMA,
@@ -680,6 +695,7 @@ async function runRead(
             hit.rank,
             hit.record.type === 'task' ? (hit.sprint ?? null) : undefined,
             hit.isCompanyHub === true,
+            hit.space,
           ),
         ),
         next_cursor: result.nextCursor,
@@ -693,6 +709,7 @@ async function runRead(
         links_out: found.linksOut.map(linkView),
         links_in: found.linksIn.map(linkView),
         is_company_hub: Boolean(found.hub),
+        ...(found.space ? { space: found.space } : {}),
         ...(found.hub ? { company_hub: hubView(found.hub) } : {}),
       };
     }
@@ -763,6 +780,17 @@ async function runRead(
         })),
         ...(await listActiveWork(store, scope)),
       };
+    case 'hub_index': {
+      const id = optionalId(args, 'id');
+      if (id === undefined) throw invalidArg('id', 'id is required: the Knowledge Hub.');
+      const markdown = optionalBoolean(args, 'markdown') === true;
+      const index = await store.getHubIndex(
+        id,
+        { includeArchived: optionalBoolean(args, 'include_archived') ?? false },
+        scope,
+      );
+      return { action, ...hubIndexView(index, { markdown }) };
+    }
     default: {
       const sprintId = optionalString(args, 'sprint_id');
       const projectId = optionalId(args, 'project_id');

@@ -75,6 +75,7 @@ function mockStore(overrides: Partial<MemoryStore> = {}) {
     mergeSprints: vi.fn<MemoryStore['mergeSprints']>(),
     commitBatch: vi.fn<MemoryStore['commitBatch']>(),
     listHubs: vi.fn<MemoryStore['listHubs']>(async () => []),
+    getHubIndex: vi.fn<MemoryStore['getHubIndex']>(),
     addHub: vi.fn<MemoryStore['addHub']>(),
     removeHub: vi.fn<MemoryStore['removeHub']>(),
     close: vi.fn<MemoryStore['close']>(async () => undefined),

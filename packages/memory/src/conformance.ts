@@ -23,10 +23,11 @@ import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { hasUnlinkedKnowledge, listActiveWork } from './hubs.js';
 import { LocalMemoryStore } from './store.js';
 import type { NormalizedActor } from './validate.js';
-import { MEMORY_HUB_FILTERS, MemoryError } from './types.js';
+import { MEMORY_HUB_FILTERS, MEMORY_SPACES, MemoryError } from './types.js';
 import type {
   MemoryActor,
   MemoryHub,
+  MemoryHubIndex,
   MemoryLink,
   MemoryRecord,
   MemoryRevision,
@@ -797,6 +798,19 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         },
       });
 
+      const spaceSearches: Array<[MemorySearchOptions, null]> = MEMORY_SPACES.flatMap((space) =>
+        (
+          [
+            {},
+            { includeArchived: true },
+            { sort: 'priority' },
+            { type: 'note' },
+            { projectId: ops.id, includeArchived: true },
+            { query: 'records' },
+            ...(options.hubs === false ? [] : MEMORY_HUB_FILTERS.map((hub) => ({ hub }))),
+          ] satisfies MemorySearchOptions[]
+        ).map((search): [MemorySearchOptions, null] => [{ ...search, space }, null]),
+      );
       const hubSearches: Array<[MemorySearchOptions, null]> = [];
       if (options.hubs !== false) {
         // A hub of each kind that counts: a project, a task in a project, an
@@ -860,6 +874,7 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         [{ projectId: app.id, sprint: 'backlog', type: 'task' }, null],
         [{ includeArchived: true }, null],
         ...hubSearches,
+        ...spaceSearches,
       ];
       for (const [search, who] of searches) {
         const pages = async (engine: MemoryEngine) => {
@@ -885,11 +900,13 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
 
       for (const includeArchived of [false, true]) {
         for (const hub of [undefined, ...MEMORY_HUB_FILTERS]) {
-          assert.deepEqual(
-            await own.getSummary(ws, { includeArchived, hub }),
-            await fallback.getSummary(ws, { includeArchived, hub }),
-            `summary includeArchived=${includeArchived} hub=${hub}`,
-          );
+          for (const space of [undefined, ...MEMORY_SPACES]) {
+            assert.deepEqual(
+              await own.getSummary(ws, { includeArchived, hub, space }),
+              await fallback.getSummary(ws, { includeArchived, hub, space }),
+              `summary includeArchived=${includeArchived} hub=${hub} space=${space}`,
+            );
+          }
         }
       }
       const assignees = await own.listAssignees(ws);
@@ -898,6 +915,63 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
       assert.equal(assignees.find((option) => option.name === 'Ana')?.taskCount, 3);
       await own.settled();
       await fallback.settled();
+    });
+
+    // ----------------------------------------------------------------- spaces
+
+    test('splits records into Knowledge and Project spaces', async (c) => {
+      const store = new LocalMemoryStore(c.backend, {
+        workspaceId: c.workspaceId,
+        defaultActor: { agentConnectionId: c.agentId, name: 'Claude' },
+      });
+      const create = async (
+        type: 'project' | 'task' | 'note' | 'decision',
+        title: string,
+        extra: { parentProjectId?: string; fields?: Record<string, unknown> } = {},
+      ) =>
+        (await store.commitChange({ change: { kind: 'create', type, title, ...extra } })).record.id;
+      const project = await create('project', 'Launch');
+      const inside = { parentProjectId: project };
+      const work = [
+        project,
+        await create('task', 'Launch page', inside),
+        await create('task', 'Loose task'),
+        await create('note', 'Launch minutes', inside),
+        await create('decision', 'Launch in May', inside),
+        await create('note', 'Launch scratch', { fields: { space: 'project' } }),
+      ];
+      const knowledge = [
+        await create('note', 'Launch playbook'),
+        await create('decision', 'Launch weekly'),
+        await create('note', 'Launch lessons', { ...inside, fields: { space: 'knowledge' } }),
+      ];
+      const walk = async (search: MemorySearchOptions) => {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await store.search({ ...search, limit: 2, cursor });
+          assert.equal(page.items.length === 2 || page.nextCursor === null, true);
+          for (const hit of page.items) {
+            ids.push(hit.record.id);
+            assert.equal(hit.space, search.space);
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        return ids.sort();
+      };
+      for (const search of [{}, { sort: 'priority' as const }]) {
+        assert.deepEqual(await walk({ ...search, space: 'knowledge' }), [...knowledge].sort());
+        assert.deepEqual(await walk({ ...search, space: 'project' }), [...work].sort());
+        assert.deepEqual(await walk(search), [...knowledge, ...work].sort());
+      }
+      assert.equal((await walk({ query: 'launch', space: 'knowledge' })).length, 3);
+      assert.deepEqual(await walk({ projectId: project, space: 'knowledge' }), [knowledge[2]]);
+      assert.equal((await store.getSummary()).total, 9);
+      assert.equal((await store.getSummary({ space: 'knowledge' })).total, 3);
+      const summary = await store.getSummary({ space: 'project' });
+      assert.deepEqual([summary.total, summary.projects[0]!.taskCount], [6, 1]);
+      assert.equal((await store.getRecord(knowledge[2]!)).space, 'knowledge');
+      assert.equal((await store.getRecord(work[3]!)).space, 'project');
     });
 
     // --------------------------------------------------- the engine end to end
@@ -1314,6 +1388,81 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           change: { kind: 'link', fromId: hub.id, toId: decision.id, linkType: 'related_to' },
         });
         assert.equal(await hasUnlinkedKnowledge(store, [decision]), false);
+      });
+
+      test('indexes the Knowledge pages linked to a hub', async (c) => {
+        const store = new LocalMemoryStore(c.backend, {
+          workspaceId: c.workspaceId,
+          defaultActor: { agentConnectionId: c.agentId, name: 'Claude' },
+        });
+        const create = async (
+          type: 'project' | 'note' | 'decision',
+          title: string,
+          tags: string[] = [],
+          parentProjectId?: string,
+        ) =>
+          (
+            await store.commitChange({
+              change: {
+                kind: 'create',
+                type,
+                title,
+                tags,
+                ...(parentProjectId ? { parentProjectId } : {}),
+              },
+            })
+          ).record.id;
+        const link = async (fromId: string, toId: string) => {
+          await store.commitChange({
+            change: { kind: 'link', fromId, toId, linkType: 'related_to' },
+          });
+        };
+        const hub = await create('note', 'Company');
+        const project = await create('project', 'Launch');
+        const pricing = await create('note', 'Pricing', ['sales', 'brand']);
+        const voice = await create('decision', 'Voice', ['brand']);
+        const about = await create('note', 'About us');
+        const old = await create('note', 'Old page', ['legacy']);
+        const minutes = await create('note', 'Minutes', ['sales'], project);
+        const unlinked = await create('note', 'Unlinked', ['sales']);
+        await store.addHub({ id: hub });
+        for (const id of [project, pricing, voice, about, old, minutes]) await link(hub, id);
+        await link(pricing, unlinked);
+        await link(pricing, old);
+        await store.commitChange({ change: { kind: 'archive', id: old, reason: 'Outdated' } });
+
+        const index = await store.getHubIndex(hub);
+        assert.deepEqual(index.totals, { pages: 3, topics: 2, untagged: 1, otherLinked: 2 });
+        assert.deepEqual(
+          index.byType.map(({ type, pages }) => [type, pages.map((page) => page.id)]),
+          [
+            ['note', [about, pricing]],
+            ['decision', [voice]],
+          ],
+        );
+        assert.deepEqual(
+          index.byTopic.map(({ topic, pages }) => [topic, pages.map((page) => page.id)]),
+          [
+            ['brand', [pricing, voice]],
+            ['sales', [pricing]],
+            [null, [about]],
+          ],
+        );
+        const linksOf = (pages: MemoryHubIndex) =>
+          pages.byTopic[0]!.pages.find((page) => page.id === pricing)!.links;
+        assert.deepEqual(linksOf(index), { inbound: 2, outbound: 2, total: 2 });
+        const all = await store.getHubIndex(hub, { includeArchived: true });
+        assert.equal(all.totals.pages, 4);
+        assert.deepEqual(linksOf(all), { inbound: 3, outbound: 3, total: 3 });
+
+        await assert.rejects(
+          store.getHubIndex(pricing),
+          (error: unknown) => error instanceof MemoryError && error.code === 'validation_failed',
+        );
+        await assert.rejects(
+          store.getHubIndex(hub, {}, { workspaceId: c.otherWorkspaceId }),
+          (error: unknown) => error instanceof MemoryError && error.code === 'not_found',
+        );
       });
 
       test('separates hubs from other records in search, summary and urls', async (c) => {

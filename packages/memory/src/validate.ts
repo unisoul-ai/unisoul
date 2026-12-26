@@ -14,6 +14,7 @@ import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
   MEMORY_FIELD_KEYS,
+  MEMORY_SPACES,
   MEMORY_LIMITS,
   MEMORY_LINK_TYPES,
   MEMORY_PROJECT_KEY_PATTERN,
@@ -409,6 +410,12 @@ function fieldValue(type: MemoryRecordType, key: string, value: unknown): unknow
   }
   if (type === 'project' && key === 'statuses') {
     return normalizeProjectStatuses(value);
+  }
+  if (key === 'space') {
+    if (!(MEMORY_SPACES as readonly unknown[]).includes(value)) {
+      fail('fields.space', `fields.space must be one of: ${MEMORY_SPACES.join(', ')}.`);
+    }
+    return value;
   }
   if (type === 'decision' && key === 'decided_on') {
     if (typeof value !== 'string' || !isValidMemoryDate(value)) {
