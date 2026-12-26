@@ -19,6 +19,8 @@ import {
   type MemoryHubAddInput,
   type MemoryHubAddResult,
   type MemoryHubEntry,
+  type MemoryHubIndex,
+  type MemoryHubIndexOptions,
   type MemoryHubListOptions,
   type MemoryHubRemoveInput,
   type MemoryHubRemoveResult,
@@ -162,6 +164,15 @@ export interface MemoryStore {
    * time added. Hubs whose record is archived are hidden unless asked for.
    */
   listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]>;
+  /**
+   * The Knowledge pages linked to a hub, grouped by type and by topic (tag),
+   * with link counts and totals. Fails for a record that is not a hub.
+   */
+  getHubIndex(
+    id: string,
+    options?: MemoryHubIndexOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryHubIndex>;
   /** Add a record as a Knowledge Hub, or change the slug or order of an existing hub. */
   addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult>;
   /** Stop a record being a Knowledge Hub. The record is untouched. */
@@ -291,6 +302,14 @@ export class LocalMemoryStore implements MemoryStore {
 
   listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]> {
     return this.run(() => this.engine.listHubs(this.ws(scope), options));
+  }
+
+  getHubIndex(
+    id: string,
+    options?: MemoryHubIndexOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryHubIndex> {
+    return this.run(() => this.engine.getHubIndex(this.ws(scope), id, options));
   }
 
   addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult> {

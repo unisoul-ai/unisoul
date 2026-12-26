@@ -19,6 +19,7 @@ import {
   type MemoryRevision,
   type MemoryScope,
   type MemorySearchOptions,
+  type MemorySpace,
   type MemorySprint,
   type MemorySprintCompletionPreview,
   type MemorySprintDetail,
@@ -99,6 +100,7 @@ export function searchItemView(
   rank: number | null,
   sprint?: MemorySprintRef | null,
   isCompanyHub?: boolean,
+  space?: MemorySpace,
 ): Record<string, unknown> {
   const body = record.body.trim();
   return {
@@ -117,6 +119,7 @@ export function searchItemView(
     ...(rank === null ? {} : { rank }),
     ...(sprint === undefined ? {} : { sprint }),
     ...(isCompanyHub === undefined ? {} : { is_company_hub: isCompanyHub }),
+    ...(space === undefined ? {} : { space }),
   };
 }
 
@@ -372,6 +375,7 @@ export async function searchOptions(
     assignedToMe: optionalBoolean(args, 'assigned_to_me'),
     sort: optionalString(args, 'sort') as MemorySearchOptions['sort'],
     hub: optionalString(args, 'hub') as MemorySearchOptions['hub'],
+    space: optionalString(args, 'space') as MemorySearchOptions['space'],
     includeArchived: includeArchived ?? false,
     limit: optionalNumber(args, 'limit'),
     cursor: optionalString(args, 'cursor') ?? null,

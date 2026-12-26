@@ -18,8 +18,8 @@ Most people use memory through the [local MCP server](../mcp-local) (`memory` an
 | ---------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `project`  | `planned` (default), `active`, `paused`, `done`, `archived`                      | `statuses` (its own task statuses)                                                          |
 | `task`     | `not_started` (default), `in_progress`, `waiting`, `on_hold`, `done`, `archived` | `priority` (`urgent`, `high`, `medium`, `low`, or none), `area`, `assignee`, `due`, `order` |
-| `note`     | `active`                                                                         | none                                                                                        |
-| `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`                                                                                |
+| `note`     | `active`                                                                         | `space` (`knowledge` or `project`; normally left out)                                       |
+| `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`, `space`                                                                       |
 
 Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 characters), up to 20 lower-case tags and a revision number.
 
@@ -35,6 +35,16 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
 - **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`; active sources are refused (complete them first).
 - **Sprint labels.** Stored statuses stay `planned`, `active` and `completed`. Reads add `label`: active is `Current`, the first planned sprint by position (in its project, or among workspace sprints) is `Next`, later planned sprints are `Future`, completed is `Done`. Sprint filters take `current`, `next`, `future` and `done` too.
 - **Knowledge Hubs.** A workspace can add records (normally notes) as Knowledge Hubs: the entry points Agents read before company, product or marketing work. A workspace can have several, for example one per company that shares it. `addHub({ id, slug?, displayOrder? })` adds one, or changes the slug or order of a record that already is one; `removeHub({ id })` removes the hub entry and leaves the record alone; `listHubs()` returns them by `displayOrder`, then by when they were added. A new hub goes last. Slugs are optional and unique in the workspace. Archived records are refused, and an archived hub is hidden from the list until it is unarchived. `getRecord` returns `hub` (the entry, or `null`) and every search hit has `isCompanyHub`; both stay set while a hub is archived. `search` and `getSummary` take `hub`: `exclude` leaves hubs out, `only` covers just them, and without it all records count. A hub links to projects, personas and docs with ordinary `related_to` links.
+- **Knowledge and Project spaces.** Every record is in one space, `knowledge` or `project`, derived when it is read, so nothing is moved or rewritten. The first rule that applies wins:
+  1. An explicit marker: `fields.space` on a note or decision (`null` clears it).
+  2. A Knowledge Hub is knowledge, whatever its type and wherever it sits.
+  3. Projects and tasks are project, also when a hub links to them.
+  4. A note or decision contained in a project is project, also when a hub links to it.
+  5. Every other note or decision is knowledge, linked to a hub or not.
+
+  `search` and `getSummary` take `space`; without it all records count, as before. `getRecord` returns `space`, and search hits carry it when the search filtered by it. `deriveMemorySpace` is the rule on its own. Storage backends need no change: the engine applies the filter.
+
+- **Hub index.** `getHubIndex(id, { includeArchived? })` returns the Knowledge pages linked to a hub (either direction), grouped by type and by topic (tag), with excerpts, link counts and totals. Linked records in the project space are only counted (`totals.otherLinked`). A record that is not a hub is refused, and archived pages and hubs need `includeArchived`. `hubIndexMarkdown(index)` renders it as an `index.md`. At most `HUB_INDEX_PAGES_MAX` (500) pages are listed, most recently updated first; `truncated` says when there are more, and counts still cover them.
 - **Task statuses per project.** A project can define its own task statuses in `fields.statuses`: 1 to 20 of `{ key, label, category, tone? }`, in board order. A key is lowercase letters and digits joined by single underscores (`followed_up`). `category` is `todo`, `active`, `waiting` or `done`, and `done` is what counts as finished. Its tasks then take those statuses only, and a new task starts in the first `todo` status (else the first one). `null` goes back to the defaults. Every project has `archived` as well, and it cannot be redefined. Projects that set nothing, and tasks with no project, use the statuses in the table above.
   - **Removing a status** is refused while tasks that are not archived still have it, and so is starting or stopping custom statuses while that would strand a task. Add the new statuses, move the tasks, then remove the old ones.
   - **Archived tasks** hold `archived`, so they never block a change. Unarchive restores the earlier status, or the project's default one if that status has gone.
@@ -146,6 +156,11 @@ interface MemoryStore {
   ): Promise<MemorySprintMergeResult>;
   commitBatch(input: MemoryBatchInput, context?: MemoryWriteContext): Promise<MemoryBatchResult>;
   listHubs(options?: MemoryHubListOptions, scope?: MemoryScope): Promise<MemoryHubEntry[]>;
+  getHubIndex(
+    id: string,
+    options?: MemoryHubIndexOptions,
+    scope?: MemoryScope,
+  ): Promise<MemoryHubIndex>;
   addHub(input: MemoryHubAddInput, context?: MemoryWriteContext): Promise<MemoryHubAddResult>;
   removeHub(
     input: MemoryHubRemoveInput,
@@ -211,7 +226,7 @@ if (result.ok) {
 
 | Tool           | Actions                                                                                                                                                                                                                                |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`                                                                                                                                                          |
+| `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`, `hub_index`                                                                                                                                             |
 | `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `add_company_hub`, `remove_company_hub`, `batch` |
 
 Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them, and a call missing required arguments gets one error naming all of them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
@@ -238,11 +253,33 @@ Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool desc
 
 `reason` is optional for `link`, `sprint_create`, `sprint_start`, `sprint_assign` and `sprint_merge`; the stored reason is then the action name.
 
-New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority`, `priority: none` and `hub` (`exclude` or `only`) on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
+New arguments: `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority`, `priority: none`, `hub` (`exclude` or `only`) and `space` (`knowledge` or `project`) on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
 
 ### Knowledge Hubs
 
 `memory_write` with `action: 'add_company_hub'` makes a record a Knowledge Hub (`id`, and optionally `slug` and `display_order`); calling it again on a hub changes its slug or order. `remove_company_hub` takes `id`. Both work inside `batch`, and neither takes a `reason`. `memory` with `action: 'hubs'` lists the hubs and the active work (`active_projects`, `current_sprints`), search items carry `is_company_hub`, and `get` returns `is_company_hub` (with `company_hub`: slug, order and when it was added, when it is one).
+
+`memory` with `action: 'hub_index'` and a hub's `id` (optionally `include_archived` and `markdown`) returns the hub's topic index:
+
+```jsonc
+{
+  "action": "hub_index",
+  "hub": { "id", "ref", "type", "title", "slug", "excerpt", "url", "updated_at", "archived", "links", "company_hub" },
+  "totals": { "pages": 3, "topics": 2, "untagged": 1, "other_linked": 2 },
+  // Each page once in full, under its type. Pages are sorted by title.
+  "by_type": [{ "type": "note", "count": 2, "pages": [{
+    "id", "ref", "type", "title", "status", "tags", "excerpt", "url", "updated_at", "archived", "is_company_hub",
+    "links": { "inbound": 2, "outbound": 2, "total": 2 }
+  }] }],
+  // The same pages by tag, short; untagged pages last, with topic null.
+  "by_topic": [{ "topic": "brand", "count": 2, "pages": [{ "id", "ref", "type", "title" }] }],
+  "updated_at": "2026-12-01T00:00:00.000Z", // newest page, or null
+  "truncated": false,
+  "markdown": "# Company\n..." // only with markdown: true
+}
+```
+
+`related_to` links have no direction, so they count as both `inbound` and `outbound` and once in `total`. `hubIndexView(index, { markdown? })` builds the same payload for other servers.
 
 Servers get the same summary from `listKnowledgeHubs(store, options?)`, for example to put it in a whoami result:
 

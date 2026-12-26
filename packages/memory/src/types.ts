@@ -78,12 +78,19 @@ export const MEMORY_PRIORITY_SORT_ORDER: readonly (MemoryTaskPriority | null)[] 
   null,
 ];
 
+/**
+ * Where a record belongs: `knowledge` (what the workspace knows) or `project`
+ * (work). Derived on read; see `deriveMemorySpace` for the rules.
+ */
+export const MEMORY_SPACES = ['knowledge', 'project'] as const;
+export type MemorySpace = (typeof MEMORY_SPACES)[number];
+
 /** Allowed `fields` keys per type. Unknown keys are rejected. */
 export const MEMORY_FIELD_KEYS: Readonly<Record<MemoryRecordType, readonly string[]>> = {
   project: ['statuses'],
   task: ['priority', 'area', 'assignee', 'due', 'order'],
-  note: [],
-  decision: ['decided_on'],
+  note: ['space'],
+  decision: ['decided_on', 'space'],
 };
 
 export const MEMORY_LINK_TYPES = ['contains', 'depends_on', 'related_to'] as const;
@@ -179,9 +186,16 @@ export interface ProjectFields {
   statuses?: MemoryTaskStatusDefinition[];
 }
 
+export interface NoteFields {
+  /** Puts the note in this space whatever it is linked to. Absent: derived. */
+  space?: MemorySpace;
+}
+
 export interface DecisionFields {
   /** YYYY-MM-DD */
   decided_on?: string;
+  /** Puts the decision in this space whatever it is linked to. Absent: derived. */
+  space?: MemorySpace;
 }
 
 export type MemoryFields = Record<string, unknown>;
@@ -461,6 +475,8 @@ export interface MemoryRecordWithLinks {
    * (unarchive brings the hub back) but is left out of hub lists.
    */
   hub?: MemoryHub | null;
+  /** The record's derived space. Set by the stores in this package. */
+  space?: MemorySpace;
 }
 
 /**
@@ -503,6 +519,8 @@ export interface MemorySearchOptions {
   sprint?: string;
   /** Leave Knowledge Hubs out, or return only them. Default: all records. */
   hub?: MemoryHubFilter;
+  /** Only records in this space. Default: all records. */
+  space?: MemorySpace;
   includeArchived?: boolean;
   limit?: number;
   cursor?: string | null;
@@ -531,6 +549,8 @@ export interface MemorySearchHit {
    * hub keeps its entry, so it is still true.
    */
   isCompanyHub?: boolean;
+  /** The record's space. Only set when the search filtered by `space`. */
+  space?: MemorySpace;
 }
 
 export interface MemorySearchResult {
@@ -572,6 +592,8 @@ export interface MemorySummaryOptions {
    * the project list and each project's task count. Default: all records.
    */
   hub?: MemoryHubFilter;
+  /** Summarize only this space, the same way. Default: all records. */
+  space?: MemorySpace;
 }
 
 /** Workspace counts and the project list, for a list or overview page. */
@@ -842,6 +864,73 @@ export interface MemoryHubRemoveResult extends MemoryHubEntry {
 export interface MemoryHubListOptions {
   /** Also list hubs whose record is archived. Default false. */
   includeArchived?: boolean;
+}
+
+export interface MemoryHubIndexOptions {
+  /** Also list archived pages, and take an archived hub. Default false. */
+  includeArchived?: boolean;
+}
+
+/**
+ * A record's active links. `related_to` has no direction, so it counts in both
+ * `inbound` and `outbound` (as `getRecord` lists it) and once in `total`.
+ */
+export interface MemoryHubIndexLinkCounts {
+  inbound: number;
+  outbound: number;
+  total: number;
+}
+
+/** One Knowledge page in a hub's index. */
+export interface MemoryHubIndexEntry {
+  id: string;
+  ref: string | null;
+  type: MemoryRecordType;
+  title: string;
+  status: string;
+  tags: string[];
+  /** The start of the body as plain text. */
+  excerpt: string;
+  /** Web link, or null when the store has no web base URL. */
+  url: string | null;
+  updatedAt: Date;
+  archived: boolean;
+  /** The page is itself a Knowledge Hub. */
+  isCompanyHub: boolean;
+  /** Links to archived records count only with `includeArchived`. */
+  links: MemoryHubIndexLinkCounts;
+}
+
+export interface MemoryHubIndexTopic {
+  /** A tag, or null for the pages without one. */
+  topic: string | null;
+  count: number;
+  pages: MemoryHubIndexEntry[];
+}
+
+/** The Knowledge pages linked to one hub, grouped by type and by topic. */
+export interface MemoryHubIndex {
+  hub: MemoryHub;
+  record: MemoryRecord;
+  /** The hub's own links. */
+  links: MemoryHubIndexLinkCounts;
+  totals: {
+    /** Knowledge pages linked to the hub. */
+    pages: number;
+    /** Distinct tags on them. */
+    topics: number;
+    untagged: number;
+    /** Linked records left out because they are in the project space. */
+    otherLinked: number;
+  };
+  /** Types with at least one page. Pages by title. */
+  byType: Array<{ type: MemoryRecordType; count: number; pages: MemoryHubIndexEntry[] }>;
+  /** Topics by name, untagged pages last. A page is under each of its tags. */
+  byTopic: MemoryHubIndexTopic[];
+  /** When a page was last updated, or null when there are none. */
+  updatedAt: Date | null;
+  /** There are more pages than the index lists. Counts and totals still cover them. */
+  truncated: boolean;
 }
 
 // ------------------------------------------------------------------ batch
