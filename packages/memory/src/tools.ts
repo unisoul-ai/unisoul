@@ -5,13 +5,16 @@
  */
 import { UNLINKED_KNOWLEDGE_HINT, readToolTrigger, writeToolTrigger } from './agent-guidance.js';
 import { hasUnlinkedKnowledge, listActiveWork, listKnowledgeHubs } from './hubs.js';
+import { backlinksView, graphView, neighboursView, pathView } from './graph.js';
 import { hubIndexView } from './hub-index.js';
+import { lintReportView } from './lint.js';
 import { normalizeNotionMarkup } from './notion.js';
 import type { MemoryStore } from './store.js';
 import { sprintPatchFromArgs } from './sprints.js';
 import { MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS } from './statuses.js';
 import {
   MEMORY_BATCH_ACTIONS,
+  MEMORY_GRAPH_LIMITS,
   MEMORY_HUB_FILTERS,
   MEMORY_LIMITS,
   MEMORY_NO_PRIORITY,
@@ -19,6 +22,8 @@ import {
   MEMORY_NOTE_STATUSES,
   MEMORY_PROJECT_STATUSES,
   MEMORY_LINK_TYPES,
+  MEMORY_LINT_LIMITS,
+  MEMORY_MANUAL_LINK_TYPES,
   MEMORY_RECORD_TYPES,
   MEMORY_SPACES,
   MEMORY_SPRINT_LIMITS,
@@ -32,9 +37,11 @@ import {
   type MemoryBatchOperationResult,
   type MemoryChange,
   type MemoryErrorCode,
+  type MemoryGraphOptions,
   type MemoryHubAddResult,
   type MemoryHubRemoveResult,
   type MemoryRecord,
+  type MemoryLinkType,
   type MemoryRecordType,
   type MemorySprint,
   type MemorySprintAssignResult,
@@ -99,6 +106,19 @@ export const MEMORY_READ_ACTION_ARGS: Readonly<Record<string, readonly string[]>
   assignees: [],
   hubs: [],
   hub_index: ['id', 'include_archived', 'markdown'],
+  backlinks: ['id', 'link_types', 'include_archived', 'include_removed'],
+  neighbours: [
+    'id',
+    'depth',
+    'link_types',
+    'types',
+    'include_archived',
+    'include_removed',
+    'limit',
+  ],
+  graph: ['id', 'depth', 'link_types', 'types', 'include_archived', 'include_removed', 'limit'],
+  path: ['from_id', 'to_id', 'depth', 'link_types', 'include_archived'],
+  lint: ['id', 'stale_days', 'limit'],
 };
 
 export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]>> = {
@@ -107,6 +127,7 @@ export const MEMORY_WRITE_ACTION_ARGS: Readonly<Record<string, readonly string[]
     'title',
     'body',
     'tags',
+    'aliases',
     'status',
     'fields',
     'parent_project_id',
@@ -218,7 +239,7 @@ const TASK_STATUSES_TEXT = MEMORY_DEFAULT_TASK_STATUS_DEFINITIONS.map(({ key }) 
 function readDescription(names: MemoryToolNames): string {
   return [
     readToolTrigger(),
-    'It holds projects, tasks, notes and decisions every connected Agent can see.',
+    'It holds projects, tasks, notes, decisions, people, concepts and sources every connected Agent can see.',
     'action=search: a blank query lists newest-updated first; filters type, status, priority, assignee and area (tasks only; assignee and area match case-insensitively), tag, project_id (records the project contains), updated_since (YYYY-MM-DD or an ISO 8601 datetime with Z or an offset; edits, archive and unarchive count as updates, links do not); archived records are hidden unless include_archived, or status=archived. Results carry a body excerpt; use get for the full body.',
     `A task's status is one of ${TASK_STATUSES_TEXT}, archived, or one its project defines in fields.statuses ({key, label, category, tone?}; category is todo, active, waiting or done).`,
     'action=get: a record with its links and current revision.',
@@ -228,7 +249,8 @@ function readDescription(names: MemoryToolNames): string {
     'Sprints are project sprints, or workspace sprints (no project) that take tasks from any project. Labels: active is Current, the first planned sprint is Next, later planned sprints are Future, completed is Done; filters take current, next and future.',
     `action=sprints: a project's sprints with task counts (project_id); without project_id, workspace sprints; scope=all adds every project's sprints; status filters (planned|active|completed|current|next|future|done). action=sprint: one sprint with its tasks by status (sprint_id, or slug with project_id for a project sprint, without for a workspace sprint). action=board: a sprint's tasks grouped by status with their project ref and title (sprint_id, or sprint=active|current|next|<slug>, default active; project_id filters tasks and is looked in first). search takes sprint_id, or sprint=backlog|active|current|next|future|<slug>.`,
     `search also takes priority=none (tasks with no priority), sort=priority (no priority sorts after low), assignee_id (a linked member or Agent) and assigned_to_me. action=assignees: people and Agents tasks can be assigned to.`,
-    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records, plus active_projects and current_sprints; read the hubs before company, product, brand or planning work. get and search items return is_company_hub; search takes hub=exclude|only. action=hub_index: the Knowledge pages linked to one hub (id), grouped by type and by topic (tag), with excerpts and link counts; markdown=true adds it as an index.md. search takes space=knowledge|project: knowledge is hubs plus notes and decisions outside projects, project is projects, tasks and what projects contain; get returns space. Write with ${names.write}.`,
+    `action=hubs: the workspace's Knowledge Hubs (company_hubs, in display order), each with a plain-text excerpt and its directly linked records, plus active_projects and current_sprints; read the hubs before company, product, brand or planning work. get and search items return is_company_hub; search takes hub=exclude|only. action=hub_index: the Knowledge pages linked to one hub (id), grouped by type and by topic (tag), with excerpts and link counts; markdown=true adds it as an index.md. search takes space=knowledge|project: knowledge is hubs, people, concepts and sources, plus notes and decisions outside projects; project is projects, tasks and the notes and decisions in them; get returns space.`,
+    `Graph: [[Title]], [[#12]] and [[DEV-12]] in a body are mentions links. action=backlinks: what links to a record (id), by link type, with the line of each mention. action=neighbours: records within depth 1 to ${MEMORY_GRAPH_LIMITS.depthMax} links of id; action=graph adds the links, as {nodes, edges}; both filter by link_types and types and stop at ${MEMORY_GRAPH_LIMITS.nodesMax} records. action=path: a shortest path from from_id to to_id. action=lint: broken wikilinks, orphan, empty and stale Knowledge pages, and superseded decisions still in use; id checks one hub and what it links to. Write with ${names.write}.`,
   ].join(' ');
 }
 
@@ -245,10 +267,12 @@ function writeDescription(names: MemoryToolNames): string {
   return [
     "Write the workspace's Knowledge and Projects. Every write records which Agent made it and when. Nothing is deleted, only archived (unarchive restores).",
     writeToolTrigger(),
-    'create: pass parent_project_id to put a new task, note or decision inside a project in the same write.',
+    'create: pass parent_project_id to put a new record inside a project in the same write.',
     `update needs expected_revision (the current revision from ${names.read} get) and a reason.`,
     'On update, rewrite the body so it reads as the current truth: fix or remove stale lines, keep what is still valid, state remaining work explicitly; old text stays in revision history, so do not append contradictions or keep struck-through history in the body.',
-    'Links: contains = project to task/note/decision, one parent (replace_parent moves it); depends_on = task to task, no cycles; related_to = any to any, symmetric.',
+    "Links: contains = project to any other record, one parent (replace_parent moves it); depends_on = task to task, no cycles; related_to = any to any, symmetric; references = any to a source; supersedes = new decision to the old one, no cycles (also set the old one's status to superseded).",
+    'Wikilinks: [[Title]], [[#12]], [[DEV-12]] or [[target|label]] in a body become mentions links, kept in step with the body and never linked by hand. Titles match in any case, then aliases (create and patch take aliases, up to 10 other names). unresolved_links in the result lists those that name no record or several: create the page or fix the link.',
+    'Knowledge types besides note and decision: person (fields role, org), concept (an idea or term) and source (a document or page; fields url, author, published_on).',
     'Sprints (phases are sprints, not tags): sprint_create (planned) -> sprint_start (one active per project) -> sprint_complete. sprint_assign moves up to 50 tasks into a sprint of their project or to the backlog (backlog: true). Task create takes sprint_id with parent_project_id; task update takes sprint_id or backlog: true.',
     'sprint_complete: without unfinished_to while tasks are unfinished, or with dry_run, it only returns a preview; unfinished_to=backlog|next_sprint (next_sprint_id, else the next planned sprint, else next_sprint_name creates one); start_next starts that sprint. Task statuses never change. Completed sprints are read-only; only planned sprints can be archived.',
     'Projects get a key (DEV) for task refs (DEV-12): create and update take key (2 to 6 letters or digits, starting with a letter), derived from the title when omitted.',
@@ -271,7 +295,7 @@ const MEMORY_READ_SCHEMA = {
     type: { type: 'string', enum: [...MEMORY_RECORD_TYPES] },
     status: {
       type: 'string',
-      description: `search: a record status. Tasks: ${TASK_STATUSES_TEXT}, archived, or a status a project defines. Projects: ${MEMORY_PROJECT_STATUSES.join(', ')}. Notes: ${MEMORY_NOTE_STATUSES.join(', ')}. Decisions: ${MEMORY_DECISION_STATUSES.join(', ')}. sprints: planned, active, completed, or current (= active), next (first planned), future (later planned), done (= completed).`,
+      description: `search: a record status. Tasks: ${TASK_STATUSES_TEXT}, archived, or a status a project defines. Projects: ${MEMORY_PROJECT_STATUSES.join(', ')}. Notes, people, concepts and sources: ${MEMORY_NOTE_STATUSES.join(', ')}. Decisions: ${MEMORY_DECISION_STATUSES.join(', ')}. sprints: planned, active, completed, or current (= active), next (first planned), future (later planned), done (= completed).`,
     },
     priority: {
       type: 'string',
@@ -303,7 +327,7 @@ const MEMORY_READ_SCHEMA = {
       type: 'string',
       enum: [...MEMORY_SPACES],
       description:
-        'search: only Knowledge (hubs, and notes and decisions outside projects) or only Project records; omit for all records.',
+        'search: only Knowledge (hubs, people, concepts, sources, and notes and decisions outside projects) or only Project records; omit for all records.',
     },
     markdown: {
       type: 'boolean',
@@ -341,10 +365,47 @@ const MEMORY_READ_SCHEMA = {
       type: 'string',
       description: 'sprint: the slug within project_id, or of a workspace sprint without it.',
     },
-    limit: { type: 'integer', minimum: 1, maximum: MEMORY_LIMITS.searchLimitMax },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MEMORY_LINT_LIMITS.findingsMax,
+      description: `search, history: up to ${MEMORY_LIMITS.searchLimitMax}. neighbours, graph: records, up to ${MEMORY_GRAPH_LIMITS.nodesMax}. lint: findings, up to ${MEMORY_LINT_LIMITS.findingsMax}.`,
+    },
     cursor: { type: 'string', description: 'next_cursor from the previous search page.' },
     id: ID_SCHEMA,
     before_revision: { type: 'integer', minimum: 1 },
+    from_id: { ...ID_SCHEMA, description: 'path: the record to start from (uuid or ref).' },
+    to_id: { ...ID_SCHEMA, description: 'path: the record to reach (uuid or ref).' },
+    depth: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MEMORY_GRAPH_LIMITS.pathDepthMax,
+      description: `neighbours, graph: links away from id, 1 (default) to ${MEMORY_GRAPH_LIMITS.depthMax}. path: the longest path, up to ${MEMORY_GRAPH_LIMITS.pathDepthMax} (default).`,
+    },
+    link_types: {
+      type: 'array',
+      items: { type: 'string', enum: [...MEMORY_LINK_TYPES] },
+      minItems: 1,
+      description: 'backlinks, neighbours, graph, path: only these link types.',
+    },
+    types: {
+      type: 'array',
+      items: { type: 'string', enum: [...MEMORY_RECORD_TYPES] },
+      minItems: 1,
+      description: 'neighbours, graph: only records of these types, not passing through others.',
+    },
+    include_removed: {
+      type: 'boolean',
+      default: false,
+      description: 'backlinks, neighbours, graph: also links that were removed.',
+    },
+    stale_days: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MEMORY_LINT_LIMITS.staleDaysMax,
+      default: MEMORY_LINT_LIMITS.staleDaysDefault,
+      description: 'lint: days without an update before a Knowledge page is stale.',
+    },
   },
   required: ['action'],
   additionalProperties: false,
@@ -358,6 +419,12 @@ const MEMORY_WRITE_SCHEMA = {
     title: { type: 'string', maxLength: MEMORY_LIMITS.titleMax },
     body: { type: 'string', description: 'Markdown.' },
     tags: { type: 'array', items: { type: 'string' }, maxItems: MEMORY_LIMITS.tagsMax },
+    aliases: {
+      type: 'array',
+      items: { type: 'string', maxLength: MEMORY_LIMITS.aliasMax },
+      maxItems: MEMORY_LIMITS.aliasesMax,
+      description: 'create: other names [[wikilinks]] find this record by.',
+    },
     status: {
       type: 'string',
       description: `create: tasks take ${TASK_STATUSES_TEXT} (archived is set only by action=archive), or in a project with its own statuses, one of those. Omit for the first to-do status. Projects: planned, active, paused, done. Decisions: ${MEMORY_DECISION_STATUSES.join(', ')}. link and unlink (contains, tasks only): the status the task gets where it is going, needed when its current one is not used there.`,
@@ -365,12 +432,12 @@ const MEMORY_WRITE_SCHEMA = {
     fields: {
       type: 'object',
       description:
-        'project: statuses, its own task statuses in board order ([{key, label, category: todo|active|waiting|done, tone?}]; null returns to the defaults). task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD). note and decision: space (knowledge|project), only to override where the record belongs; null returns to the derived space.',
+        'project: statuses, its own task statuses in board order ([{key, label, category: todo|active|waiting|done, tone?}]; null returns to the defaults). task: priority (urgent|high|medium|low; omit for none, null clears), area, assignee (text), due (YYYY-MM-DD), order. decision: decided_on (YYYY-MM-DD). person: role, org. source: url, author, published_on (YYYY-MM-DD). All but project and task: space (knowledge|project), only to override where the record belongs; null returns to the derived space.',
     },
     parent_project_id: {
       ...ID_SCHEMA,
       description:
-        'create only: the project (uuid or ref) to contain the new task, note or decision. The record and its contains link are written together or not at all.',
+        'create only: the project (uuid or ref) to contain the new record. The record and its contains link are written together or not at all.',
     },
     key: {
       type: 'string',
@@ -405,11 +472,12 @@ const MEMORY_WRITE_SCHEMA = {
     patch: {
       type: 'object',
       description:
-        'update: title, body, tags, status, fields. sprint_update: name, slug, goal, starts_on, ends_on, position (null clears goal and dates).',
+        'update: title, body, tags, aliases (replaces the list), status, fields. sprint_update: name, slug, goal, starts_on, ends_on, position (null clears goal and dates).',
       properties: {
         title: { type: 'string' },
         body: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
+        aliases: { type: 'array', items: { type: 'string' } },
         status: {
           type: 'string',
           description: `Tasks: ${TASK_STATUSES_TEXT}, or a status its project defines.`,
@@ -428,7 +496,7 @@ const MEMORY_WRITE_SCHEMA = {
     },
     from_id: ID_SCHEMA,
     to_id: ID_SCHEMA,
-    link_type: { type: 'string', enum: [...MEMORY_LINK_TYPES] },
+    link_type: { type: 'string', enum: [...MEMORY_MANUAL_LINK_TYPES] },
     replace_parent: { type: 'boolean' },
     project_id: {
       ...ID_SCHEMA,
@@ -634,6 +702,7 @@ function commitView(action: string, result: CommitResult): Record<string, unknow
     record: memoryRecordView(result.record),
     ...(result.link ? { link: storedLinkView(result.link) } : {}),
     ...(result.replacedLink ? { replaced_link: storedLinkView(result.replacedLink) } : {}),
+    ...(result.unresolvedLinks ? { unresolved_links: result.unresolvedLinks } : {}),
   };
 }
 
@@ -791,6 +860,49 @@ async function runRead(
       );
       return { action, ...hubIndexView(index, { markdown }) };
     }
+    case 'backlinks':
+      return {
+        action,
+        ...backlinksView(
+          await store.getBacklinks(requiredId(args, 'id'), graphOptions(args), scope),
+        ),
+      };
+    case 'neighbours':
+      return {
+        action,
+        ...neighboursView(await store.getGraph(requiredId(args, 'id'), graphOptions(args), scope)),
+      };
+    case 'graph':
+      return {
+        action,
+        ...graphView(await store.getGraph(requiredId(args, 'id'), graphOptions(args), scope)),
+      };
+    case 'path':
+      return {
+        action,
+        ...pathView(
+          await store.getPath(
+            requiredId(args, 'from_id'),
+            requiredId(args, 'to_id'),
+            graphOptions(args),
+            scope,
+          ),
+        ),
+      };
+    case 'lint': {
+      const id = optionalId(args, 'id');
+      const staleDays = optionalNumber(args, 'stale_days');
+      const limit = optionalNumber(args, 'limit');
+      const report = await store.lint(
+        {
+          ...(id !== undefined ? { id } : {}),
+          ...(staleDays !== undefined ? { staleDays } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        scope,
+      );
+      return { action, ...lintReportView(report) };
+    }
     default: {
       const sprintId = optionalString(args, 'sprint_id');
       const projectId = optionalId(args, 'project_id');
@@ -827,6 +939,26 @@ function optionalId(args: Record<string, unknown>, key: string): string | undefi
   return value;
 }
 
+function requiredId(args: Record<string, unknown>, key: string): string {
+  const value = optionalId(args, key);
+  if (value === undefined) throw invalidArg(key, `${key} is required.`);
+  return value;
+}
+
+/** The options the graph reads share. Each action's argument list says which it takes. */
+function graphOptions(args: Record<string, unknown>): MemoryGraphOptions {
+  const depth = optionalNumber(args, 'depth');
+  const limit = optionalNumber(args, 'limit');
+  return {
+    ...(depth !== undefined ? { depth } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(args.link_types !== undefined ? { linkTypes: args.link_types as MemoryLinkType[] } : {}),
+    ...(args.types !== undefined ? { types: args.types as MemoryRecordType[] } : {}),
+    includeArchived: optionalBoolean(args, 'include_archived') ?? false,
+    includeRemoved: optionalBoolean(args, 'include_removed') ?? false,
+  };
+}
+
 function idArg(args: Record<string, unknown>, key: string): string {
   return (optionalId(args, key) ?? args[key]) as string;
 }
@@ -854,6 +986,7 @@ export function memoryChangeFromArgs(action: string, args: Record<string, unknow
         title: args.title as string,
         ...(args.body !== undefined ? { body: bodyArg(args.body, format) as string } : {}),
         ...(args.tags !== undefined ? { tags: args.tags as string[] } : {}),
+        ...(args.aliases !== undefined ? { aliases: args.aliases as string[] } : {}),
         ...(args.status !== undefined ? { status: args.status as string } : {}),
         ...(args.fields !== undefined ? { fields: args.fields as Record<string, unknown> } : {}),
         ...(args.parent_project_id !== undefined

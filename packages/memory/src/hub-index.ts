@@ -182,6 +182,9 @@ const TYPE_HEADINGS = {
   task: 'Tasks',
   note: 'Notes',
   decision: 'Decisions',
+  person: 'People',
+  concept: 'Concepts',
+  source: 'Sources',
 } as const;
 
 /** Stored text on one line, with the characters Markdown or HTML would act on escaped. */

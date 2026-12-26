@@ -810,7 +810,7 @@ describe('sqlite: version 2 databases gain Knowledge Hubs in place', () => {
     expect(tables()).not.toContain('memory_hubs');
     db.close();
 
-    expect(MEMORY_SQLITE_SCHEMA_VERSION).toBe(3);
+    expect(MEMORY_SQLITE_SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
     const store = new SqliteMemoryStore({ path });
     expect((await store.getRecord(company)).record).toMatchObject({
       title: 'Company',
@@ -826,7 +826,7 @@ describe('sqlite: version 2 databases gain Knowledge Hubs in place', () => {
     const check = new DatabaseSync(path);
     expect(
       (check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    ).toBe(3);
+    ).toBe(MEMORY_SQLITE_SCHEMA_VERSION);
     expect(
       check
         .prepare('SELECT record_id, slug, display_order FROM memory_hubs ORDER BY display_order')

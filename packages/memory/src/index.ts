@@ -6,6 +6,8 @@ export {
   dedupeProjectKey,
   deriveProjectKey,
   looksLikeMemoryRef,
+  memoryNameKey,
+  normalizeAliases,
   normalizeAssigneeInput,
   normalizeProjectKey,
   parseMemoryRecordRef,
@@ -148,6 +150,23 @@ export {
   hubIndexView,
 } from './hub-index.js';
 export {
+  distinctWikilinks,
+  findMention,
+  memoryRecordNames,
+  parseWikilinks,
+  type Wikilink,
+} from './wikilinks.js';
+export {
+  MEMORY_LINK_IN_LABELS,
+  MEMORY_LINK_OUT_LABELS,
+  backlinksView,
+  graphView,
+  memoryGraphRecordView,
+  neighboursView,
+  pathView,
+} from './graph.js';
+export { MEMORY_SUPERSEDED_TAG, lintReportView } from './lint.js';
+export {
   deriveMemorySpace,
   isMemorySpace,
   normalizeSpaceFilter,
@@ -164,6 +183,8 @@ export { normalizeNotionMarkup } from './notion.js';
 export {
   CREATED_IN_PROJECT_REASON,
   MEMORY_DEFAULT_REASONS,
+  WIKILINK_ADDED_REASON,
+  WIKILINK_REMOVED_REASON,
   MemoryEngine,
   type MemoryAgent,
   type MemoryDirectory,

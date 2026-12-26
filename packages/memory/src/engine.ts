@@ -50,12 +50,36 @@ import {
 } from './statuses.js';
 import { normalizeHubDisplayOrder, normalizeHubFilter, normalizeHubSlug } from './hubs.js';
 import { buildHubIndex, type HubIndexPage } from './hub-index.js';
+import {
+  MEMORY_LINK_IN_LABELS,
+  MEMORY_LINK_OUT_LABELS,
+  graphEdge,
+  graphEdges,
+  normalizeGraphDepth,
+  normalizeLinkTypes,
+  normalizeRecordTypes,
+  walkGraph,
+} from './graph.js';
+import { buildLintReport, type LintRecord } from './lint.js';
 import { deriveMemorySpace, normalizeSpaceFilter } from './space.js';
 import { memorySprintUrl, normalizeWebBaseUrl, recordUrl } from './urls.js';
 import {
+  WikilinkNames,
+  distinctWikilinks,
+  findMention,
+  memoryRecordNames,
+  parseWikilinks,
+  wikilinkRef,
+  type Wikilink,
+} from './wikilinks.js';
+import {
   MEMORY_ARCHIVED_STATUS,
   MEMORY_DEFAULT_STATUS,
+  MEMORY_GRAPH_LIMITS,
   MEMORY_LIMITS,
+  MEMORY_LINK_TYPES,
+  MEMORY_LINT_LIMITS,
+  MEMORY_MANUAL_LINK_TYPES,
   MEMORY_RECORD_TYPES,
   MEMORY_BATCH_ACTIONS,
   MEMORY_NO_PRIORITY,
@@ -129,6 +153,19 @@ import {
   type MemoryHubListOptions,
   type MemoryHubRemoveInput,
   type MemoryHubRemoveResult,
+  type MemoryBacklink,
+  type MemoryBacklinks,
+  type MemoryBacklinksOptions,
+  type MemoryGraph,
+  type MemoryGraphNode,
+  type MemoryGraphOptions,
+  type MemoryGraphRecord,
+  type MemoryLintOptions,
+  type MemoryLintReport,
+  type MemoryPath,
+  type MemoryPathOptions,
+  type MemoryUnresolvedLink,
+  type MemoryUnresolvedReason,
 } from './types.js';
 import {
   applyUpdatePatch,
@@ -139,6 +176,7 @@ import {
   dedupeProjectKey,
   deriveProjectKey,
   looksLikeMemoryRef,
+  memoryNameKey,
   normalizeAssigneeInput,
   normalizeExpectedRevision,
   normalizeMemoryId,
@@ -156,6 +194,10 @@ import {
 
 /** The reason stored on the contains link written by create with parentProjectId. */
 export const CREATED_IN_PROJECT_REASON = 'Created inside this project.';
+/** The reasons stored on `mentions` links the engine adds and removes. */
+export const WIKILINK_ADDED_REASON = 'Wikilink in the body.';
+export const WIKILINK_REMOVED_REASON =
+  'The wikilink is no longer in the body or no longer resolves.';
 
 type Actor = NormalizedActor;
 interface LinkEnds {
@@ -190,6 +232,7 @@ function contentOf(record: MemoryRecord): MemoryRecordContent {
     tags: record.tags,
     status: record.status,
     fields: record.fields,
+    ...(record.aliases?.length ? { aliases: record.aliases } : {}),
   };
 }
 
@@ -204,7 +247,8 @@ function snapshotOf(record: MemoryRecord): MemorySnapshot {
     archived_at: record.archivedAt ? record.archivedAt.toISOString() : null,
     // Task snapshots carry the sprint so history shows sprint moves.
     ...(record.type === 'task' ? { sprint_id: record.sprintId ?? null } : {}),
-    // Keys and linked assignees only when set, so older snapshots hash the same.
+    // Aliases, keys and linked assignees only when set, so older snapshots hash the same.
+    ...(record.aliases?.length ? { aliases: record.aliases } : {}),
     ...(record.type === 'project' && record.key ? { key: record.key } : {}),
     ...(record.assigneeUserId ? { assignee_user_id: record.assigneeUserId } : {}),
     ...(record.assigneeAgentConnectionId
@@ -239,16 +283,35 @@ function clampLimit(value: unknown, fallback: number, max: number, field: string
   return Math.min(value, max);
 }
 
-const OUT_LABELS: Record<MemoryLinkType, MemoryLinkLabel> = {
-  contains: 'contains',
-  depends_on: 'depends on',
-  related_to: 'related',
-};
-const IN_LABELS: Record<MemoryLinkType, MemoryLinkLabel> = {
-  contains: 'part of',
-  depends_on: 'blocks',
-  related_to: 'related',
-};
+/** Where a wikilink's target is looked up: the backend, or records already loaded. */
+interface WikilinkSource {
+  names: WikilinkNames;
+  byId(id: string): Promise<MemoryRecord | null>;
+  byNumber(number: number): Promise<MemoryRecord | null>;
+  /** Keys of the workspace's projects, archived included. */
+  projectKeys(): Promise<ReadonlySet<string>>;
+}
+
+interface ResolvedWikilinks {
+  /** Records the body names, by id, without the record itself. */
+  targets: Map<string, MemoryRecord>;
+  unresolved: MemoryUnresolvedLink[];
+}
+
+/** What naming records in a graph read or a lint report needs, loaded once. */
+interface GraphContext {
+  hubIds: ReadonlySet<string>;
+  /** Record id to the project that contains it. */
+  parentOf: ReadonlyMap<string, string>;
+}
+
+function optionalFlag(value: unknown, field: string): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') {
+    throw new MemoryError('validation_failed', `${field} must be true or false.`, { field });
+  }
+  return value;
+}
 
 type CursorMode = 'rank' | 'order' | 'recent' | 'priority';
 interface SearchCursor {
@@ -1075,7 +1138,9 @@ export class MemoryEngine {
     };
     await this.db.insertRecord(record);
     await this.writeRevision(workspaceId, actor, record, 'create', null, now);
-    return { record, revision: record.revision };
+    const unresolved = await this.syncMentions(workspaceId, actor, record, now);
+    await this.linkMentionsOf(workspaceId, actor, record, memoryRecordNames(record), now);
+    return { record, revision: record.revision, ...unresolved };
   }
 
   /**
@@ -1139,6 +1204,8 @@ export class MemoryEngine {
       archivedAt: archived === 'set' ? now : archived === 'clear' ? null : current.archivedAt,
       sprintId: sprint ? sprint.id : (current.sprintId ?? null),
     };
+    delete record.aliases;
+    if (next.aliases?.length) record.aliases = next.aliases;
     await this.db.updateRecord(record);
     return record;
   }
@@ -1158,7 +1225,8 @@ export class MemoryEngine {
     const { next, extras } = await this.patched(workspaceId, current, change.patch!);
     const record = await this.saveRecord(actor, current, next, 'keep', now, null, extras);
     await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
-    return { record, revision: record.revision };
+    const unresolved = await this.updateMentions(workspaceId, actor, current, record, now);
+    return { record, revision: record.revision, ...unresolved };
   }
 
   /** Content and extras after an update patch: fields, key and assignee rules applied. */
@@ -1282,7 +1350,187 @@ export class MemoryEngine {
       now,
     );
     await this.writeRevision(workspaceId, actor, record, change.kind, reason, now);
-    return { record, revision: record.revision };
+    // Pages its body names may have been created while it was archived.
+    const unresolved =
+      change.kind === 'unarchive' ? await this.syncMentions(workspaceId, actor, record, now) : {};
+    return { record, revision: record.revision, ...unresolved };
+  }
+
+  // ----------------------------------------------------------------- wikilinks
+
+  /** Where to look up the targets of `links`, loading only what they need. */
+  private async wikilinkSource(
+    workspaceId: string,
+    links: readonly Wikilink[],
+  ): Promise<WikilinkSource> {
+    const names = links
+      .filter(({ target }) => {
+        // `#12` and a uuid are never names; `GPT-5` may be a ref or a title.
+        const ref = wikilinkRef(target);
+        return !ref || ('number' in ref && ref.key !== null);
+      })
+      .map(({ target }) => memoryNameKey(target));
+    const candidates =
+      names.length === 0
+        ? []
+        : this.db.findRecordsByName
+          ? await this.db.findRecordsByName(workspaceId, [...new Set(names)])
+          : await this.db.listRecords(workspaceId, { includeArchived: true });
+    let keys: Promise<ReadonlySet<string>> | undefined;
+    return {
+      names: new WikilinkNames(candidates),
+      byId: async (id) => this.db.getRecord(workspaceId, id),
+      byNumber: async (number) => this.db.getRecordByNumber(workspaceId, number),
+      projectKeys: () => (keys ??= this.projectKeys(workspaceId, null)),
+    };
+  }
+
+  /**
+   * The record `KEY-n` names, or null. Numbers are unique in a workspace, so
+   * any project's key will do (the task may have moved), and so will an earlier
+   * key of its project. Any other prefix is a name that looks like a ref
+   * (`GPT-5`), not record 5.
+   */
+  private async recordByKeyRef(
+    workspaceId: string,
+    source: WikilinkSource,
+    ref: { number: number; key: string | null },
+  ): Promise<MemoryRecord | null> {
+    const record = await source.byNumber(ref.number);
+    if (!record || ref.key === null || (await source.projectKeys()).has(ref.key)) return record;
+    const projectId = await this.projectIdOf(workspaceId, record.id);
+    if (!projectId) return null;
+    const hadKey = (await this.db.listRevisions(workspaceId, projectId)).some(
+      ({ snapshot }) => (snapshot as { key?: unknown }).key === ref.key,
+    );
+    return hadKey ? record : null;
+  }
+
+  private async resolveWikilink(
+    workspaceId: string,
+    source: WikilinkSource,
+    fromId: string,
+    target: string,
+  ): Promise<MemoryRecord | MemoryUnresolvedReason> {
+    const ref = wikilinkRef(target);
+    const found = !ref
+      ? null
+      : 'id' in ref
+        ? await source.byId(ref.id.toLowerCase())
+        : await this.recordByKeyRef(workspaceId, source, ref);
+    return found ?? source.names.resolve(target, fromId);
+  }
+
+  private async resolveWikilinks(
+    workspaceId: string,
+    source: WikilinkSource,
+    fromId: string,
+    links: readonly Wikilink[],
+  ): Promise<ResolvedWikilinks> {
+    const targets = new Map<string, MemoryRecord>();
+    const unresolved: MemoryUnresolvedLink[] = [];
+    for (const { target, line } of links) {
+      const found = await this.resolveWikilink(workspaceId, source, fromId, target);
+      if (typeof found === 'string') unresolved.push({ target, reason: found, line });
+      // A page that names itself has nothing to link.
+      else if (found.id !== fromId) targets.set(found.id, found);
+    }
+    return { targets, unresolved };
+  }
+
+  /**
+   * Make the record's `mentions` links match the wikilinks in its body: add the
+   * new ones, soft-remove the rest. Other link types are never touched, and no
+   * revision is written.
+   */
+  private async syncMentions(
+    workspaceId: string,
+    actor: Actor,
+    record: MemoryRecord,
+    now: Date,
+    previousBody = '',
+  ): Promise<{ unresolvedLinks?: MemoryUnresolvedLink[] }> {
+    const links = distinctWikilinks(parseWikilinks(record.body));
+    // Most records have no wikilinks, now or before: nothing to look up.
+    if (links.length === 0 && !previousBody.includes('[[')) return {};
+    const existing = await this.db.listLinks(workspaceId, {
+      fromId: record.id,
+      linkType: 'mentions',
+    });
+    const source = await this.wikilinkSource(workspaceId, links);
+    const { targets, unresolved } = await this.resolveWikilinks(
+      workspaceId,
+      source,
+      record.id,
+      links,
+    );
+    for (const link of existing) {
+      if (targets.has(link.toId)) targets.delete(link.toId);
+      else await this.removeLink(actor, link, WIKILINK_REMOVED_REASON, now);
+    }
+    for (const toId of targets.keys()) {
+      await this.insertLink(
+        workspaceId,
+        actor,
+        { fromId: record.id, toId, linkType: 'mentions' },
+        WIKILINK_ADDED_REASON,
+        now,
+      );
+    }
+    return unresolved.length > 0 ? { unresolvedLinks: unresolved } : {};
+  }
+
+  /** `mentions` links after an update: from its body, and to it when it has a new name. */
+  private async updateMentions(
+    workspaceId: string,
+    actor: Actor,
+    before: MemoryRecord,
+    after: MemoryRecord,
+    now: Date,
+  ): Promise<{ unresolvedLinks?: MemoryUnresolvedLink[] }> {
+    const unresolved = await this.syncMentions(workspaceId, actor, after, now, before.body);
+    const had = new Set(memoryRecordNames(before));
+    const added = memoryRecordNames(after).filter((name) => !had.has(name));
+    await this.linkMentionsOf(workspaceId, actor, after, added, now);
+    return unresolved;
+  }
+
+  /**
+   * Link the records whose body already names `record` by one of `names`, which
+   * it just got. Finds them with the text search, so a name without a searchable
+   * word waits for that record's next write.
+   */
+  private async linkMentionsOf(
+    workspaceId: string,
+    actor: Actor,
+    record: MemoryRecord,
+    names: readonly string[],
+    now: Date,
+  ): Promise<void> {
+    const ids = new Set<string>();
+    for (const name of names) {
+      const phrase = `"${name.replaceAll('"', ' ')}"`;
+      for (const id of (await this.db.textSearch(workspaceId, phrase)).keys()) ids.add(id);
+    }
+    ids.delete(record.id);
+    if (ids.size === 0) return;
+    const wanted = new Set(names);
+    for (const from of (await this.recordsById(workspaceId, [...ids], false)).values()) {
+      const links = distinctWikilinks(parseWikilinks(from.body)).filter(({ target }) =>
+        wanted.has(memoryNameKey(target)),
+      );
+      if (links.length === 0) continue;
+      const source = await this.wikilinkSource(workspaceId, links);
+      const { targets } = await this.resolveWikilinks(workspaceId, source, from.id, links);
+      if (!targets.has(record.id)) continue;
+      const existing = await this.db.listLinks(workspaceId, {
+        fromId: from.id,
+        toId: record.id,
+        linkType: 'mentions',
+      });
+      // The whole body again: a title now beats the alias the link went by before.
+      if (existing.length === 0) await this.syncMentions(workspaceId, actor, from, now);
+    }
   }
 
   private async parseLinkEnds(
@@ -1292,7 +1540,14 @@ export class MemoryEngine {
     if (!isMemoryLinkType(change.linkType)) {
       throw new MemoryError(
         'validation_failed',
-        'linkType must be one of: contains, depends_on, related_to.',
+        `linkType must be one of: ${MEMORY_MANUAL_LINK_TYPES.join(', ')}.`,
+        { field: 'linkType' },
+      );
+    }
+    if (change.linkType === 'mentions') {
+      throw new MemoryError(
+        'link_rule_violation',
+        'mentions links follow the [[wikilinks]] in a record’s body. Change the body instead, or use related_to.',
         { field: 'linkType' },
       );
     }
@@ -1390,14 +1645,15 @@ export class MemoryEngine {
     return link;
   }
 
-  /** True when `startId` reaches `targetId` through active depends_on links. */
-  private async dependsOnReaches(
+  /** True when `startId` reaches `targetId` through active links of one type. */
+  private async linksReach(
     workspaceId: string,
+    linkType: MemoryLinkType,
     startId: string,
     targetId: string,
   ): Promise<boolean> {
     const edges = new Map<string, string[]>();
-    for (const link of await this.db.listLinks(workspaceId, { linkType: 'depends_on' })) {
+    for (const link of await this.db.listLinks(workspaceId, { linkType })) {
       const list = edges.get(link.fromId) ?? [];
       list.push(link.toId);
       edges.set(link.fromId, list);
@@ -1475,10 +1731,33 @@ export class MemoryEngine {
       if (from.type !== 'task' || to.type !== 'task') {
         throw new MemoryError('link_rule_violation', 'depends_on links only join two tasks.', {});
       }
-      if (await this.dependsOnReaches(workspaceId, toId, fromId)) {
+      if (await this.linksReach(workspaceId, linkType, toId, fromId)) {
         throw new MemoryError(
           'cycle_detected',
           `"${to.title}" already depends on "${from.title}" (directly or through other tasks), so this link would create a cycle.`,
+          {},
+        );
+      }
+    } else if (linkType === 'references') {
+      if (to.type !== 'source') {
+        throw new MemoryError(
+          'link_rule_violation',
+          `references links point to a source; "${to.title}" is a ${to.type}. Use related_to.`,
+          {},
+        );
+      }
+    } else if (linkType === 'supersedes') {
+      if (from.type !== 'decision' || to.type !== 'decision') {
+        throw new MemoryError(
+          'link_rule_violation',
+          'supersedes links only join two decisions, from the new one to the old one.',
+          {},
+        );
+      }
+      if (await this.linksReach(workspaceId, linkType, toId, fromId)) {
+        throw new MemoryError(
+          'cycle_detected',
+          `"${to.title}" already supersedes "${from.title}" (directly or through other decisions), so this link would create a cycle.`,
           {},
         );
       }
@@ -1634,9 +1913,9 @@ export class MemoryEngine {
           linksOut.push(view('related'));
           linksIn.push(view('related'));
         } else if (link.fromId === id) {
-          linksOut.push(view(OUT_LABELS[link.linkType]));
+          linksOut.push(view(MEMORY_LINK_OUT_LABELS[link.linkType]));
         } else {
-          linksIn.push(view(IN_LABELS[link.linkType]));
+          linksIn.push(view(MEMORY_LINK_IN_LABELS[link.linkType]));
         }
       }
       const hub = this.db.getHub ? await this.db.getHub(workspaceId, id) : null;
@@ -1899,6 +2178,279 @@ export class MemoryEngine {
     });
   }
 
+  // -------------------------------------------------------------- graph reads
+
+  /** Hubs and containment. Pass `links` when every active link is already loaded. */
+  private async graphContext(
+    workspaceId: string,
+    links?: readonly MemoryLink[],
+  ): Promise<GraphContext> {
+    const contains = links ?? (await this.db.listLinks(workspaceId, { linkType: 'contains' }));
+    return {
+      hubIds: await this.hubIds(workspaceId),
+      parentOf: new Map(
+        contains
+          .filter((link) => link.linkType === 'contains' && link.removedAt === null)
+          .map((link) => [link.toId, link.fromId]),
+      ),
+    };
+  }
+
+  /** Records as graph reads name them. Their projects are loaded together, for the refs. */
+  private async graphRecords(
+    workspaceId: string,
+    records: Iterable<MemoryRecord>,
+    { hubIds, parentOf }: GraphContext,
+  ): Promise<Map<string, MemoryGraphRecord>> {
+    const all = [...records];
+    const parentIds = all.flatMap(({ id }) => parentOf.get(id) ?? []);
+    const projects = await this.recordsById(workspaceId, parentIds, true);
+    return new Map(
+      all.map((record) => {
+        const isCompanyHub = hubIds.has(record.id);
+        const parentId = parentOf.get(record.id);
+        const key = parentId === undefined ? null : projects.get(parentId)?.key;
+        return [
+          record.id,
+          {
+            id: record.id,
+            ref:
+              record.number == null ? null : key ? `${key}-${record.number}` : `#${record.number}`,
+            type: record.type,
+            title: record.title,
+            status: record.status,
+            archived: record.archivedAt !== null,
+            isCompanyHub,
+            space: deriveMemorySpace(record, { isCompanyHub, inProject: parentId !== undefined }),
+            url: this.webBaseUrl ? recordUrl(this.webBaseUrl, record.id, { isCompanyHub }) : null,
+          },
+        ];
+      }),
+    );
+  }
+
+  /** The record's incoming links, grouped by type, each `mentions` with the line it is on. */
+  async getBacklinks(
+    workspaceId: string,
+    rawId: string,
+    options: MemoryBacklinksOptions = {},
+  ): Promise<MemoryBacklinks> {
+    return this.op(async () => {
+      const includeArchived = optionalFlag(options.includeArchived, 'include_archived');
+      const includeRemoved = optionalFlag(options.includeRemoved, 'include_removed');
+      const linkTypes = normalizeLinkTypes(options.linkTypes);
+      const id = await this.recordId(workspaceId, rawId, 'id');
+      const record = await this.loadRecord(workspaceId, id);
+      const incoming = (
+        await this.db.listLinks(workspaceId, { eitherId: id, activeOnly: !includeRemoved })
+      ).filter(
+        (link) =>
+          (link.toId === id || link.linkType === 'related_to') &&
+          (!linkTypes || linkTypes.has(link.linkType)),
+      );
+      const otherId = (link: MemoryLink) => (link.fromId === id ? link.toId : link.fromId);
+      const others = await this.recordsById(workspaceId, incoming.map(otherId), includeArchived);
+      const context = await this.graphContext(workspaceId);
+      const names = await this.graphRecords(workspaceId, [record, ...others.values()], context);
+      const visible = incoming.filter((link) => others.has(otherId(link)));
+      let room: number = MEMORY_GRAPH_LIMITS.backlinksMax;
+      const groups: MemoryBacklinks['groups'] = [];
+      for (const linkType of MEMORY_LINK_TYPES) {
+        const ofType = visible.filter((link) => link.linkType === linkType);
+        if (ofType.length === 0) continue;
+        const listed = ofType.slice(0, room);
+        room -= listed.length;
+        groups.push({
+          linkType,
+          label: MEMORY_LINK_IN_LABELS[linkType],
+          count: ofType.length,
+          links: listed.map((link): MemoryBacklink => {
+            const from = others.get(otherId(link))!;
+            return {
+              linkId: link.id,
+              reason: link.reason,
+              createdAt: link.createdAt,
+              createdByName: link.createdByName,
+              removedAt: link.removedAt,
+              from: names.get(from.id)!,
+              ...(linkType === 'mentions' ? { mention: findMention(from.body, record) } : {}),
+            };
+          }),
+        });
+      }
+      return {
+        record: names.get(id)!,
+        total: visible.length,
+        groups,
+        truncated: visible.length > MEMORY_GRAPH_LIMITS.backlinksMax,
+      };
+    });
+  }
+
+  /** The records within `depth` links of one record, and the links between them. */
+  async getGraph(
+    workspaceId: string,
+    rawId: string,
+    options: MemoryGraphOptions = {},
+  ): Promise<MemoryGraph> {
+    return this.op(async () => {
+      const includeArchived = optionalFlag(options.includeArchived, 'include_archived');
+      const includeRemoved = optionalFlag(options.includeRemoved, 'include_removed');
+      const linkTypes = normalizeLinkTypes(options.linkTypes);
+      const types = normalizeRecordTypes(options.types);
+      const { depthDefault, depthMax, nodesMax } = MEMORY_GRAPH_LIMITS;
+      const depth = normalizeGraphDepth(options.depth, depthDefault, depthMax);
+      const limit = clampLimit(options.limit, nodesMax, nodesMax, 'limit');
+      const id = await this.recordId(workspaceId, rawId, 'id');
+      const start = await this.loadRecord(workspaceId, id);
+      const all = await this.db.listLinks(workspaceId, { activeOnly: !includeRemoved });
+      const links = linkTypes ? all.filter((link) => linkTypes.has(link.linkType)) : all;
+      const { steps, truncated } = await walkGraph({
+        start,
+        links,
+        depth,
+        limit,
+        accept: (record) => !types || types.has(record.type),
+        load: (ids) => this.recordsById(workspaceId, ids, includeArchived),
+      });
+      const context = await this.graphContext(workspaceId, all);
+      const between = graphEdges(links, steps);
+      return {
+        rootId: id,
+        depth,
+        nodes: await this.graphNodes(workspaceId, [...steps.values()], context),
+        edges: between.edges,
+        truncated: truncated || between.truncated,
+      };
+    });
+  }
+
+  private async graphNodes(
+    workspaceId: string,
+    steps: ReadonlyArray<{ record: MemoryRecord; depth: number }>,
+    context: GraphContext,
+  ): Promise<MemoryGraphNode[]> {
+    const names = await this.graphRecords(
+      workspaceId,
+      steps.map(({ record }) => record),
+      context,
+    );
+    return steps.map(({ record, depth }) => ({ ...names.get(record.id)!, depth }));
+  }
+
+  /** A shortest path between two records, or `found: false` within the depth. */
+  async getPath(
+    workspaceId: string,
+    rawFromId: string,
+    rawToId: string,
+    options: MemoryPathOptions = {},
+  ): Promise<MemoryPath> {
+    return this.op(async () => {
+      const includeArchived = optionalFlag(options.includeArchived, 'include_archived');
+      const linkTypes = normalizeLinkTypes(options.linkTypes);
+      const max = MEMORY_GRAPH_LIMITS.pathDepthMax;
+      const depth = normalizeGraphDepth(options.depth, max, max);
+      const fromId = await this.recordId(workspaceId, rawFromId, 'from_id');
+      const toId = await this.recordId(workspaceId, rawToId, 'to_id');
+      const start = await this.loadRecord(workspaceId, fromId);
+      const end = await this.loadRecord(workspaceId, toId);
+      const all = await this.db.listLinks(workspaceId, {});
+      const { steps } = await walkGraph({
+        start,
+        links: linkTypes ? all.filter((link) => linkTypes.has(link.linkType)) : all,
+        depth,
+        limit: Infinity,
+        accept: () => true,
+        load: async (ids) => {
+          const found = await this.recordsById(workspaceId, ids, includeArchived);
+          // The two records asked for count even when they are archived.
+          if (ids.includes(toId)) found.set(toId, end);
+          return found;
+        },
+        untilId: toId,
+      });
+      const path = [];
+      for (
+        let step = steps.get(toId);
+        step;
+        step = step.via ? steps.get(step.via.fromId) : undefined
+      )
+        path.unshift(step);
+      return {
+        found: path.length > 0,
+        length: path.length > 0 ? path.length - 1 : null,
+        nodes: await this.graphNodes(workspaceId, path, await this.graphContext(workspaceId, all)),
+        edges: path.flatMap(({ via }) => (via ? [graphEdge(via.link)] : [])),
+      };
+    });
+  }
+
+  // --------------------------------------------------------------------- lint
+
+  /** What needs tidying in the workspace, or around one record. Changes nothing. */
+  async lint(workspaceId: string, options: MemoryLintOptions = {}): Promise<MemoryLintReport> {
+    return this.op(async () => {
+      const { staleDaysDefault, staleDaysMax, findingsDefault, findingsMax } = MEMORY_LINT_LIMITS;
+      const staleDays = options.staleDays ?? staleDaysDefault;
+      if (!Number.isInteger(staleDays) || staleDays < 1 || staleDays > staleDaysMax) {
+        throw new MemoryError(
+          'validation_failed',
+          `stale_days must be a whole number from 1 to ${staleDaysMax}.`,
+          { field: 'stale_days' },
+        );
+      }
+      const limit = clampLimit(options.limit, findingsDefault, findingsMax, 'limit');
+      const rootId =
+        options.id === undefined ? null : await this.recordId(workspaceId, options.id, 'id');
+      if (rootId) this.assertNotArchived(await this.loadRecord(workspaceId, rootId));
+
+      const all = await this.db.listRecords(workspaceId, { includeArchived: true });
+      const links = await this.db.listLinks(workspaceId, {});
+      const byId = new Map(all.map((record) => [record.id, record]));
+      const byNumber = new Map(all.map((record) => [record.number, record]));
+      const keys = new Set(all.flatMap(({ key }) => key ?? []));
+      const source: WikilinkSource = {
+        names: new WikilinkNames(all),
+        byId: async (id) => byId.get(id) ?? null,
+        byNumber: async (number) => byNumber.get(number) ?? null,
+        projectKeys: async () => keys,
+      };
+      const live = all.filter((record) => record.archivedAt === null);
+      const context = await this.graphContext(workspaceId, links);
+      const views = await this.graphRecords(workspaceId, live, context);
+      const records: LintRecord[] = [];
+      for (const record of live) {
+        const { targets, unresolved } = await this.resolveWikilinks(
+          workspaceId,
+          source,
+          record.id,
+          distinctWikilinks(parseWikilinks(record.body)),
+        );
+        records.push({
+          record,
+          view: views.get(record.id)!,
+          mentions: [...targets.keys()],
+          unresolved,
+        });
+      }
+      return buildLintReport({
+        records,
+        links,
+        scope: rootId
+          ? new Set([
+              rootId,
+              ...links
+                .filter((link) => link.fromId === rootId || link.toId === rootId)
+                .map((link) => (link.fromId === rootId ? link.toId : link.fromId)),
+            ])
+          : null,
+        staleDays,
+        limit,
+        now: this.clock?.() ?? new Date(),
+      });
+    });
+  }
+
   /** Records by id, in chunks that stay under a database's bind limit. */
   private async recordsById(
     workspaceId: string,
@@ -1987,7 +2539,7 @@ export class MemoryEngine {
       if (options.type !== undefined && !isMemoryRecordType(options.type)) {
         throw new MemoryError(
           'validation_failed',
-          'type must be one of: project, task, note, decision.',
+          `type must be one of: ${MEMORY_RECORD_TYPES.join(', ')}.`,
           { field: 'type' },
         );
       }
@@ -2642,7 +3194,8 @@ export class MemoryEngine {
       extras,
     );
     await this.writeRevision(workspaceId, actor, record, 'update', reason, now);
-    return { record, revision: record.revision };
+    const unresolved = await this.updateMentions(workspaceId, actor, current, record, now);
+    return { record, revision: record.revision, ...unresolved };
   }
 
   private async nextPosition(workspaceId: string, projectId: string | null): Promise<number> {
@@ -3875,8 +4428,29 @@ export class MemoryEngine {
           }
         }
       }
+      await this.settleUnresolved(workspaceId, results);
       return { atomic, results, clientRefs: Object.fromEntries(refs) };
     });
+  }
+
+  /** Drop the unresolved wikilinks that a later operation of the batch gave a target. */
+  private async settleUnresolved(
+    workspaceId: string,
+    results: readonly MemoryBatchItem[],
+  ): Promise<void> {
+    for (const item of results) {
+      if (!item.ok || !('unresolvedLinks' in item.result) || !item.result.unresolvedLinks) continue;
+      const { result } = item;
+      const links = result.unresolvedLinks!.map((link) => ({ ...link, label: null, column: 0 }));
+      const { unresolved } = await this.resolveWikilinks(
+        workspaceId,
+        await this.wikilinkSource(workspaceId, links),
+        result.record.id,
+        links,
+      );
+      if (unresolved.length > 0) result.unresolvedLinks = unresolved;
+      else delete result.unresolvedLinks;
+    }
   }
 
   /** Swap `@ref` ids in the id fields of one operation. */

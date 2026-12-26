@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compareRecordSortKeys,
+  memoryRecordNames,
   recordFilterPredicate,
   recordSortKey,
   type LinkQuery,
@@ -223,6 +224,14 @@ export class AsyncTestBackend implements MemoryBackend {
       }
       return rows;
     });
+  }
+
+  findRecordsByName(workspaceId: string, names: readonly string[]): Promise<MemoryRecord[]> {
+    return this.later(async () =>
+      (await this.inner.listRecords(workspaceId, { includeArchived: true })).filter((record) =>
+        memoryRecordNames(record).some((name) => names.includes(name)),
+      ),
+    );
   }
 
   getHub(workspaceId: string, recordId: string): Promise<MemoryHub | null> {
