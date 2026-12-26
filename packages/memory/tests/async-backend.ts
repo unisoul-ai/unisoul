@@ -25,6 +25,11 @@ import {
 } from '../src/index.js';
 import { isFinishedTaskStatus } from '../src/sprints.js';
 import type {
+  FileCitation,
+  FileCitationQuery,
+  FileFind,
+  WorkspaceFile,
+  WorkspaceFileArchive,
   MemoryHub,
   MemoryLink,
   MemoryRecord,
@@ -245,6 +250,31 @@ export class AsyncTestBackend implements MemoryBackend {
   }
   listHubs(workspaceId: string): Promise<MemoryHub[]> {
     return this.later(() => this.inner.listHubs!(workspaceId));
+  }
+
+  getFile(workspaceId: string, id: string): Promise<WorkspaceFile | null> {
+    return this.later(() => this.inner.getFile!(workspaceId, id));
+  }
+  getFileByHash(workspaceId: string, sha256: string): Promise<WorkspaceFile | null> {
+    return this.later(() => this.inner.getFileByHash!(workspaceId, sha256));
+  }
+  insertFile(file: WorkspaceFile): Promise<void> {
+    return this.later(() => this.inner.insertFile!(file));
+  }
+  setFileArchive(workspaceId: string, id: string, archive: WorkspaceFileArchive): Promise<void> {
+    return this.later(() => this.inner.setFileArchive!(workspaceId, id, archive));
+  }
+  findFiles(workspaceId: string, find: FileFind): Promise<WorkspaceFile[]> {
+    return this.later(() => this.inner.findFiles!(workspaceId, find));
+  }
+  insertFileCitation(citation: FileCitation): Promise<void> {
+    return this.later(() => this.inner.insertFileCitation!(citation));
+  }
+  updateFileCitation(citation: FileCitation): Promise<void> {
+    return this.later(() => this.inner.updateFileCitation!(citation));
+  }
+  listFileCitations(workspaceId: string, query?: FileCitationQuery): Promise<FileCitation[]> {
+    return this.later(() => this.inner.listFileCitations!(workspaceId, query));
   }
 
   private later<T>(value: () => T | Promise<T>): Promise<T> {

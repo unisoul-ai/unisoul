@@ -72,6 +72,8 @@ const GUIDANCE: AgentGuidanceOptions = {
   readTool: TOOL_NAMES.memory,
   writeTool: TOOL_NAMES.memoryWrite,
   contextUri: WORKSPACE_CONTEXT_URI,
+  // The local store keeps Files, and the memory tools here offer the File actions.
+  pillars: { files: true },
 };
 
 /** The workspace rules come first: hosts may cut long instructions. */

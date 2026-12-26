@@ -3,6 +3,7 @@
  * up. Read-only and pure; the engine loads the records and links and resolves
  * the wikilinks.
  */
+import type { WorkspaceFile } from './files.js';
 import { memoryGraphRecordView } from './graph.js';
 import {
   MEMORY_LINT_KINDS,
@@ -28,12 +29,15 @@ export interface LintRecord {
   /** Ids of the records its body names. */
   mentions: readonly string[];
   unresolved: readonly MemoryUnresolvedLink[];
+  /** Archived Files it still cites. */
+  archivedFiles?: readonly WorkspaceFile[];
 }
 
 const KIND_WORDS: Record<MemoryLintKind, [one: string, many: string]> = {
   superseded_active: ['superseded page still active', 'superseded pages still active'],
   superseded_linked: ['link to a superseded decision', 'links to superseded decisions'],
   broken_link: ['broken wikilink', 'broken wikilinks'],
+  broken_citation: ['citation of an archived File', 'citations of archived Files'],
   orphan_page: ['orphan page', 'orphan pages'],
   empty_page: ['empty page', 'empty pages'],
   stale_page: ['stale page', 'stale pages'],
@@ -149,7 +153,7 @@ export function buildLintReport(input: {
   }
 
   const staleBefore = input.now.getTime() - input.staleDays * DAY_MS;
-  for (const { record, view, unresolved } of input.records) {
+  for (const { record, view, unresolved, archivedFiles } of input.records) {
     for (const link of unresolved) {
       findings.push({
         kind: 'broken_link',
@@ -160,6 +164,15 @@ export function buildLintReport(input: {
           link.reason === 'missing'
             ? `Line ${link.line} links to [[${link.target}]], but no record has that title, alias or ref. Create it, or fix the link.`
             : `Line ${link.line} links to [[${link.target}]], but several records have that name. Link by ref instead, like [[#12]].`,
+      });
+    }
+    for (const { id, filename, title } of archivedFiles ?? []) {
+      findings.push({
+        kind: 'broken_citation',
+        severity: 'warning',
+        record: view,
+        file: { id, filename, title },
+        detail: `This ${record.type} cites the File "${title ?? filename}", which is archived. Cite a current File instead, or unarchive it.`,
       });
     }
     if (view.space !== 'knowledge') continue;
@@ -202,7 +215,8 @@ export function buildLintReport(input: {
         compareText(left.record.title.toLowerCase(), right.record.title.toLowerCase()) ||
         compareText(left.record.id, right.record.id) ||
         (left.link?.line ?? 0) - (right.link?.line ?? 0) ||
-        compareText(left.related?.id ?? '', right.related?.id ?? ''),
+        compareText(left.related?.id ?? '', right.related?.id ?? '') ||
+        compareText(left.file?.id ?? '', right.file?.id ?? ''),
     );
   const counts = Object.fromEntries(
     MEMORY_LINT_KINDS.map((kind) => [kind, inScope.filter((item) => item.kind === kind).length]),
@@ -244,6 +258,7 @@ export function lintReportView(report: MemoryLintReport): Record<string, unknown
       record: memoryGraphRecordView(finding.record),
       detail: finding.detail,
       ...(finding.link ? { link: finding.link } : {}),
+      ...(finding.file ? { file: finding.file } : {}),
       ...(finding.related ? { related: memoryGraphRecordView(finding.related) } : {}),
     })),
     truncated: report.truncated,

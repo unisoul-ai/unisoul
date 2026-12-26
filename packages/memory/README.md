@@ -22,7 +22,7 @@ Most people use memory through the [local MCP server](../mcp-local) (`memory` an
 | `decision` | `proposed` (default), `accepted`, `superseded`                                   | `decided_on`, `space`                                                                       |
 | `person`   | `active`                                                                         | `role`, `org`, `space`                                                                      |
 | `concept`  | `active`                                                                         | `space`                                                                                     |
-| `source`   | `active`                                                                         | `url` (http or https), `author`, `published_on`, `space`                                    |
+| `source`   | `active`                                                                         | `url` (http or https), `author`, `published_on`, `file_id` (a File), `space`                |
 
 Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 characters), up to 20 lower-case tags, up to 10 `aliases` (other names for wikilinks, left out when there are none) and a revision number.
 
@@ -52,6 +52,7 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
   - **Renames** do not rewrite bodies. Links to the old title stay until the page naming it is next saved, and lint reports them. Add the old title as an alias to keep them.
   - **Older bodies**, saved before this version, get their links when they are next saved.
 - **Graph reads.** `getBacklinks` returns a record's incoming links grouped by type, with the line of each mention. `getGraph` returns the records within 1 to 3 links as `{ nodes, edges }`, at most 200 nodes, filtered by `linkTypes` and `types` (a record the filter leaves out is not passed through either). `getPath` finds a shortest path of up to 4 links. All follow links in both directions and leave out archived records unless `includeArchived` is set; `getBacklinks` and `getGraph` take `includeRemoved` for removed links. `truncated` says when a cap cut something off.
+- **Files.** Raw sources that Knowledge cites. `addFile` stores bytes or text (up to 25 MiB) with a filename, MIME type, SHA-256 and optional title, summary, source URL and tags. See [Files](#files).
 - **Lint.** `lint({ id?, staleDays?, limit? })` lists what needs tidying and changes nothing. See [Graph and lint actions](#graph-and-lint-actions).
 - **Sprints.** A project's tasks can be grouped into sprints: `planned`, then `active` (one per project), then `completed`. Completing a sprint moves unfinished tasks to the backlog or the next sprint without changing their status. Completed sprints are read-only; only planned sprints can be archived.
 - **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`; active sources are refused (complete them first).
@@ -206,13 +207,45 @@ interface MemoryStore {
     scope?: MemoryScope,
   ): Promise<MemoryPath>;
   lint(options?: MemoryLintOptions, scope?: MemoryScope): Promise<MemoryLintReport>;
+  // and the FileStore methods, see Files
   close(): Promise<void>;
 }
 ```
 
 `search` takes `{ workspaceId?, actor? }` as its second argument; the actor is only used by `assignedToMe`. `scope.workspaceId` and `context.actor` are optional. Local stores have one implicit workspace (`LOCAL_WORKSPACE_ID`) and a default actor (`{ name: 'Agent' }`); a multi-workspace store passes the workspace on every call, and an id from another workspace reads exactly like a missing one.
 
-Expected failures throw `MemoryError` with a stable `code`: `validation_failed`, `secret_detected`, `not_found`, `revision_conflict`, `record_archived`, `link_rule_violation`, `parent_conflict`, `cycle_detected`, `sprint_active_conflict`, `sprint_completed` or `sprint_rule_violation`. `details.field` names the bad argument when there is one.
+Expected failures throw `MemoryError` with a stable `code`: `validation_failed`, `secret_detected`, `not_found`, `revision_conflict`, `record_archived`, `link_rule_violation`, `parent_conflict`, `cycle_detected`, `sprint_active_conflict`, `sprint_completed`, `sprint_rule_violation` or `file_content_unavailable`. `details.field` names the bad argument when there is one.
+
+### Files
+
+A File is a raw source: a report, an export, an interview. It never changes once it is added. A new version is a new File, and the old one can be archived. ([ADR 0002](https://github.com/unisoul-ai/unisoul/blob/main/docs/decisions/0002-workspace-files.md))
+
+```ts
+const { file, created } = await memory.addFile({
+  filename: 'churn-q3.csv',
+  mimeType: 'text/csv',
+  content: await readFile('churn-q3.csv'), // bytes, or text
+  title: 'Churn, Q3',
+});
+await memory.citeFile({ recordId: 'DEV-12', fileId: file.id, reason: 'rows 10 to 40' });
+
+await memory.listRecordFiles('DEV-12'); // the Files a record cites
+await memory.listFileCitations(file.id); // the records that cite a File
+```
+
+| Method                                 | What it does                                                                                                                                                                           |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `addFile`                              | Adds a File. Bytes the workspace already has return that File unchanged, with `created: false`; an archived one stays archived.                                                        |
+| `getFile`, `getFileContent`            | The details; the bytes, checked against the hash. Missing or damaged content fails with `file_content_unavailable`, and adding the original again repairs it.                          |
+| `getFileText`                          | Part of a text File (`text/*`, JSON, XML, YAML) as a string, with `offset` and `maxChars`. Bytes that are not UTF-8 read as U+FFFD, with `lossy: true`.                                |
+| `listFiles`                            | Newest first, by page. `query` matches the filename, title, summary, source URL and tags, not the content. Filters: `tag`, `mimeType` (`text/csv` or `image/*`) and `includeArchived`. |
+| `archiveFile`, `unarchiveFile`         | Hide a File from lists, and bring it back. Its content and citations stay.                                                                                                             |
+| `citeFile`, `unciteFile`               | Add or soft-remove a citation, from any type of record. Neither the File nor the record's revision changes.                                                                            |
+| `listRecordFiles`, `listFileCitations` | Citations from either end. `getRecord` also returns `files` when the record cites any.                                                                                                 |
+
+A source can name its File in `fields.file_id`. That is a citation too, and it follows the field.
+
+Bytes live in a `BlobStore`, addressed by workspace and hash. `SqliteMemoryStore` keeps them in a folder next to the database, named after it: `~/.unisoul/memory-files` for `memory.db`. **Back up both.** Pass `blobs` to use another store: `LocalBlobStore`, `MemoryBlobStore`, or your own `put`, `get`, `has` and optional `delete`. Check your own with `runBlobStoreConformance` from `@unisoul-ai/memory/conformance`.
 
 ### Storage backends
 
@@ -231,6 +264,8 @@ Wikilinks look records up by name. Without help the engine loads the workspace's
 A backend must store `aliases` (absent or `[]` when there are none), the seven record types and the six link types. One that checks types in the database needs those checks widened before it runs this version, or saving a body with a wikilink fails.
 
 Knowledge Hubs need four more backend methods: `getHub`, `upsertHub`, `deleteHub` and `listHubs`, over one row per workspace and record. They are optional as a group, so a backend written before them keeps working: it has no hubs and refuses hub writes until it implements them. The conformance suite checks them by default; pass `hubs: false` to skip those tests for a backend that has none yet.
+
+Files need eight more, also optional as a group: `getFile`, `getFileByHash`, `insertFile`, `setFileArchive`, `findFiles`, `insertFileCitation`, `updateFileCitation` and `listFileCitations`. `fileMatches` and `compareFiles` are the reference for what `findFiles` returns. A backend without them refuses File calls, and passes `files: false` to the conformance suite. `LocalMemoryStore` also needs `blobs` to add or read content.
 
 Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, checks that any optional queries give the same answers as the engine's own, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
 
@@ -273,6 +308,8 @@ if (result.ok) {
 | `memory`       | `search`, `get`, `history`, `sprints`, `sprint`, `board`, `assignees`, `hubs`, `hub_index`, `backlinks`, `neighbours`, `graph`, `path`, `lint`                                                                                         |
 | `memory_write` | `create`, `update`, `archive`, `unarchive`, `link`, `unlink`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_assign`, `sprint_complete`, `sprint_archive`, `sprint_merge`, `add_company_hub`, `remove_company_hub`, `batch` |
 
+With `files: true` in both `memoryToolDefinitions` and `callMemoryTool`, the tools also have the [File actions](#file-actions). Set it only when the store supports Files.
+
 Arguments are snake_case (`project_id`, `expected_revision`, ...). Each action rejects arguments that belong to another action and says which action takes them, and a call missing required arguments gets one error naming all of them. Pass `prefix` to `memoryToolDefinitions` and `names` to `callMemoryTool` to namespace the tool names.
 
 Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool description lists them too):
@@ -299,6 +336,23 @@ Required arguments per write action (`MEMORY_WRITE_REQUIRED_ARGS`; the tool desc
 
 New arguments: `aliases` on create and in an update's `patch`; `key` (projects), `assignee` and `body_format` (`markdown` or `notion`) on create and update; `assignee_id`, `assigned_to_me`, `sort: priority`, `priority: none`, `hub` (`exclude` or `only`) and `space` (`knowledge` or `project`) on search; `scope` (`workspace` or `all`) and `status` (including `current`, `next`, `future`, `done`) on `sprints`; `sprint_id`, `sprint` and `project_id` on `board`. Every record in a response carries `number` and `ref` (projects also `key`, tasks also `priority` and `assignee`), and `url` when `webBaseUrl` is set; sprints carry `label`, `scope` and `merged_into_sprint_id`.
 
+### File actions
+
+| Tool           | Action           | Arguments                                                                                                   |
+| -------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| `memory`       | `files`          | `query?`, `tag?`, `mime_type?`, `include_archived?`, `limit?`, `cursor?`                                    |
+| `memory`       | `file`           | `file_id`                                                                                                   |
+| `memory`       | `file_content`   | `file_id`, `offset?`, `max_chars?` (default 20,000)                                                         |
+| `memory`       | `file_citations` | `file_id`, `include_archived?`                                                                              |
+| `memory`       | `record_files`   | `id` (the record)                                                                                           |
+| `memory_write` | `add_file`       | `filename`, `mime_type`, `content` (text) or `content_base64`, `title?`, `summary?`, `source_url?`, `tags?` |
+| `memory_write` | `archive_file`   | `file_id`, `reason`                                                                                         |
+| `memory_write` | `unarchive_file` | `file_id`                                                                                                   |
+| `memory_write` | `cite_file`      | `id` (the record), `file_id`, `reason?`                                                                     |
+| `memory_write` | `uncite_file`    | `id`, `file_id`, `reason`                                                                                   |
+
+They do not run inside `batch`.
+
 ### Graph and lint actions
 
 | Action       | Arguments                                                                                                        | Returns                                                                                      |
@@ -311,13 +365,14 @@ New arguments: `aliases` on create and in an update's `patch`; `key` (projects),
 
 Records in these results are `{ id, ref, type, title, status, archived, is_company_hub, space, url }`; `url` is `null` without `webBaseUrl`. A `mentions` backlink adds `mention: { line, text }`. Writes with unresolved wikilinks add `unresolved_links`.
 
-A lint finding is `{ kind, severity, record, detail, link?, related? }`, most serious first. `record` is the one to fix. Archived records are not checked.
+A lint finding is `{ kind, severity, record, detail, link?, file?, related? }`, most serious first. `record` is the one to fix. Archived records are not checked.
 
 | Kind                | Severity           | Found when                                                                                                                                                                     |
 | ------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `superseded_active` | `error`, `warning` | Error: a decision that is no longer only proposed `supersedes` this one, whose status is not `superseded`. Warning: a Knowledge page tagged `superseded` that is still active. |
 | `superseded_linked` | `warning`          | A Knowledge page is `related_to` or mentions a superseded decision, and is not linked to the one that replaced it.                                                             |
 | `broken_link`       | `warning`          | A wikilink in any record names nothing, or several records (`link.reason`).                                                                                                    |
+| `broken_citation`   | `warning`          | A record cites a File that is archived (`file`).                                                                                                                               |
 | `orphan_page`       | `warning`          | A Knowledge page, other than a hub, has no link to or from any record that is not archived.                                                                                    |
 | `empty_page`        | `warning`          | A Knowledge page has no body. A person or source with a field set is not empty.                                                                                                |
 | `stale_page`        | `info`             | A Knowledge page has not been updated for `stale_days`. Superseded decisions are left out.                                                                                     |
@@ -374,7 +429,7 @@ import { HOSTED_AGENT_GUIDANCE, agentFullRules, agentLeadBlock } from '@unisoul-
 const instructions = [agentLeadBlock(HOSTED_AGENT_GUIDANCE), agentFullRules(HOSTED_AGENT_GUIDANCE)];
 ```
 
-`agentLeadBlock` (about 450 characters) goes first. `agentCompactLead` (at most 190) is for hosts that keep only the first 512 characters. `agentSchemaMarkdown` is the block for `AGENTS.md`. Each takes `{ readTool, writeTool, whoamiTool?, contextUri, pillars }` and defaults to the local tool names; `pillars.wikiPages` and `pillars.files` add the text for those pillars.
+`agentLeadBlock` (about 450 characters) goes first. `agentCompactLead` (at most 190) is for hosts that keep only the first 512 characters. `agentSchemaMarkdown` is the block for `AGENTS.md`. Each takes `{ readTool, writeTool, whoamiTool?, contextUri, pillars }` and defaults to the local tool names; `pillars.wikiPages` and `pillars.files` add the text for those pillars. Set `files` on a server that offers the File actions.
 
 ## Licence
 

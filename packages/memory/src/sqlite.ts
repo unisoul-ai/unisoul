@@ -17,6 +17,16 @@ import {
   type RecordQuery,
   type SprintQuery,
 } from './backend.js';
+import { LocalBlobStore, MemoryBlobStore, type BlobStore } from './blob-store.js';
+import {
+  fileMatches,
+  type FileCitation,
+  type FileCitationOrigin,
+  type FileCitationQuery,
+  type FileFind,
+  type WorkspaceFile,
+  type WorkspaceFileArchive,
+} from './files.js';
 import { parseSearchQuery, toFts5Query } from './search-query.js';
 import { LocalMemoryStore, type LocalMemoryStoreOptions } from './store.js';
 import { dedupeProjectKey, deriveProjectKey } from './validate.js';
@@ -43,8 +53,9 @@ export const MEMORY_DB_FILE = 'memory.db';
  * 2: record numbers and project keys, linked assignees, workspace sprints, sprint merge.
  * 3: Knowledge Hubs.
  * 4: aliases, knowledge types (person, concept, source) and graph link types.
+ * 5: Files and file citations.
  */
-export const MEMORY_SQLITE_SCHEMA_VERSION = 4;
+export const MEMORY_SQLITE_SCHEMA_VERSION = 5;
 
 /**
  * The default database path: `$UNISOUL_MEMORY_DB`, else `memory.db` inside
@@ -470,6 +481,69 @@ CREATE INDEX memory_links_to_idx ON memory_links (workspace_id, to_id);
 CREATE INDEX memory_links_from_idx ON memory_links (workspace_id, from_id);
 `;
 
+/**
+ * Version 5, additive: Files (metadata; the bytes are in a blob store) and the
+ * citations from records to them. The trigger keeps every column but the
+ * archive ones as first written, whatever code runs the update. Safe to run again.
+ */
+const SCHEMA_V5 = `
+CREATE TABLE IF NOT EXISTS workspace_files (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  source_url TEXT,
+  title TEXT,
+  summary TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_name TEXT NOT NULL,
+  created_by_user_id TEXT,
+  archived_at TEXT,
+  archived_by_agent_connection_id TEXT,
+  archived_by_name TEXT,
+  archived_by_user_id TEXT,
+  archived_reason TEXT,
+  UNIQUE (id, workspace_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_files_sha256_uniq ON workspace_files (workspace_id, sha256);
+CREATE INDEX IF NOT EXISTS workspace_files_list_idx ON workspace_files (workspace_id, created_at DESC, id DESC);
+CREATE TRIGGER IF NOT EXISTS workspace_files_immutable
+BEFORE UPDATE OF id, workspace_id, filename, mime_type, size_bytes, sha256, source_url, title,
+  summary, tags, created_at, created_by_agent_connection_id, created_by_name, created_by_user_id
+ON workspace_files BEGIN
+  SELECT RAISE(ABORT, 'Files are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS workspace_file_citations (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('cited', 'source_field')),
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_name TEXT NOT NULL,
+  created_by_user_id TEXT,
+  removed_at TEXT,
+  removed_by_agent_connection_id TEXT,
+  removed_by_name TEXT,
+  removed_by_user_id TEXT,
+  removed_reason TEXT,
+  FOREIGN KEY (record_id, workspace_id) REFERENCES memory_records (id, workspace_id) ON DELETE CASCADE,
+  FOREIGN KEY (file_id, workspace_id) REFERENCES workspace_files (id, workspace_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_file_citations_active_uniq
+  ON workspace_file_citations (record_id, file_id) WHERE removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS workspace_file_citations_record_idx
+  ON workspace_file_citations (workspace_id, record_id);
+CREATE INDEX IF NOT EXISTS workspace_file_citations_file_idx ON workspace_file_citations (workspace_id, file_id);
+`;
+
 type Row = Record<string, SQLInputValue>;
 
 const RECORD_COLUMNS = [
@@ -542,6 +616,46 @@ const SPRINT_COLUMNS = [
   'updated_by_user_id',
   'updated_by_name',
   'merged_into_sprint_id',
+] as const;
+
+const FILE_COLUMNS = [
+  'id',
+  'workspace_id',
+  'filename',
+  'mime_type',
+  'size_bytes',
+  'sha256',
+  'source_url',
+  'title',
+  'summary',
+  'tags',
+  'created_at',
+  'created_by_agent_connection_id',
+  'created_by_name',
+  'created_by_user_id',
+  'archived_at',
+  'archived_by_agent_connection_id',
+  'archived_by_name',
+  'archived_by_user_id',
+  'archived_reason',
+] as const;
+
+const FILE_CITATION_COLUMNS = [
+  'id',
+  'workspace_id',
+  'record_id',
+  'file_id',
+  'origin',
+  'reason',
+  'created_at',
+  'created_by_agent_connection_id',
+  'created_by_name',
+  'created_by_user_id',
+  'removed_at',
+  'removed_by_agent_connection_id',
+  'removed_by_name',
+  'removed_by_user_id',
+  'removed_reason',
 ] as const;
 
 const iso = (value: Date | null | undefined): string | null => (value ? value.toISOString() : null);
@@ -721,6 +835,94 @@ function toHub(row: Record<string, unknown>): MemoryHub {
   };
 }
 
+function fileRow(file: WorkspaceFile): Row {
+  return {
+    id: file.id,
+    workspace_id: file.workspaceId,
+    filename: file.filename,
+    mime_type: file.mimeType,
+    size_bytes: file.sizeBytes,
+    sha256: file.sha256,
+    source_url: file.sourceUrl,
+    title: file.title,
+    summary: file.summary,
+    tags: JSON.stringify(file.tags),
+    created_at: iso(file.createdAt),
+    created_by_agent_connection_id: file.createdByAgentConnectionId,
+    created_by_name: file.createdByName,
+    created_by_user_id: file.createdByUserId ?? null,
+    archived_at: iso(file.archivedAt),
+    archived_by_agent_connection_id: file.archivedByAgentConnectionId,
+    archived_by_name: file.archivedByName,
+    archived_by_user_id: file.archivedByUserId ?? null,
+    archived_reason: file.archivedReason,
+  };
+}
+
+function toFile(row: Record<string, unknown>): WorkspaceFile {
+  return {
+    id: row.id as string,
+    workspaceId: row.workspace_id as string,
+    filename: row.filename as string,
+    mimeType: row.mime_type as string,
+    sizeBytes: Number(row.size_bytes),
+    sha256: row.sha256 as string,
+    sourceUrl: text(row.source_url),
+    title: text(row.title),
+    summary: text(row.summary),
+    tags: JSON.parse(row.tags as string) as string[],
+    createdAt: date(row.created_at)!,
+    createdByAgentConnectionId: text(row.created_by_agent_connection_id),
+    createdByName: row.created_by_name as string,
+    createdByUserId: text(row.created_by_user_id),
+    archivedAt: date(row.archived_at),
+    archivedByAgentConnectionId: text(row.archived_by_agent_connection_id),
+    archivedByName: text(row.archived_by_name),
+    archivedByUserId: text(row.archived_by_user_id),
+    archivedReason: text(row.archived_reason),
+  };
+}
+
+function fileCitationRow(citation: FileCitation): Row {
+  return {
+    id: citation.id,
+    workspace_id: citation.workspaceId,
+    record_id: citation.recordId,
+    file_id: citation.fileId,
+    origin: citation.origin,
+    reason: citation.reason,
+    created_at: iso(citation.createdAt),
+    created_by_agent_connection_id: citation.createdByAgentConnectionId,
+    created_by_name: citation.createdByName,
+    created_by_user_id: citation.createdByUserId ?? null,
+    removed_at: iso(citation.removedAt),
+    removed_by_agent_connection_id: citation.removedByAgentConnectionId,
+    removed_by_name: citation.removedByName,
+    removed_by_user_id: citation.removedByUserId ?? null,
+    removed_reason: citation.removedReason,
+  };
+}
+
+function toFileCitation(row: Record<string, unknown>): FileCitation {
+  return {
+    id: row.id as string,
+    workspaceId: row.workspace_id as string,
+    recordId: row.record_id as string,
+    fileId: row.file_id as string,
+    origin: row.origin as FileCitationOrigin,
+    reason: text(row.reason),
+    createdAt: date(row.created_at)!,
+    createdByAgentConnectionId: text(row.created_by_agent_connection_id),
+    createdByName: row.created_by_name as string,
+    createdByUserId: text(row.created_by_user_id),
+    removedAt: date(row.removed_at),
+    removedByAgentConnectionId: text(row.removed_by_agent_connection_id),
+    removedByName: text(row.removed_by_name),
+    removedByUserId: text(row.removed_by_user_id),
+    removedReason: text(row.removed_reason),
+  };
+}
+
 /** Named parameters with their `:` prefix, which every node:sqlite version accepts. */
 function named(row: Row): Row {
   return Object.fromEntries(Object.entries(row).map(([key, value]) => [`:${key}`, value]));
@@ -793,6 +995,14 @@ export function isUnderUnisoulHome(
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+/** Whether the database, and the Files next to it, are made owner-only. */
+function isPrivatePath(path: string, privateFiles: boolean | undefined): boolean {
+  return (
+    path !== ':memory:' &&
+    (privateFiles ?? (isDefaultMemoryDbPath(path) || isUnderUnisoulHome(path)))
+  );
+}
+
 function restrictToOwner(target: string, mode: number): void {
   try {
     chmodSync(target, mode);
@@ -820,9 +1030,7 @@ export class SqliteBackend implements MemoryBackend {
     const { DatabaseSync } = loadSqlite();
     // Files inside the Unisoul home ($UNISOUL_HOME or ~/.unisoul) are owner-only;
     // a path the user chose elsewhere is left alone unless privateFiles says otherwise.
-    const isPrivate =
-      path !== ':memory:' &&
-      (options.privateFiles ?? (isDefaultMemoryDbPath(path) || isUnderUnisoulHome(path)));
+    const isPrivate = isPrivatePath(path, options.privateFiles);
     if (!options.readOnly && path !== ':memory:') {
       const dir = dirname(path);
       if (isPrivate) {
@@ -931,6 +1139,9 @@ export class SqliteBackend implements MemoryBackend {
           if (orphans() > before) {
             throw new Error('The memory database upgrade would lose links. Nothing was changed.');
           }
+        }
+        if (current < 5) {
+          this.db.exec(SCHEMA_V5);
         }
         this.db.exec(`PRAGMA user_version = ${MEMORY_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
@@ -1221,6 +1432,101 @@ export class SqliteBackend implements MemoryBackend {
       .sort(compareHubs);
   }
 
+  getFile(workspaceId: string, id: string): WorkspaceFile | null {
+    const row = this.prepare('SELECT * FROM workspace_files WHERE id = ? AND workspace_id = ?').get(
+      id,
+      workspaceId,
+    );
+    return row ? toFile(row) : null;
+  }
+
+  getFileByHash(workspaceId: string, sha256: string): WorkspaceFile | null {
+    const row = this.prepare(
+      'SELECT * FROM workspace_files WHERE workspace_id = ? AND sha256 = ?',
+    ).get(workspaceId, sha256);
+    return row ? toFile(row) : null;
+  }
+
+  insertFile(file: WorkspaceFile): void {
+    this.prepare(insertSql('workspace_files', FILE_COLUMNS)).run(named(fileRow(file)));
+  }
+
+  setFileArchive(workspaceId: string, id: string, archive: WorkspaceFileArchive): void {
+    this.prepare(
+      `UPDATE workspace_files
+          SET archived_at = ?, archived_by_agent_connection_id = ?, archived_by_name = ?,
+              archived_by_user_id = ?, archived_reason = ?
+        WHERE id = ? AND workspace_id = ?`,
+    ).run(
+      iso(archive.archivedAt),
+      archive.archivedByAgentConnectionId,
+      archive.archivedByName,
+      archive.archivedByUserId ?? null,
+      archive.archivedReason,
+      id,
+      workspaceId,
+    );
+  }
+
+  findFiles(workspaceId: string, find: FileFind): WorkspaceFile[] {
+    const where = ['workspace_id = ?'];
+    const params: SQLInputValue[] = [workspaceId];
+    if (!find.includeArchived) where.push('archived_at IS NULL');
+    if (find.ids !== undefined) {
+      if (find.ids.length === 0) return [];
+      where.push(`id IN (${find.ids.map(() => '?').join(', ')})`);
+      params.push(...find.ids);
+    }
+    if (find.after) {
+      const at = find.after.createdAt.toISOString();
+      where.push('(created_at < ? OR (created_at = ? AND id < ?))');
+      params.push(at, at, find.after.id);
+    }
+    // SQLite only folds the case of ASCII, so words are matched here, with the
+    // tag and type; then the limit has to wait for them.
+    const limitInSql = find.limit !== undefined && !find.terms && !find.tag && !find.mimeType;
+    if (limitInSql) params.push(find.limit!);
+    return this.all(
+      `SELECT * FROM workspace_files WHERE ${where.join(' AND ')}
+        ORDER BY created_at DESC, id DESC${limitInSql ? ' LIMIT ?' : ''}`,
+      ...params,
+    )
+      .map(toFile)
+      .filter((file) => fileMatches(file, find))
+      .slice(0, find.limit);
+  }
+
+  insertFileCitation(citation: FileCitation): void {
+    this.prepare(insertSql('workspace_file_citations', FILE_CITATION_COLUMNS)).run(
+      named(fileCitationRow(citation)),
+    );
+  }
+
+  updateFileCitation(citation: FileCitation): void {
+    this.prepare(updateSql('workspace_file_citations', FILE_CITATION_COLUMNS)).run(
+      named(fileCitationRow(citation)),
+    );
+  }
+
+  listFileCitations(workspaceId: string, query: FileCitationQuery = {}): FileCitation[] {
+    const where = ['workspace_id = ?'];
+    const params: SQLInputValue[] = [workspaceId];
+    if (query.activeOnly !== false) where.push('removed_at IS NULL');
+    if (query.recordId !== undefined) {
+      where.push('record_id = ?');
+      params.push(query.recordId);
+    }
+    if (query.fileId !== undefined) {
+      where.push('file_id = ?');
+      params.push(query.fileId);
+    }
+    return this.all(
+      `SELECT * FROM workspace_file_citations WHERE ${where.join(' AND ')}
+        ORDER BY created_at ASC, id ASC`,
+      ...params,
+    ).map(toFileCitation);
+  }
+
   close(): void {
     this.statements.clear();
     if (!this.closed) {
@@ -1228,6 +1534,22 @@ export class SqliteBackend implements MemoryBackend {
       this.db.close();
     }
   }
+}
+
+/**
+ * Where the Files of a database keep their bytes: a folder next to it, named
+ * after it (`memory.db` has `memory-files`). In memory for ':memory:'.
+ */
+export function defaultBlobStore(
+  path: string,
+  options: { privateFiles?: boolean; readOnly?: boolean } = {},
+): BlobStore {
+  if (path === ':memory:') return new MemoryBlobStore();
+  return new LocalBlobStore({
+    dir: `${path.replace(/\.db$/, '')}-files`,
+    privateFiles: isPrivatePath(path, options.privateFiles),
+    ...(options.readOnly ? { readOnly: true } : {}),
+  });
 }
 
 export interface SqliteMemoryStoreOptions extends LocalMemoryStoreOptions {
@@ -1250,7 +1572,7 @@ export class SqliteMemoryStore extends LocalMemoryStore {
     const path = options.path ?? defaultMemoryDbPath();
     super(
       new SqliteBackend(path, { privateFiles: options.privateFiles, readOnly: options.readOnly }),
-      options,
+      { ...options, blobs: options.blobs ?? defaultBlobStore(path, options) },
     );
     this.path = path;
   }

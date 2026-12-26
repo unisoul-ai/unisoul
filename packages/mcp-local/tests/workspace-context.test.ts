@@ -34,7 +34,7 @@ async function note(session: Session, title: string, body: string): Promise<stri
 describe('workspace context resource', () => {
   it('opens the instructions with the lead block, then the full rules', async () => {
     expect(WORKSPACE_CONTEXT_URI).toBe(URI);
-    const names = { readTool: T.memory, writeTool: T.memoryWrite };
+    const names = { readTool: T.memory, writeTool: T.memoryWrite, pillars: { files: true } };
     const opening = `${agentLeadBlock(names)}\n${agentFullRules(names)}\n`;
     expect(SERVER_INSTRUCTIONS.startsWith(opening)).toBe(true);
     expect(SERVER_INSTRUCTIONS.slice(0, 512)).toContain(agentLeadBlock(names));

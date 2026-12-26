@@ -466,6 +466,7 @@ function fieldValue(type: MemoryRecordType, key: string, value: unknown): unknow
       }
       return url;
     }
+    if (key === 'file_id') return normalizeMemoryId(value, 'fields.file_id');
     if (key === 'published_on') {
       if (typeof value !== 'string' || !isValidMemoryDate(value)) {
         fail('fields.published_on', 'fields.published_on must be a date in YYYY-MM-DD form.');

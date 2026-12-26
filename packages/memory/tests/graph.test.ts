@@ -314,6 +314,7 @@ describe.each(BACKENDS)('lint ($name)', ({ make }) => {
       superseded_active: 0,
       superseded_linked: 0,
       broken_link: 2,
+      broken_citation: 0,
       orphan_page: 5,
       empty_page: 2,
       stale_page: 5,
