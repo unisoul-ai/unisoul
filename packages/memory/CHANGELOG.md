@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.8 - 2026-12-27
+
+- **External Files and hosting details (#59, `DEV-822`, ADR 0002 amendment).** A workspace File is uploaded bytes or **external**: a link (`sourceUrl`), a location in words or as a local path (`hostLocation`), or both, with no hash, size or blob. `linkFile` adds one and never touches the `BlobStore` or fetches anything. Any File can also record `hostProvider`, `hostLocation` and `externalId`; the provider is a known name (`google_drive`, `onedrive`, `sharepoint`, `dropbox`, `icloud`, `notion`, `figma`, `github`, `s3`, `azure_blob`, `gcs`, `local`, `web`, `other`) or a custom slug, and is worked out from `sourceUrl` when left out.
+- **File actions (#59).** New `link_file`. `add_file` without content does the same when it has `source_url` or `host_location`, so `mime_type` is only required with content. `files` filters by `storage_kind` and `host_provider`, and its query also matches `host_provider`, `host_location` and `external_id`. `file_content` on an external File returns a normal result with `content_available: false` and where it is; `getFileContent` and `getFileText` fail with the new `file_external` error.
+- **Nullable hash and size (#59).** `WorkspaceFile.sha256` and `sizeBytes` are `null` for external Files. External Files are one per normalized address in a workspace (archived included); location-only Files are never merged.
+- **SQLite schema 6 (#59).** The `workspace_files` table is rebuilt with `storage_kind`, `normalized_source_url`, `host_provider`, `host_location` and `external_id`; existing rows stay uploaded Files and keep their citations. Opening a local database upgrades it in place.
+- **Backends (#59).** New optional `getExternalFileByUrl`; a backend without it keeps uploaded Files and refuses `linkFile`. `runMemoryBackendConformance` takes `externalFiles: false` for that case.
+
 ## 0.3.7 - 2026-12-26
 
 - **Immutable workspace Files (#56, `BRAIN-770`, ADR 0002).** New `workspace_files` store for raw source Files: bytes, SHA-256, filename, MIME type, source URL, title, summary and tags never change, and a File can only be archived or unarchived. One File per SHA-256 in a workspace. Bytes live behind a pluggable `BlobStore` (`put`, `get`, `has`, optional `delete`) with `MemoryBlobStore` and `LocalBlobStore` (a `memory-files/` folder next to `memory.db`). A File is at most 25 MiB.
