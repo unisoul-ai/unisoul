@@ -29,10 +29,15 @@
     "./seo": {
       "types": "./dist/seo/index.d.ts",
       "import": "./dist/seo/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js"
     }
   },
   "files": [
     "dist",
+    "skills",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -50,6 +55,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@unisoul-ai/skills-core": "workspace:*",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

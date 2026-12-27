@@ -50,6 +50,7 @@
     "@unisoul-ai/handoff-protocol": "workspace:*",
     "@unisoul-ai/mcp-local": "workspace:*",
     "@unisoul-ai/memory": "workspace:*",
+    "@unisoul-ai/tools": "workspace:*",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

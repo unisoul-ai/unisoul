@@ -10,8 +10,9 @@ export class ToolError extends Error {
 }
 
 export class ToolNotFoundError extends ToolError {
-  constructor(id: string) {
-    super('tool_not_found', `No tool with id "${id}".`);
+  /** `where` continues the sentence, for example `in the local catalog.` */
+  constructor(id: string, where?: string) {
+    super('tool_not_found', `No tool with id "${id}"${where ? ` ${where}` : '.'}`);
     this.name = 'ToolNotFoundError';
   }
 }

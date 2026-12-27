@@ -37,8 +37,10 @@ import {
   type HandoffService,
   type HandoffToolName,
 } from '@unisoul-ai/handoff';
+import type { Fetcher } from '@unisoul-ai/tools';
 import { Args } from './args.js';
 import type { LocalMcpConfig } from './config.js';
+import { coreTools } from './core-tools.js';
 import { ToolError } from './errors.js';
 import { buildAdoptionReceipt } from './receipt.js';
 import { sprintViewTool } from './sprint-view.js';
@@ -51,6 +53,8 @@ export interface ToolContext {
   config: LocalMcpConfig;
   /** Overrides the network fetch for a live directory. Ignored in fixture mode. */
   fetch?: FetchLike;
+  /** Overrides how local `tools_run` tools read pages. */
+  toolFetcher?: Fetcher;
   /** The memory store, opened on first use. */
   memory: () => MemoryStore;
   /** Who memory writes are recorded as: the host from `initialize`, else "Agent". */
@@ -926,6 +930,8 @@ for (const definition of handoffToolDefinitions({ prefix: TOOL_NAME_PREFIX })) {
     },
   });
 }
+
+tools.push(...coreTools);
 
 export const LOCAL_TOOLS: readonly LocalTool[] = tools;
 

@@ -98,6 +98,9 @@ importers:
       '@unisoul-ai/memory':
         specifier: workspace:*
         version: link:../memory
+      '@unisoul-ai/tools':
+        specifier: workspace:*
+        version: link:../tools
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -216,6 +219,9 @@ importers:
       '@unisoul-ai/persona-spec':
         specifier: workspace:*
         version: link:../persona-spec
+      '@unisoul-ai/tools':
+        specifier: workspace:*
+        version: link:../tools
     devDependencies:
       '@modelcontextprotocol/client':
         specifier: 'catalog:'
@@ -305,6 +311,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.8
+      '@unisoul-ai/skills-core':
+        specifier: workspace:*
+        version: link:../skills-core
       typescript:
         specifier: 'catalog:'
         version: 6.0.3

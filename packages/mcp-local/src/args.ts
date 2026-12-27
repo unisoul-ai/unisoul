@@ -140,6 +140,14 @@ export class Args {
     throw invalid(`${key} must be text or an object.`);
   }
 
+  object(key: string): Record<string, unknown> {
+    const value = this.values[key];
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw invalid(`${key} is required and must be an object.`);
+    }
+    return value as Record<string, unknown>;
+  }
+
   optionalObjectArray(key: string): Record<string, unknown>[] | undefined {
     if (!this.has(key)) {
       return undefined;
