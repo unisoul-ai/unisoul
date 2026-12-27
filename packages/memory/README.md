@@ -52,7 +52,7 @@ Every record has a title (1 to 200 characters), a Markdown body (up to 100,000 c
   - **Renames** do not rewrite bodies. Links to the old title stay until the page naming it is next saved, and lint reports them. Add the old title as an alias to keep them.
   - **Older bodies**, saved before this version, get their links when they are next saved.
 - **Graph reads.** `getBacklinks` returns a record's incoming links grouped by type, with the line of each mention. `getGraph` returns the records within 1 to 3 links as `{ nodes, edges }`, at most 200 nodes, filtered by `linkTypes` and `types` (a record the filter leaves out is not passed through either). `getPath` finds a shortest path of up to 4 links. All follow links in both directions and leave out archived records unless `includeArchived` is set; `getBacklinks` and `getGraph` take `includeRemoved` for removed links. `truncated` says when a cap cut something off.
-- **Files.** Raw sources that Knowledge cites. `addFile` stores bytes or text (up to 25 MiB) with a filename, MIME type, SHA-256 and optional title, summary, source URL and tags. See [Files](#files).
+- **Files.** Raw sources that Knowledge cites, uploaded or linked. `linkFile` records a file hosted elsewhere. `addFile` stores bytes or text (up to 25 MiB) with a filename, MIME type, SHA-256 and optional title, summary, source URL and tags. See [Files](#files).
 - **Lint.** `lint({ id?, staleDays?, limit? })` lists what needs tidying and changes nothing. See [Graph and lint actions](#graph-and-lint-actions).
 - **Sprints.** A project's tasks can be grouped into sprints: `planned`, then `active` (one per project), then `completed`. Completing a sprint moves unfinished tasks to the backlog or the next sprint without changing their status. Completed sprints are read-only; only planned sprints can be archived.
 - **Workspace sprints.** A sprint with no project is a workspace sprint: it takes tasks from any project (or none), and one can be active alongside each project's active sprint. A task can be in a sprint of its own project or in any workspace sprint. `mergeSprints` folds duplicate sprints into one: planned sources move all their tasks to the target and are archived; completed sources keep their tasks and are marked `mergedIntoSprintId`; active sources are refused (complete them first).
@@ -214,7 +214,7 @@ interface MemoryStore {
 
 `search` takes `{ workspaceId?, actor? }` as its second argument; the actor is only used by `assignedToMe`. `scope.workspaceId` and `context.actor` are optional. Local stores have one implicit workspace (`LOCAL_WORKSPACE_ID`) and a default actor (`{ name: 'Agent' }`); a multi-workspace store passes the workspace on every call, and an id from another workspace reads exactly like a missing one.
 
-Expected failures throw `MemoryError` with a stable `code`: `validation_failed`, `secret_detected`, `not_found`, `revision_conflict`, `record_archived`, `link_rule_violation`, `parent_conflict`, `cycle_detected`, `sprint_active_conflict`, `sprint_completed`, `sprint_rule_violation` or `file_content_unavailable`. `details.field` names the bad argument when there is one.
+Expected failures throw `MemoryError` with a stable `code`: `validation_failed`, `secret_detected`, `not_found`, `revision_conflict`, `record_archived`, `link_rule_violation`, `parent_conflict`, `cycle_detected`, `sprint_active_conflict`, `sprint_completed`, `sprint_rule_violation`, `file_content_unavailable` or `file_external`. `details.field` names the bad argument when there is one.
 
 ### Files
 
@@ -229,19 +229,35 @@ const { file, created } = await memory.addFile({
 });
 await memory.citeFile({ recordId: 'DEV-12', fileId: file.id, reason: 'rows 10 to 40' });
 
+// A file hosted elsewhere: a link, a location, or both. No content is stored.
+await memory.linkFile({
+  filename: 'Pitch deck',
+  sourceUrl: 'https://docs.google.com/presentation/d/1aBcD/edit',
+  hostLocation: 'Shared Drive / Decks / 2026',
+});
+
 await memory.listRecordFiles('DEV-12'); // the Files a record cites
 await memory.listFileCitations(file.id); // the records that cite a File
 ```
 
-| Method                                 | What it does                                                                                                                                                                           |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `addFile`                              | Adds a File. Bytes the workspace already has return that File unchanged, with `created: false`; an archived one stays archived.                                                        |
-| `getFile`, `getFileContent`            | The details; the bytes, checked against the hash. Missing or damaged content fails with `file_content_unavailable`, and adding the original again repairs it.                          |
-| `getFileText`                          | Part of a text File (`text/*`, JSON, XML, YAML) as a string, with `offset` and `maxChars`. Bytes that are not UTF-8 read as U+FFFD, with `lossy: true`.                                |
-| `listFiles`                            | Newest first, by page. `query` matches the filename, title, summary, source URL and tags, not the content. Filters: `tag`, `mimeType` (`text/csv` or `image/*`) and `includeArchived`. |
-| `archiveFile`, `unarchiveFile`         | Hide a File from lists, and bring it back. Its content and citations stay.                                                                                                             |
-| `citeFile`, `unciteFile`               | Add or soft-remove a citation, from any type of record. Neither the File nor the record's revision changes.                                                                            |
-| `listRecordFiles`, `listFileCitations` | Citations from either end. `getRecord` also returns `files` when the record cites any.                                                                                                 |
+| Method                                 | What it does                                                                                                                                                                                                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `addFile`                              | Adds a File. Bytes the workspace already has return that File unchanged, with `created: false`; an archived one stays archived.                                                                                                            |
+| `linkFile`                             | Adds an external File from a `sourceUrl`, a `hostLocation` or both. An address the workspace already links to returns that File, with `created: false`. `mimeType` is optional.                                                            |
+| `getFile`, `getFileContent`            | The details; the bytes, checked against the hash. Missing or damaged content fails with `file_content_unavailable`, and adding the original again repairs it. An external File fails with `file_external`, and `details` says where it is. |
+| `getFileText`                          | Part of a text File (`text/*`, JSON, XML, YAML) as a string, with `offset` and `maxChars`. Bytes that are not UTF-8 read as U+FFFD, with `lossy: true`.                                                                                    |
+| `listFiles`                            | Newest first, by page. `query` matches the filename, title, summary, source URL, hosting details and tags, not the content. Filters: `tag`, `mimeType` (`text/csv` or `image/*`), `storageKind`, `hostProvider` and `includeArchived`.     |
+| `archiveFile`, `unarchiveFile`         | Hide a File from lists, and bring it back. Its content and citations stay.                                                                                                                                                                 |
+| `citeFile`, `unciteFile`               | Add or soft-remove a citation, from any type of record. Neither the File nor the record's revision changes.                                                                                                                                |
+| `listRecordFiles`, `listFileCitations` | Citations from either end. `getRecord` also returns `files` when the record cites any.                                                                                                                                                     |
+
+Both kinds of File (`storageKind` is `uploaded` or `external`) can say where the original is hosted:
+
+- `hostProvider`: `google_drive`, `onedrive`, `sharepoint`, `dropbox`, `icloud`, `notion`, `figma`, `github`, `s3`, `azure_blob`, `gcs`, `local`, `web`, `other`, or your own short slug. Left out, it is worked out from `sourceUrl`.
+- `hostLocation`: where it is, in words or as a local path (at most 500 characters). `sourceUrl` only takes http(s) addresses.
+- `externalId`: the host's own id for it (at most 255 characters).
+
+An external File has `sha256: null` and `sizeBytes: null`. Addresses are compared without their fragment, default port and one trailing slash of the path, and with the scheme and host in lower case (`normalizeFileSourceUrl`). External Files with only a location are never merged.
 
 A source can name its File in `fields.file_id`. That is a citation too, and it follows the field.
 
@@ -265,7 +281,7 @@ A backend must store `aliases` (absent or `[]` when there are none), the seven r
 
 Knowledge Hubs need four more backend methods: `getHub`, `upsertHub`, `deleteHub` and `listHubs`, over one row per workspace and record. They are optional as a group, so a backend written before them keeps working: it has no hubs and refuses hub writes until it implements them. The conformance suite checks them by default; pass `hubs: false` to skip those tests for a backend that has none yet.
 
-Files need eight more, also optional as a group: `getFile`, `getFileByHash`, `insertFile`, `setFileArchive`, `findFiles`, `insertFileCitation`, `updateFileCitation` and `listFileCitations`. `fileMatches` and `compareFiles` are the reference for what `findFiles` returns. A backend without them refuses File calls, and passes `files: false` to the conformance suite. `LocalMemoryStore` also needs `blobs` to add or read content.
+Files need eight more, also optional as a group: `getFile`, `getFileByHash`, `insertFile`, `setFileArchive`, `findFiles`, `insertFileCitation`, `updateFileCitation` and `listFileCitations`. `fileMatches` and `compareFiles` are the reference for what `findFiles` returns. A backend without them refuses File calls, and passes `files: false` to the conformance suite. External Files need one more, `getExternalFileByUrl`, and rows whose `sha256` and `sizeBytes` are null; store what `externalFileUrlKey` returns and keep it unique per workspace. A backend that has only the eight refuses `linkFile` and passes `externalFiles: false`. `LocalMemoryStore` also needs `blobs` to add or read content.
 
 Check a backend with the conformance suite. It tests every storage method, rollback and workspace isolation, checks that any optional queries give the same answers as the engine's own, then runs the engine over the backend end to end. It needs only `describe` and `it` from your test framework:
 
@@ -338,18 +354,21 @@ New arguments: `aliases` on create and in an update's `patch`; `key` (projects),
 
 ### File actions
 
-| Tool           | Action           | Arguments                                                                                                   |
-| -------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `memory`       | `files`          | `query?`, `tag?`, `mime_type?`, `include_archived?`, `limit?`, `cursor?`                                    |
-| `memory`       | `file`           | `file_id`                                                                                                   |
-| `memory`       | `file_content`   | `file_id`, `offset?`, `max_chars?` (default 20,000)                                                         |
-| `memory`       | `file_citations` | `file_id`, `include_archived?`                                                                              |
-| `memory`       | `record_files`   | `id` (the record)                                                                                           |
-| `memory_write` | `add_file`       | `filename`, `mime_type`, `content` (text) or `content_base64`, `title?`, `summary?`, `source_url?`, `tags?` |
-| `memory_write` | `archive_file`   | `file_id`, `reason`                                                                                         |
-| `memory_write` | `unarchive_file` | `file_id`                                                                                                   |
-| `memory_write` | `cite_file`      | `id` (the record), `file_id`, `reason?`                                                                     |
-| `memory_write` | `uncite_file`    | `id`, `file_id`, `reason`                                                                                   |
+| Tool           | Action           | Arguments                                                                                                                                                       |
+| -------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`       | `files`          | `query?`, `tag?`, `mime_type?`, `storage_kind?`, `host_provider?`, `include_archived?`, `limit?`, `cursor?`                                                     |
+| `memory`       | `file`           | `file_id`                                                                                                                                                       |
+| `memory`       | `file_content`   | `file_id`, `offset?`, `max_chars?` (default 20,000)                                                                                                             |
+| `memory`       | `file_citations` | `file_id`, `include_archived?`                                                                                                                                  |
+| `memory`       | `record_files`   | `id` (the record)                                                                                                                                               |
+| `memory_write` | `add_file`       | `filename`, `mime_type`, `content` (text) or `content_base64`, `title?`, `summary?`, `source_url?`, `host_provider?`, `host_location?`, `external_id?`, `tags?` |
+| `memory_write` | `link_file`      | `filename`, `source_url` or `host_location` or both, `mime_type?`, `host_provider?`, `external_id?`, `title?`, `summary?`, `tags?`                              |
+| `memory_write` | `archive_file`   | `file_id`, `reason`                                                                                                                                             |
+| `memory_write` | `unarchive_file` | `file_id`                                                                                                                                                       |
+| `memory_write` | `cite_file`      | `id` (the record), `file_id`, `reason?`                                                                                                                         |
+| `memory_write` | `uncite_file`    | `id`, `file_id`, `reason`                                                                                                                                       |
+
+`add_file` without content, but with `source_url` or `host_location`, does the same as `link_file`. For an external File, `file_content` returns `content_available: false` with `source_url`, `host_provider`, `host_location`, `external_id` and a `message` instead of `text`.
 
 They do not run inside `batch`.
 

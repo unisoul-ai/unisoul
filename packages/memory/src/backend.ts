@@ -200,6 +200,16 @@ export interface MemoryBackend {
   getFile?(workspaceId: string, id: string): Awaitable<WorkspaceFile | null>;
   /** The File with these bytes, archived included. At most one per workspace. */
   getFileByHash?(workspaceId: string, sha256: string): Awaitable<WorkspaceFile | null>;
+  /**
+   * The external File with this address, archived included. At most one per
+   * workspace. `normalizedSourceUrl` is what `externalFileUrlKey` gives for the
+   * File. Optional apart from the other eight: a backend without it refuses
+   * external Files and keeps the rest working.
+   */
+  getExternalFileByUrl?(
+    workspaceId: string,
+    normalizedSourceUrl: string,
+  ): Awaitable<WorkspaceFile | null>;
   insertFile?(file: WorkspaceFile): Awaitable<void>;
   /** Set or clear the archive columns, and nothing else. */
   setFileArchive?(workspaceId: string, id: string, archive: WorkspaceFileArchive): Awaitable<void>;

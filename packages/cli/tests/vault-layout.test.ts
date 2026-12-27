@@ -87,7 +87,12 @@ describe('files/', () => {
     });
     const old = await store.addFile({ filename: 'old.txt', mimeType: 'text/plain', content: 'a' });
     await store.archiveFile({ fileId: old.file.id, reason: 'Replaced' });
-    expect(await exportVault(store, vault)).toEqual({ exported: 0, files: 2, unavailable: [] });
+    expect(await exportVault(store, vault)).toEqual({
+      exported: 0,
+      files: 2,
+      external: 0,
+      unavailable: [],
+    });
     expect(new Uint8Array(readFileSync(join(vault, 'files', 'report.pdf')))).toEqual(pdf);
     expect(manifest()).toMatchObject({ format: 'unisoul-files', version: 1 });
     expect(manifest().files).toContainEqual({
@@ -98,6 +103,7 @@ describe('files/', () => {
       filename: 'report.pdf',
       mime_type: 'application/pdf',
       source_url: 'https://example.com/report.pdf',
+      host_provider: 'web',
       title: 'Report',
       summary: 'What we found',
       tags: ['research', 'q3'],
@@ -221,7 +227,7 @@ describe('files/', () => {
       content: 'a',
     });
     await exportVault(store, vault);
-    blobs.delete({ workspaceId: file.workspaceId, sha256: file.sha256 });
+    blobs.delete({ workspaceId: file.workspaceId, sha256: file.sha256! });
     const damaged = join(root, 'damaged');
     expect(await exportVault(store, damaged)).toMatchObject({ files: 0, unavailable: ['a.txt'] });
     expect((await planVault(store, damaged, 'x')).summary.notes[0]).toContain('missing');
@@ -245,7 +251,7 @@ describe('files/', () => {
       await expect(plan(other)).rejects.toThrow('not a plain file name');
       put(original, 'files', 'manifest.json');
     }
-    for (const text of ['{', '{}', original.replace('"version": 1', '"version": 2')]) {
+    for (const text of ['{', '{}', original.replace('"version": 1', '"version": 3')]) {
       put(text, 'files', 'manifest.json');
       await expect(plan(other)).rejects.toThrow('manifest.json');
     }
@@ -377,6 +383,175 @@ describe('citations', () => {
       hasChanges: false,
       summary: { cite: [], notes: [expect.stringContaining('the File is archived')] },
     });
+  });
+});
+
+describe('external Files', () => {
+  const DRIVE = 'https://drive.google.com/file/d/1aBcD/view?usp=sharing';
+  async function seed() {
+    const deck = (
+      await store.linkFile({
+        filename: 'Deck',
+        sourceUrl: DRIVE,
+        hostLocation: 'Shared Drive / Decks',
+        externalId: '1aBcD',
+        title: 'Deck',
+        tags: ['sales'],
+      })
+    ).file;
+    const local = (await store.linkFile({ filename: 'deck.key', hostLocation: '~/deck.key' })).file;
+    const upload = (
+      await store.addFile({
+        filename: 'notes.txt',
+        mimeType: 'text/plain',
+        content: 'notes',
+        hostProvider: 'dropbox',
+        hostLocation: 'Team / Notes',
+      })
+    ).file;
+    const page = await create({ type: 'note', title: 'Page' });
+    await store.citeFile({ recordId: page.id, fileId: deck.id, reason: 'slide 3' });
+    await store.citeFile({ recordId: page.id, fileId: local.id });
+    const source = await create({ type: 'source', title: 'Src', fields: { file_id: local.id } });
+    return { deck, local, upload, page, source };
+  }
+
+  it('are listed in the manifest, without a file', async () => {
+    const { deck, local, upload } = await seed();
+    expect(await exportVault(store, vault)).toMatchObject({ files: 1, external: 2 });
+    expect(readdirSync(join(vault, 'files')).sort()).toEqual(['manifest.json', 'notes.txt']);
+    expect(manifest().version).toBe(2);
+    const entry = (id: string) => manifest().files.find((file) => file.id === id);
+    expect(entry(deck.id)).toEqual({
+      path: null,
+      id: deck.id,
+      storage_kind: 'external',
+      sha256: null,
+      size_bytes: null,
+      filename: 'Deck',
+      mime_type: 'application/octet-stream',
+      source_url: DRIVE,
+      host_provider: 'google_drive',
+      host_location: 'Shared Drive / Decks',
+      external_id: '1aBcD',
+      title: 'Deck',
+      summary: null,
+      tags: ['sales'],
+      created_at: deck.createdAt.toISOString(),
+      created_by: 'Agent',
+      archived: null,
+    });
+    expect(entry(local.id)).toMatchObject({ source_url: null, host_location: '~/deck.key' });
+    expect(entry(upload.id)).toMatchObject({
+      host_provider: 'dropbox',
+      host_location: 'Team / Notes',
+    });
+    expect(entry(upload.id)).not.toHaveProperty('storage_kind');
+    expect(entry(upload.id)).not.toHaveProperty('external_id');
+  });
+
+  it('round trip with their citations and archive state', async () => {
+    const { deck, local, page } = await seed();
+    await exportVault(store, vault);
+    expect(await plan()).toMatchObject({ hasChanges: false, summary: { cite: [], notes: [] } });
+    for (const fileId of [deck.id, local.id]) {
+      await store.unciteFile({ recordId: page.id, fileId, reason: 'Oops' });
+    }
+    await store.archiveFile({ fileId: deck.id, reason: 'Old' });
+    const summary = await apply();
+    expect(summary.files).toMatchObject({ add: [], unarchive: ['Deck (external)'] });
+    expect(summary.cite).toHaveLength(2);
+    expect(await store.listRecordFiles(page.id)).toMatchObject([
+      { file: { id: deck.id, archivedAt: null }, citation: { reason: 'slide 3' } },
+      { file: { id: local.id } },
+    ]);
+  });
+
+  it('reach another workspace once, by address or by name and place', async () => {
+    const { deck, local, page, source } = await seed();
+    await store.archiveFile({ fileId: deck.id, reason: 'Replaced' });
+    await exportVault(store, vault);
+    for (const { id } of [page, source]) {
+      const file = ['knowledge', `${id}.md`];
+      edit(/^id: .*\nref: .*\nrevision: .*\n/m, '', ...file);
+      edit(/^aliases:\n(?: .*\n)*/m, '', ...file);
+      edit(/^links: .*\n/m, '', ...file);
+    }
+    const other = new InMemoryMemoryStore();
+    // The same address in another form, so the import must use this File.
+    const known = await other.linkFile({
+      filename: 'Known',
+      sourceUrl: 'https://DRIVE.google.com/file/d/1aBcD/view/?usp=sharing#p2',
+    });
+    const summary = await apply(other);
+    expect(summary.files.add.sort()).toEqual(['deck.key (external)', 'files/notes.txt']);
+    expect(summary.files.archive).toEqual(['Deck (external)']);
+    const { items } = await other.search({});
+    const find = (title: string) => items.find(({ record }) => record.title === title)!.record;
+    const cited = await other.listRecordFiles(find('Page').id);
+    expect(cited.map(({ file }) => file.filename).sort()).toEqual(['Known', 'deck.key']);
+    expect(cited.find(({ file }) => file.id === known.file.id)).toMatchObject({
+      citation: { reason: 'slide 3' },
+      file: { archivedReason: 'Replaced' },
+    });
+    const copy = cited.find(({ file }) => file.filename === 'deck.key')!.file;
+    expect(copy.id).not.toBe(local.id);
+    expect(find('Src').fields.file_id).toBe(copy.id);
+    // A second import has nothing left to add, the location-only File included.
+    onlyFiles();
+    expect(await plan(other)).toMatchObject({ hasChanges: false });
+  });
+
+  it('refuses entries that are half uploaded, invalid or repeated', async () => {
+    await store.linkFile({ filename: 'Deck', sourceUrl: DRIVE });
+    await exportVault(store, vault);
+    onlyFiles();
+    const good = manifest();
+    const [file] = good.files;
+    const cases: Array<[Array<Record<string, unknown>>, string]> = [
+      [[{ ...file, sha256: 'a'.repeat(64) }], 'must be null'],
+      [[{ ...file, path: 'x.txt' }], 'must be null'],
+      [[{ ...file, storage_kind: 'linked' }], 'storage_kind'],
+      [[{ ...file, storage_kind: undefined }], 'needs its sha256'],
+      [[{ ...file, source_url: 'ftp://example.com/x' }], 'http(s)'],
+      [[{ ...file, source_url: null }], 'host_location'],
+      [
+        [file!, { ...file, id: '00000000-0000-4000-8000-000000000001', source_url: `${DRIVE}#x` }],
+        'repeats',
+      ],
+    ];
+    const other = new InMemoryMemoryStore();
+    for (const [files, message] of cases) {
+      put(JSON.stringify({ ...good, files }), 'files', 'manifest.json');
+      await expect(plan(other)).rejects.toThrow(message);
+    }
+    put(JSON.stringify({ ...good, version: 3 }), 'files', 'manifest.json');
+    await expect(plan(other)).rejects.toThrow('not 1 or 2');
+  });
+
+  it('do not change how a version 1 manifest imports', async () => {
+    const { file } = await store.addFile({
+      filename: 'old.txt',
+      mimeType: 'text/plain',
+      content: 'old',
+      sourceUrl: 'https://github.com/unisoul-ai/unisoul',
+      hostLocation: 'docs',
+    });
+    await exportVault(store, vault);
+    onlyFiles();
+    const old = manifest();
+    expect(old.version).toBe(1);
+    // As the CLI wrote it before Files had hosting details.
+    for (const key of ['host_provider', 'host_location']) delete old.files[0]![key];
+    put(JSON.stringify(old), 'files', 'manifest.json');
+    // What the old vault does not say is not a difference.
+    expect(await plan()).toMatchObject({ hasChanges: false, summary: { notes: [] } });
+    const other = new InMemoryMemoryStore();
+    await apply(other);
+    expect((await other.listFiles()).items).toMatchObject([
+      { storageKind: 'uploaded', sha256: file.sha256, hostProvider: 'github', hostLocation: null },
+    ]);
+    expect(await plan(other)).toMatchObject({ hasChanges: false, summary: { notes: [] } });
   });
 });
 

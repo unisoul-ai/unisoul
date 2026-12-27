@@ -177,7 +177,7 @@ for (const { name, make } of BACKENDS) {
     it('says when stored content is missing or damaged, and adding it again repairs it', async () => {
       const { store, blobs, add } = setup();
       const file = await add();
-      const ref = { workspaceId: a.workspaceId, sha256: file.sha256 };
+      const ref = { workspaceId: a.workspaceId, sha256: file.sha256! };
       blobs.delete(ref);
       const missing = await expectMemoryError(
         store.getFileText(file.id, {}, a),
@@ -471,13 +471,13 @@ describe('sqlite Files', () => {
     const { file } = await store.addFile({ ...TEXT, filename: 'CON.md' });
     await store.close();
     const root = join(dir, 'memory-files');
-    const folder = join(root, file.workspaceId, file.sha256.slice(0, 2));
+    const folder = join(root, file.workspaceId, file.sha256!.slice(0, 2));
     // Only the blob: no temporary file is left.
-    expect(readdirSync(folder)).toEqual([file.sha256]);
-    expect(readFileSync(join(folder, file.sha256), 'utf8')).toBe('# Hi');
+    expect(readdirSync(folder)).toEqual([file.sha256!]);
+    expect(readFileSync(join(folder, file.sha256!), 'utf8')).toBe('# Hi');
     if (process.platform !== 'win32') {
       for (const path of [root, folder]) expect(statSync(path).mode & 0o777).toBe(0o700);
-      expect(statSync(join(folder, file.sha256)).mode & 0o777).toBe(0o600);
+      expect(statSync(join(folder, file.sha256!)).mode & 0o777).toBe(0o600);
     }
 
     const readOnly = new SqliteMemoryStore({ path: join(dir, 'memory.db'), readOnly: true });

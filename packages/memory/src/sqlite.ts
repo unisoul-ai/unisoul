@@ -27,6 +27,7 @@ import {
   type WorkspaceFile,
   type WorkspaceFileArchive,
 } from './files.js';
+import { externalFileUrlKey, type FileStorageKind } from './file-hosting.js';
 import { parseSearchQuery, toFts5Query } from './search-query.js';
 import { LocalMemoryStore, type LocalMemoryStoreOptions } from './store.js';
 import { dedupeProjectKey, deriveProjectKey } from './validate.js';
@@ -54,8 +55,9 @@ export const MEMORY_DB_FILE = 'memory.db';
  * 3: Knowledge Hubs.
  * 4: aliases, knowledge types (person, concept, source) and graph link types.
  * 5: Files and file citations.
+ * 6: external Files, and where a File is hosted.
  */
-export const MEMORY_SQLITE_SCHEMA_VERSION = 5;
+export const MEMORY_SQLITE_SCHEMA_VERSION = 6;
 
 /**
  * The default database path: `$UNISOUL_MEMORY_DB`, else `memory.db` inside
@@ -544,6 +546,77 @@ CREATE INDEX IF NOT EXISTS workspace_file_citations_record_idx
 CREATE INDEX IF NOT EXISTS workspace_file_citations_file_idx ON workspace_file_citations (workspace_id, file_id);
 `;
 
+/**
+ * Version 6: external Files, which have no bytes, and where any File is hosted.
+ * SQLite cannot drop a NOT NULL, so the table is rebuilt; every existing row is
+ * an uploaded File and is otherwise unchanged. Foreign keys must be off while it
+ * runs, because citations point at the table. The index and trigger names are
+ * free again once the old table is dropped.
+ */
+const SCHEMA_V6 = `
+CREATE TABLE workspace_files_v6 (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  storage_kind TEXT NOT NULL DEFAULT 'uploaded' CHECK (storage_kind IN ('uploaded', 'external')),
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER CHECK (size_bytes > 0),
+  sha256 TEXT CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  source_url TEXT,
+  normalized_source_url TEXT,
+  host_provider TEXT,
+  host_location TEXT,
+  external_id TEXT,
+  title TEXT,
+  summary TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  created_by_agent_connection_id TEXT,
+  created_by_name TEXT NOT NULL,
+  created_by_user_id TEXT,
+  archived_at TEXT,
+  archived_by_agent_connection_id TEXT,
+  archived_by_name TEXT,
+  archived_by_user_id TEXT,
+  archived_reason TEXT,
+  UNIQUE (id, workspace_id),
+  CHECK (
+    (storage_kind = 'uploaded' AND sha256 IS NOT NULL AND size_bytes IS NOT NULL
+      AND normalized_source_url IS NULL)
+    OR (storage_kind = 'external' AND sha256 IS NULL AND size_bytes IS NULL
+      AND (source_url IS NOT NULL OR host_location IS NOT NULL)
+      AND (source_url IS NULL) = (normalized_source_url IS NULL))
+  )
+);
+INSERT INTO workspace_files_v6 (
+  rowid,
+  id, workspace_id, filename, mime_type, size_bytes, sha256, source_url, title, summary, tags,
+  created_at, created_by_agent_connection_id, created_by_name, created_by_user_id, archived_at,
+  archived_by_agent_connection_id, archived_by_name, archived_by_user_id, archived_reason
+)
+SELECT
+  rowid,
+  id, workspace_id, filename, mime_type, size_bytes, sha256, source_url, title, summary, tags,
+  created_at, created_by_agent_connection_id, created_by_name, created_by_user_id, archived_at,
+  archived_by_agent_connection_id, archived_by_name, archived_by_user_id, archived_reason
+FROM workspace_files;
+DROP TABLE workspace_files;
+ALTER TABLE workspace_files_v6 RENAME TO workspace_files;
+CREATE UNIQUE INDEX workspace_files_sha256_uniq
+  ON workspace_files (workspace_id, sha256) WHERE sha256 IS NOT NULL;
+CREATE UNIQUE INDEX workspace_files_external_url_uniq
+  ON workspace_files (workspace_id, normalized_source_url)
+  WHERE storage_kind = 'external' AND normalized_source_url IS NOT NULL;
+CREATE INDEX workspace_files_list_idx ON workspace_files (workspace_id, created_at DESC, id DESC);
+CREATE TRIGGER workspace_files_immutable
+BEFORE UPDATE OF id, workspace_id, storage_kind, filename, mime_type, size_bytes, sha256,
+  source_url, normalized_source_url, host_provider, host_location, external_id, title, summary,
+  tags, created_at, created_by_agent_connection_id, created_by_name, created_by_user_id
+ON workspace_files BEGIN
+  SELECT RAISE(ABORT, 'Files are immutable');
+END;
+`;
+
 type Row = Record<string, SQLInputValue>;
 
 const RECORD_COLUMNS = [
@@ -621,11 +694,16 @@ const SPRINT_COLUMNS = [
 const FILE_COLUMNS = [
   'id',
   'workspace_id',
+  'storage_kind',
   'filename',
   'mime_type',
   'size_bytes',
   'sha256',
   'source_url',
+  'normalized_source_url',
+  'host_provider',
+  'host_location',
+  'external_id',
   'title',
   'summary',
   'tags',
@@ -839,11 +917,16 @@ function fileRow(file: WorkspaceFile): Row {
   return {
     id: file.id,
     workspace_id: file.workspaceId,
+    storage_kind: file.storageKind,
     filename: file.filename,
     mime_type: file.mimeType,
     size_bytes: file.sizeBytes,
     sha256: file.sha256,
     source_url: file.sourceUrl,
+    normalized_source_url: externalFileUrlKey(file),
+    host_provider: file.hostProvider,
+    host_location: file.hostLocation,
+    external_id: file.externalId,
     title: file.title,
     summary: file.summary,
     tags: JSON.stringify(file.tags),
@@ -863,11 +946,15 @@ function toFile(row: Record<string, unknown>): WorkspaceFile {
   return {
     id: row.id as string,
     workspaceId: row.workspace_id as string,
+    storageKind: row.storage_kind as FileStorageKind,
     filename: row.filename as string,
     mimeType: row.mime_type as string,
-    sizeBytes: Number(row.size_bytes),
-    sha256: row.sha256 as string,
+    sizeBytes: row.size_bytes === null ? null : Number(row.size_bytes),
+    sha256: text(row.sha256),
     sourceUrl: text(row.source_url),
+    hostProvider: text(row.host_provider),
+    hostLocation: text(row.host_location),
+    externalId: text(row.external_id),
     title: text(row.title),
     summary: text(row.summary),
     tags: JSON.parse(row.tags as string) as string[],
@@ -1114,7 +1201,7 @@ export class SqliteBackend implements MemoryBackend {
     }
     if (version < MEMORY_SQLITE_SCHEMA_VERSION) {
       const orphans = () => this.db.prepare('PRAGMA foreign_key_check').all().length;
-      // Version 4 rebuilds the records table. SQLite ignores this pragma inside a transaction.
+      // Versions 4 and 6 rebuild tables that others point at. SQLite ignores this pragma inside a transaction.
       this.db.exec('PRAGMA foreign_keys = OFF');
       this.db.exec('BEGIN IMMEDIATE');
       try {
@@ -1142,6 +1229,15 @@ export class SqliteBackend implements MemoryBackend {
         }
         if (current < 5) {
           this.db.exec(SCHEMA_V5);
+        }
+        if (current < 6) {
+          const before = orphans();
+          this.db.exec(SCHEMA_V6);
+          if (orphans() > before) {
+            throw new Error(
+              'The memory database upgrade would lose citations. Nothing was changed.',
+            );
+          }
         }
         this.db.exec(`PRAGMA user_version = ${MEMORY_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
@@ -1447,6 +1543,14 @@ export class SqliteBackend implements MemoryBackend {
     return row ? toFile(row) : null;
   }
 
+  getExternalFileByUrl(workspaceId: string, normalizedSourceUrl: string): WorkspaceFile | null {
+    const row = this.prepare(
+      `SELECT * FROM workspace_files
+        WHERE workspace_id = ? AND storage_kind = 'external' AND normalized_source_url = ?`,
+    ).get(workspaceId, normalizedSourceUrl);
+    return row ? toFile(row) : null;
+  }
+
   insertFile(file: WorkspaceFile): void {
     this.prepare(insertSql('workspace_files', FILE_COLUMNS)).run(named(fileRow(file)));
   }
@@ -1476,6 +1580,14 @@ export class SqliteBackend implements MemoryBackend {
       if (find.ids.length === 0) return [];
       where.push(`id IN (${find.ids.map(() => '?').join(', ')})`);
       params.push(...find.ids);
+    }
+    if (find.storageKind !== undefined) {
+      where.push('storage_kind = ?');
+      params.push(find.storageKind);
+    }
+    if (find.hostProvider !== undefined) {
+      where.push('host_provider = ?');
+      params.push(find.hostProvider);
     }
     if (find.after) {
       const at = find.after.createdAt.toISOString();

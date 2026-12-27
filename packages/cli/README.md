@@ -97,7 +97,7 @@ unisoul memory import --vault ./memory-vault --apply --reason "Reviewed local ed
 Export writes plaintext into a new or empty directory. Keep it private if your memory contains personal or sensitive information. A vault has three folders, one for each pillar of the workspace:
 
 ```text
-files/                        raw sources: the bytes of every File
+files/                        raw sources: the bytes of every uploaded File
   manifest.json               their details, hashes and archive state
 knowledge/
   <id>.md                     Knowledge Hubs and every other Knowledge record
@@ -114,14 +114,17 @@ A record is in exactly one folder, chosen by its space (Knowledge or Project), s
 
 **Records.** Front matter carries the ID, revision, ref, type, title, status, tags, aliases (the current ref, then the record's own), fields and links, and for the records that have them `hub`, `sprint` and `files` (the Files it cites). The Markdown body keeps your text and wikilinks and adds a generated wikilink footer for linked records.
 
-**Files.** `manifest.json` lists each File with its `path` in the folder, `id`, `sha256`, `size_bytes`, `filename`, `mime_type`, `source_url`, `title`, `summary`, `tags`, `created_at`, `created_by` and `archived` (null, or `at`, `by` and `reason`). Files that share a name get the start of their hash in `path`, and characters some systems refuse become `_`. `filename` is always the real name.
+**Files.** `manifest.json` lists each File with its `path` in the folder, `id`, `sha256`, `size_bytes`, `filename`, `mime_type`, `source_url`, `title`, `summary`, `tags`, `created_at`, `created_by` and `archived` (null, or `at`, `by` and `reason`). Files that share a name get the start of their hash in `path`, and characters some systems refuse become `_`. `filename` is always the real name. `host_provider`, `host_location` and `external_id` say where the original is hosted; an uploaded File has only the ones that are set.
+
+An external File (a link or a location) is only in the manifest: `storage_kind` is `external`, and `path`, `sha256` and `size_bytes` are null. A manifest that has any is `version` 2. Without any it is still `version` 1, so older CLIs can read it, and Files without a `storage_kind` are uploaded ones. In a record's `files`, a citation of an external File has its `id` and `source_url` instead of a path and hash.
 
 Import previews its changes. With `--apply`, up to 100 record and sprint changes commit in one batch.
 
 - **Edits.** Existing records must match their stored revision. Edit the title, status, tags, aliases, fields or body, leaving the generated footer and other metadata intact. In a sprint file, edit the name, slug, goal, dates or position. Use the usual memory commands to change links, parents, hubs, sprint status or archive status. A stale or unknown ID requires a fresh export and review. Removing a file does not delete a record.
 - **Task statuses.** A task takes the statuses of the project it is in, including ones you add to that project's `fields.statuses` in the same import. To swap a status that tasks still use for a new one, import twice: add the new status and move the tasks, then remove the old one.
 - **Files never change.** Content that does not match its `sha256` stops the import before anything is written. A File the workspace has, by hash, is used as it is: import only sets its archive state to the vault's, and restores content that is missing or damaged. Any other File in the manifest is added, with a new ID and date. Files in the folder that are not in the manifest are ignored and listed as a note; add them with the `memory_write` tool's `add_file`.
-- **Citations.** Import adds citations that a record's `files` lists and the workspace does not have, and never removes one. A source's `fields.file_id` is pointed at the File with the same content in this workspace. An archived record or File cannot get a new citation; that is a note.
+- **External Files.** The workspace's File with the same address is used, whatever its id. One with only a location is matched by id, then by the same filename, provider, location and external id. Any other is added.
+- **Citations.** Import adds citations that a record's `files` lists and the workspace does not have, and never removes one. A source's `fields.file_id` is pointed at the File with the same content or address in this workspace. An archived record or File cannot get a new citation; that is a note.
 - **Order.** Files are added first, then the records in one batch, then citations, then Files are archived. If a later step fails, the earlier ones stay. Export again before you retry, so that new records are not created twice.
 
 For a new page, create a Markdown file in `knowledge/` with front matter like this. Put a new task, note or decision in the folder of an existing project to assign it to that project.

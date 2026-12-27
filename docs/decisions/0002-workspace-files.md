@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-26
+- Amended: 2026-12-27, [external Files and hosting details](#amendment-2026-12-27-external-files-and-hosting-details)
 
 ## Context
 
@@ -53,3 +54,24 @@ Like records, Files that look like they hold a secret are refused, in their deta
 - The CLI's vault export writes three folders, `files/`, `knowledge/` and `projects/`. A File's stored name is always a plain name, but names are not unique, so the export tells apart Files that share one. Pages point at `files/`, and the hash lets an import match a File it already has. The format is in the [CLI README](../../packages/cli/README.md#edit-memory-in-a-local-markdown-vault).
 - Search covers a File's details, not its text. Extracting text from PDFs and images, and searching it, are later decisions.
 - A File is at most 25 MiB and is held in memory while it is added or read. Larger Files would need a streaming `BlobStore`.
+
+## Amendment, 2026-12-27: external Files and hosting details
+
+Many sources already live somewhere: a Google Drive deck, a Figma file, a folder on a laptop. Copying them in is not always possible or wanted, but Agents still need to know they exist, cite them and find them.
+
+**A File is uploaded or external** (`storageKind`). An uploaded File is everything above. An external File is a link (`sourceUrl`), a location in words or as a local path (`hostLocation`), or both. It has no hash, no size and no blob. `linkFile` adds one and never touches the `BlobStore` or fetches anything. Reading its content fails with `file_external`, whose details say where the file is; the `file_content` tool action returns the same as `content_available: false`.
+
+**Any File can say where its original is hosted**: `hostProvider`, `hostLocation` and `externalId`. The provider is a known name or a custom slug, and is worked out from `sourceUrl` when it is left out. `sourceUrl` stays http(s) only, so local paths go in `hostLocation`.
+
+**Files are still immutable.** The new columns are covered by the same trigger. When a file moves, link it again and archive the old File. For an external File this only fixes what was recorded: the document behind the link can change, so it is weaker evidence than an upload.
+
+**Duplicates.** Uploaded Files are still one per hash. External Files are one per normalized address in a workspace, archived ones included, and linking it again returns the File that is there. To normalize an address:
+
+1. trim it and read it as a WHATWG URL, which lower-cases the scheme and host and drops a default port,
+2. drop the fragment,
+3. drop one slash at the end of the path,
+4. keep the rest of the path and the query as they are, because ids live in both.
+
+An external File with only a location is never merged with another, and neither are an upload and a link that share an address.
+
+**Storage.** SQLite schema 6 rebuilds `workspace_files`: every existing row becomes an uploaded File and is otherwise unchanged, with no provider guessed for it. A backend gains one optional method, `getExternalFileByUrl`. Without it uploaded Files keep working and `linkFile` is refused.

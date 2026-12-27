@@ -180,6 +180,8 @@ export interface VaultExport {
   exported: number;
   /** Files written. */
   files: number;
+  /** External Files, which are only listed in the manifest. */
+  external: number;
   /** Names of Files whose content the workspace has lost. */
   unavailable: string[];
 }
@@ -236,6 +238,11 @@ export async function exportVault(store: MemoryStore, root: string): Promise<Vau
               files: current.files.map(({ citation, file }) => ({
                 path: files.paths.get(file.id) ?? null,
                 sha256: file.sha256,
+                // Only on external Files, so an older CLI still reads the rest.
+                ...(file.storageKind === 'external' ? { id: file.id } : {}),
+                ...(file.storageKind === 'external' && file.sourceUrl
+                  ? { source_url: file.sourceUrl }
+                  : {}),
                 origin: citation.origin,
                 reason: citation.reason,
               })),
@@ -288,7 +295,12 @@ export async function exportVault(store: MemoryStore, root: string): Promise<Vau
       );
     }
   }
-  return { exported: paths.size, files: files.exported, unavailable: files.unavailable };
+  return {
+    exported: paths.size,
+    files: files.exported,
+    external: files.external,
+    unavailable: files.unavailable,
+  };
 }
 
 // ---------------------------------------------------------------------- import
@@ -444,7 +456,8 @@ export interface VaultPlan {
 interface PlannedCitation {
   /** The record's id, or the `clientRef` of the operation that creates it. */
   record: { id: string } | { clientRef: string };
-  sha256: string;
+  /** The File's key in `VaultFiles`. */
+  file: string;
   reason?: string;
 }
 
@@ -505,21 +518,23 @@ function ownAliases(value: unknown, ref: string | null | undefined): unknown {
   return at < 0 ? value : value.filter((_, index) => index !== at);
 }
 
-/** The Files a record's front matter cites by its own choice, as hashes. */
+/** The Files a record's front matter cites by its own choice, by their key in `VaultFiles`. */
 function citedFiles(
   value: unknown,
   files: VaultFiles,
-): Array<{ sha256: string; reason: string | null }> {
+): Array<{ key: string; reason: string | null }> {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new UsageError('files must be a list.');
-  const out = new Map<string, { sha256: string; reason: string | null }>();
+  const out = new Map<string, { key: string; reason: string | null }>();
   for (const item of value as unknown[]) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new UsageError('Each entry in files needs a path or a sha256.');
+      throw new UsageError('Each entry in files needs a path, sha256, id or source_url.');
     }
     const {
       path = null,
       sha256 = null,
+      id = null,
+      source_url: sourceUrl = null,
       origin = 'cited',
       reason = null,
       ...rest
@@ -530,16 +545,16 @@ function citedFiles(
     }
     // The engine makes these itself from fields.file_id.
     if (origin === 'source_field') continue;
-    const hash = sha256 ?? (typeof path === 'string' ? files.hashAt(path) : null);
-    if (typeof hash !== 'string' || (!files.byHash(hash) && !files.isLost(hash))) {
+    const key = files.keyOf({ path, sha256, id, sourceUrl });
+    if (key === null) {
       throw new UsageError(
-        `It cites a File that is not in the vault or the workspace: ${JSON.stringify(path ?? sha256)}.`,
+        `It cites a File that is not in the vault or the workspace: ${JSON.stringify(path ?? sha256 ?? id ?? sourceUrl)}.`,
       );
     }
     if (reason !== null && typeof reason !== 'string') {
       throw new UsageError('The reason of a citation must be text.');
     }
-    out.set(hash, { sha256: hash, reason: normalizeReason(reason ?? undefined, false) });
+    out.set(key, { key, reason: normalizeReason(reason ?? undefined, false) });
   }
   return [...out.values()];
 }
@@ -641,15 +656,15 @@ export async function planVault(
     record: PlannedCitation['record'],
     current?: MemoryRecordWithLinks,
   ) => {
-    for (const { sha256, reason: why } of citedFiles(value, files)) {
-      const has = current?.files?.find(({ file }) => file.sha256 === sha256);
+    for (const { key, reason: why } of citedFiles(value, files)) {
+      const file = files.byKey(key);
+      const has = file?.id && current?.files?.find((cited) => cited.file.id === file.id);
       if (has) {
         if (has.citation.origin === 'cited' && has.citation.reason !== why) {
           plan.notes.push(`${name}: the reason of a citation it already has is not changed.`);
         }
         continue;
       }
-      const file = files.byHash(sha256);
       const blocked = !file
         ? 'the content of the File is missing'
         : file.archived
@@ -658,11 +673,13 @@ export async function planVault(
             ? 'the record is archived'
             : null;
       if (blocked) {
-        plan.notes.push(`${name}: a citation of ${sha256.slice(0, 8)} is not added, ${blocked}.`);
+        plan.notes.push(
+          `${name}: a citation of ${file?.key.startsWith('url:') || file?.key.startsWith('id:') ? files.nameOf(key) : key.slice(0, 8)} is not added, ${blocked}.`,
+        );
         continue;
       }
-      citations.push({ record, sha256, ...(why === null ? {} : { reason: why }) });
-      plan.cite.push(`${name} -> ${files.nameOf(sha256)}`);
+      citations.push({ record, file: key, ...(why === null ? {} : { reason: why }) });
+      plan.cite.push(`${name} -> ${files.nameOf(key)}`);
     }
   };
   // New statuses must exist before tasks use them, and dropped ones must be free first.
@@ -862,10 +879,10 @@ export async function planVault(
         batch.length > 0
           ? (await target.commitBatch({ operations: batch }, { actor })).clientRefs
           : {};
-      for (const { record, sha256, reason: why } of citations) {
+      for (const { record, file, reason: why } of citations) {
         const cite = {
           recordId: 'id' in record ? record.id : refs[record.clientRef]!.id,
-          fileId: files.byHash(sha256)!.id!,
+          fileId: files.byKey(file)!.id!,
           ...(why === undefined ? {} : { reason: why }),
         };
         await target.citeFile(cite, { actor });

@@ -1,10 +1,17 @@
 /**
- * Workspace Files: raw sources that Knowledge cites. A File's bytes, hash and
+ * Workspace Files: raw sources that Knowledge cites. A File is uploaded bytes,
+ * or a link to (or the location of) a file hosted elsewhere. Its bytes, hash and
  * details never change once it is added; it can only be archived and unarchived.
  * This module has the types, the pure rules and the tool views. The engine runs
  * the writes, and a BlobStore keeps the bytes.
  */
 import { containsSecret } from '@unisoul-ai/knowledge';
+import {
+  FILE_STORAGE_KINDS,
+  detectHostProvider,
+  normalizeHostProvider,
+  type FileStorageKind,
+} from './file-hosting.js';
 import { memoryGraphRecordView } from './graph.js';
 import {
   MEMORY_LIMITS,
@@ -24,6 +31,8 @@ export const WORKSPACE_FILE_LIMITS = {
   mimeTypeMax: 127,
   summaryMax: 2_000,
   sourceUrlMax: MEMORY_LIMITS.sourceUrlMax,
+  hostLocationMax: 500,
+  externalIdMax: 255,
   listDefault: 25,
   listMax: 100,
   /** Characters of text in one read. */
@@ -36,14 +45,23 @@ export const WORKSPACE_FILE_LIMITS = {
 export interface WorkspaceFile {
   readonly id: string;
   readonly workspaceId: string;
+  /** `uploaded`, or `external`: only a link or a location, with no bytes here. */
+  readonly storageKind: FileStorageKind;
   readonly filename: string;
   /** Lower case, without parameters: `text/markdown`. */
   readonly mimeType: string;
-  readonly sizeBytes: number;
-  /** SHA-256 of the bytes in hex. One File per hash in a workspace. */
-  readonly sha256: string;
-  /** Where the bytes came from. */
+  /** Null for an external File. */
+  readonly sizeBytes: number | null;
+  /** SHA-256 of the bytes in hex. One File per hash in a workspace. Null for an external File. */
+  readonly sha256: string | null;
+  /** Where the bytes came from, or where an external File is. */
   readonly sourceUrl: string | null;
+  /** Who hosts the original: one of `FILE_HOST_PROVIDERS`, or a custom slug. */
+  readonly hostProvider: string | null;
+  /** Where it is, in words or as a local path: "Shared Drive / Decks / 2026". */
+  readonly hostLocation: string | null;
+  /** The host's own id for it, such as a Google Drive file id. */
+  readonly externalId: string | null;
   readonly title: string | null;
   readonly summary: string | null;
   readonly tags: readonly string[];
@@ -106,7 +124,13 @@ export interface FileFind {
   tag?: string;
   /** An exact type (`text/csv`), or a family (`image/*`). */
   mimeType?: string;
-  /** Lower-case words. Each must be in the filename, title, summary, source URL or a tag. */
+  storageKind?: FileStorageKind;
+  /** Exactly this provider, as `normalizeHostProvider` writes it. */
+  hostProvider?: string;
+  /**
+   * Lower-case words. Each must be in the filename, title, summary, source URL,
+   * host provider, host location, external id or a tag.
+   */
   terms?: readonly string[];
   /** Only Files after this one in the order. */
   after?: { createdAt: Date; id: string };
@@ -120,29 +144,52 @@ export interface FileCitationQuery {
   activeOnly?: boolean;
 }
 
-export interface FileAddInput {
+/** What an uploaded and an external File can both say about themselves. */
+export interface FileDetailsInput {
   filename: string;
-  mimeType: string;
-  /** Text is stored as UTF-8. */
-  content: Uint8Array | string;
+  /** An http(s) address, without a user name or password. */
   sourceUrl?: string | null;
+  /** Who hosts the original. Left out, it is worked out from `sourceUrl`. */
+  hostProvider?: string | null;
+  /** Where the original is, in words or as a local path. */
+  hostLocation?: string | null;
+  /** The host's own id for it. */
+  externalId?: string | null;
   title?: string | null;
   summary?: string | null;
   tags?: string[];
 }
 
+export interface FileAddInput extends FileDetailsInput {
+  mimeType: string;
+  /** Text is stored as UTF-8. */
+  content: Uint8Array | string;
+}
+
+/** An external File. It needs a `sourceUrl`, a `hostLocation` or both. */
+export interface FileLinkInput extends FileDetailsInput {
+  /** Default `application/octet-stream`: not known. */
+  mimeType?: string | null;
+}
+
 export interface FileAddResult {
   file: WorkspaceFile;
-  /** False when the workspace already had these exact bytes: `file` is that File, unchanged. */
+  /**
+   * False when the workspace already had these exact bytes, or for a link this
+   * address: `file` is that File, unchanged.
+   */
   created: boolean;
 }
 
 export interface FileListOptions {
-  /** Words to find in the filename, title, summary, source URL and tags. Not the content. */
+  /** Words to find in the filename, title, summary, source URL, hosting details and tags. Not the content. */
   query?: string;
   tag?: string;
   /** An exact type (`text/csv`), or a family (`image/*`). */
   mimeType?: string;
+  storageKind?: FileStorageKind;
+  /** One provider: `google_drive`. */
+  hostProvider?: string;
   includeArchived?: boolean;
   limit?: number;
   cursor?: string | null;
@@ -222,9 +269,15 @@ export interface FileCitations {
 export interface FileStore {
   /** Add a File. Bytes the workspace already has return the File that holds them. */
   addFile(input: FileAddInput, context?: MemoryWriteContext): Promise<FileAddResult>;
+  /**
+   * Add an external File: a link to, or the location of, a file hosted
+   * elsewhere. Nothing is fetched and no bytes are stored. An address the
+   * workspace already links to returns that File.
+   */
+  linkFile(input: FileLinkInput, context?: MemoryWriteContext): Promise<FileAddResult>;
   /** One File's details. Archived Files are returned. */
   getFile(id: string, scope?: MemoryScope): Promise<WorkspaceFile>;
-  /** The bytes, checked against the File's hash. */
+  /** The bytes, checked against the File's hash. An external File fails with `file_external`. */
   getFileContent(id: string, scope?: MemoryScope): Promise<FileContent>;
   /** Part of a text File (`isTextMimeType`) as a string. Refused for other types. */
   getFileText(id: string, options?: FileTextOptions, scope?: MemoryScope): Promise<FileText>;
@@ -331,57 +384,47 @@ function normalizeSourceUrl(value: unknown): string | null {
   return url;
 }
 
-/** The text of bytes that are valid UTF-8, or null. */
-function strictText(bytes: Uint8Array): string | null {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
-
-export interface NormalizedFileInput extends Pick<
+type FileDetails = Pick<
   WorkspaceFile,
-  'filename' | 'mimeType' | 'sourceUrl' | 'title' | 'summary' | 'tags'
-> {
-  bytes: Uint8Array;
-}
+  | 'filename'
+  | 'mimeType'
+  | 'sourceUrl'
+  | 'hostProvider'
+  | 'hostLocation'
+  | 'externalId'
+  | 'title'
+  | 'summary'
+  | 'tags'
+>;
 
-/** Validate a File before it is stored, secrets in its details and its text included. */
-export function normalizeFileInput(input: FileAddInput): NormalizedFileInput {
-  if (!input || typeof input !== 'object') fail('filename', 'filename is required.');
-  const { content } = input;
-  if (typeof content !== 'string' && !(content instanceof Uint8Array)) {
-    fail('content', 'content must be bytes or text.');
-  }
-  const { bytesMax, summaryMax } = WORKSPACE_FILE_LIMITS;
-  const size = typeof content === 'string' ? Buffer.byteLength(content, 'utf8') : content.length;
-  if (size === 0) fail('content', 'content is empty. A File needs at least one byte.');
-  if (size > bytesMax) {
-    fail('content', `content is ${size} bytes. A File can be at most ${bytesMax} bytes.`);
-  }
-  // A copy, so a caller reusing its buffer cannot change bytes that were already hashed.
-  const bytes = Uint8Array.from(
-    typeof content === 'string' ? Buffer.from(content, 'utf8') : content,
-  );
+function normalizeFileDetails(input: FileDetailsInput, mimeType: unknown): FileDetails {
+  const { hostLocationMax, externalIdMax, summaryMax } = WORKSPACE_FILE_LIMITS;
   const title = optionalText(input.title, 'title', MEMORY_LIMITS.titleMax);
-  const out: NormalizedFileInput = {
+  const sourceUrl = normalizeSourceUrl(input.sourceUrl);
+  return {
     filename: normalizeFilename(input.filename),
-    mimeType: normalizeMimeType(input.mimeType),
-    sourceUrl: normalizeSourceUrl(input.sourceUrl),
+    mimeType: normalizeMimeType(mimeType),
+    sourceUrl,
+    hostProvider: normalizeHostProvider(input.hostProvider) ?? detectHostProvider(sourceUrl),
+    hostLocation: optionalText(input.hostLocation, 'host_location', hostLocationMax),
+    externalId: optionalText(input.externalId, 'external_id', externalIdMax),
     title: title === null ? null : normalizeTitle(title),
     summary: optionalText(input.summary, 'summary', summaryMax),
     tags: normalizeTags(input.tags),
-    bytes,
   };
+}
+
+function refuseSecrets(details: FileDetails, content: string | null = null): void {
   const checks: Array<[field: string, text: string | null]> = [
-    ['filename', out.filename],
-    ['source_url', out.sourceUrl],
-    ['title', out.title],
-    ['summary', out.summary],
-    ['tags', out.tags.join('\n')],
-    // By the bytes, not the type: text sent as application/octet-stream is still text.
-    ['content', strictText(bytes)],
+    ['filename', details.filename],
+    ['source_url', details.sourceUrl],
+    ['host_provider', details.hostProvider],
+    ['host_location', details.hostLocation],
+    ['external_id', details.externalId],
+    ['title', details.title],
+    ['summary', details.summary],
+    ['tags', details.tags.join('\n')],
+    ['content', content],
   ];
   for (const [field, text] of checks) {
     if (text && containsSecret(text)) {
@@ -392,7 +435,56 @@ export function normalizeFileInput(input: FileAddInput): NormalizedFileInput {
       );
     }
   }
-  return out;
+}
+
+/** Validate an external File before it is stored. */
+export function normalizeFileLink(input: FileLinkInput): FileDetails {
+  if (!input || typeof input !== 'object') fail('filename', 'filename is required.');
+  const details = normalizeFileDetails(input, input.mimeType ?? 'application/octet-stream');
+  if (details.sourceUrl === null && details.hostLocation === null) {
+    fail(
+      'source_url',
+      'An external File needs source_url (an http(s) address), host_location (a path, or where to find it), or both.',
+    );
+  }
+  refuseSecrets(details);
+  return details;
+}
+
+/** The text of bytes that are valid UTF-8, or null. */
+function strictText(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export interface NormalizedFileInput extends FileDetails {
+  bytes: Uint8Array;
+}
+
+/** Validate a File before it is stored, secrets in its details and its text included. */
+export function normalizeFileInput(input: FileAddInput): NormalizedFileInput {
+  if (!input || typeof input !== 'object') fail('filename', 'filename is required.');
+  const { content } = input;
+  if (typeof content !== 'string' && !(content instanceof Uint8Array)) {
+    fail('content', 'content must be bytes or text.');
+  }
+  const { bytesMax } = WORKSPACE_FILE_LIMITS;
+  const size = typeof content === 'string' ? Buffer.byteLength(content, 'utf8') : content.length;
+  if (size === 0) fail('content', 'content is empty. A File needs at least one byte.');
+  if (size > bytesMax) {
+    fail('content', `content is ${size} bytes. A File can be at most ${bytesMax} bytes.`);
+  }
+  // A copy, so a caller reusing its buffer cannot change bytes that were already hashed.
+  const bytes = Uint8Array.from(
+    typeof content === 'string' ? Buffer.from(content, 'utf8') : content,
+  );
+  const details = normalizeFileDetails(input, input.mimeType);
+  // By the bytes, not the type: text sent as application/octet-stream is still text.
+  refuseSecrets(details, strictText(bytes));
+  return { ...details, bytes };
 }
 
 function wholeNumber(value: unknown, fallback: number, min: number, field: string): number {
@@ -456,11 +548,20 @@ export function fileMatches(file: WorkspaceFile, find: FileFind): boolean {
     if (family && !file.mimeType.startsWith(find.mimeType.slice(0, -1))) return false;
     if (!family && file.mimeType !== find.mimeType) return false;
   }
+  if (find.storageKind !== undefined && file.storageKind !== find.storageKind) return false;
+  if (find.hostProvider !== undefined && file.hostProvider !== find.hostProvider) return false;
   if (find.after !== undefined && compareFiles(file, find.after) <= 0) return false;
   if (find.terms?.length) {
-    const texts = [file.filename, file.title, file.summary, file.sourceUrl, ...file.tags].map(
-      (text) => text?.toLowerCase() ?? '',
-    );
+    const texts = [
+      file.filename,
+      file.title,
+      file.summary,
+      file.sourceUrl,
+      file.hostProvider,
+      file.hostLocation,
+      file.externalId,
+      ...file.tags,
+    ].map((text) => text?.toLowerCase() ?? '');
     if (!find.terms.every((term) => texts.some((text) => text.includes(term)))) return false;
   }
   return true;
@@ -508,9 +609,16 @@ export function fileFindFromOptions(options: FileListOptions): {
   if (mimeType && !MIME_FILTER.test(mimeType.toLowerCase())) {
     fail('mime_type', 'mime_type must be a type like text/csv, or a family like image/*.');
   }
+  const { storageKind } = options;
+  if (storageKind != null && !FILE_STORAGE_KINDS.includes(storageKind)) {
+    fail('storage_kind', `storage_kind must be one of: ${FILE_STORAGE_KINDS.join(', ')}.`);
+  }
+  const hostProvider = normalizeHostProvider(options.hostProvider);
   return {
     find: {
       includeArchived: includeArchived === true,
+      ...(storageKind ? { storageKind } : {}),
+      ...(hostProvider ? { hostProvider } : {}),
       ...(query ? { terms: query.toLowerCase().split(/\s+/) } : {}),
       ...(tag ? { tag } : {}),
       ...(mimeType ? { mimeType: mimeType.toLowerCase() } : {}),
@@ -535,12 +643,30 @@ export function sourceFileId(record: Pick<MemoryRecord, 'type' | 'fields'>): str
 
 // ---------------------------------------------------------------------- views
 
+/** Where an external File is, for an Agent that asked for its content. */
+export function externalFileView(file: WorkspaceFile): Record<string, unknown> {
+  const where = [
+    ...(file.sourceUrl ? ['open source_url'] : []),
+    ...(file.hostLocation ? ['look in host_location'] : []),
+  ].join(' or ');
+  return {
+    content_available: false,
+    storage_kind: file.storageKind,
+    source_url: file.sourceUrl,
+    host_provider: file.hostProvider,
+    host_location: file.hostLocation,
+    external_id: file.externalId,
+    message: `This File is hosted elsewhere and its content is not stored here. To read it, ${where}, with a tool that can reach ${file.hostProvider ? 'its host_provider' : 'it'}.`,
+  };
+}
+
 const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
 
 /** A File as tools return it (snake_case). */
 export function workspaceFileView(file: WorkspaceFile): Record<string, unknown> {
   return {
     id: file.id,
+    storage_kind: file.storageKind,
     filename: file.filename,
     title: file.title,
     summary: file.summary,
@@ -548,8 +674,12 @@ export function workspaceFileView(file: WorkspaceFile): Record<string, unknown> 
     size_bytes: file.sizeBytes,
     sha256: file.sha256,
     source_url: file.sourceUrl,
+    host_provider: file.hostProvider,
+    host_location: file.hostLocation,
+    external_id: file.externalId,
     tags: file.tags,
-    is_text: isTextMimeType(file.mimeType),
+    // Whether `file_content` can read it, so never for an external File.
+    is_text: file.storageKind === 'uploaded' && isTextMimeType(file.mimeType),
     created_at: iso(file.createdAt),
     created_by_name: file.createdByName,
     created_by_agent_connection_id: file.createdByAgentConnectionId,

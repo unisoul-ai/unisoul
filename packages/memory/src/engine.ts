@@ -63,10 +63,12 @@ import {
 import { blobSha256, type BlobStore } from './blob-store.js';
 import {
   WORKSPACE_FILE_LIMITS,
+  externalFileView,
   fileFindFromOptions,
   isTextMimeType,
   normalizeFileId,
   normalizeFileInput,
+  normalizeFileLink,
   readFileText,
   sourceFileId,
   type FileAddInput,
@@ -79,6 +81,7 @@ import {
   type FileCiteInput,
   type FileCiteResult,
   type FileContent,
+  type FileLinkInput,
   type FileListOptions,
   type FileListResult,
   type FileText,
@@ -86,6 +89,7 @@ import {
   type RecordFile,
   type WorkspaceFile,
 } from './files.js';
+import { externalFileUrlKey } from './file-hosting.js';
 import { buildLintReport, type LintRecord } from './lint.js';
 import { deriveMemorySpace, normalizeSpaceFilter } from './space.js';
 import { memorySprintUrl, normalizeWebBaseUrl, recordUrl } from './urls.js';
@@ -2240,6 +2244,7 @@ export class MemoryEngine {
     return {
       getFile: db.getFile.bind(db),
       getFileByHash: db.getFileByHash.bind(db),
+      getExternalFileByUrl: db.getExternalFileByUrl?.bind(db),
       insertFile: db.insertFile.bind(db),
       setFileArchive: db.setFileArchive.bind(db),
       findFiles: db.findFiles.bind(db),
@@ -2298,21 +2303,59 @@ export class MemoryEngine {
         const existing = await files.getFileByHash(workspaceId, sha256);
         if (existing) return { file: existing, created: false };
         const file: WorkspaceFile = {
-          id: this.newId(),
-          workspaceId,
+          ...this.newFile(workspaceId, actor, now),
           ...details,
+          storageKind: 'uploaded',
           sizeBytes: bytes.length,
           sha256,
-          createdAt: now,
-          createdByAgentConnectionId: actor.agentConnectionId,
-          createdByName: actor.name,
-          createdByUserId: actor.userId,
-          archivedAt: null,
-          archivedByAgentConnectionId: null,
-          archivedByName: null,
-          archivedByUserId: null,
-          archivedReason: null,
         };
+        await files.insertFile(file);
+        return { file, created: true };
+      });
+    });
+  }
+
+  /** The parts of a new File that do not come from its input. */
+  private newFile(workspaceId: string, actor: Actor, now: Date) {
+    return {
+      id: this.newId(),
+      workspaceId,
+      createdAt: now,
+      createdByAgentConnectionId: actor.agentConnectionId,
+      createdByName: actor.name,
+      createdByUserId: actor.userId,
+      archivedAt: null,
+      archivedByAgentConnectionId: null,
+      archivedByName: null,
+      archivedByUserId: null,
+      archivedReason: null,
+    };
+  }
+
+  /** Never touches the blob store, so it works on a store that has none. */
+  async linkFile(workspaceId: string, actor: Actor, input: FileLinkInput): Promise<FileAddResult> {
+    return this.op(async () => {
+      actor = await this.authorize(workspaceId, actor);
+      if (!this.fileStorage().getExternalFileByUrl) {
+        throw new MemoryError(
+          'validation_failed',
+          'This store does not support external Files yet.',
+          { field: 'action' },
+        );
+      }
+      const details = normalizeFileLink(input);
+      return this.write(workspaceId, async (now) => {
+        const files = this.fileStorage();
+        const file: WorkspaceFile = {
+          ...this.newFile(workspaceId, actor, now),
+          ...details,
+          storageKind: 'external',
+          sizeBytes: null,
+          sha256: null,
+        };
+        const url = externalFileUrlKey(file);
+        const existing = url === null ? null : await files.getExternalFileByUrl!(workspaceId, url);
+        if (existing) return { file: existing, created: false };
         await files.insertFile(file);
         return { file, created: true };
       });
@@ -2323,17 +2366,27 @@ export class MemoryEngine {
     return this.op(() => this.loadFile(workspaceId, normalizeFileId(id)));
   }
 
+  /** The hash of an uploaded File. An external one has no bytes to look for. */
+  private uploadedHash(file: WorkspaceFile): string {
+    if (file.sha256 === null) {
+      const { message, ...where } = externalFileView(file);
+      throw new MemoryError('file_external', message as string, { id: file.id, ...where });
+    }
+    return file.sha256;
+  }
+
   async getFileContent(workspaceId: string, id: string): Promise<FileContent> {
     return this.op(async () => {
       const file = await this.getFile(workspaceId, id);
-      const bytes = await this.blobStorage().get({ workspaceId, sha256: file.sha256 });
-      if (!bytes || blobSha256(bytes) !== file.sha256) {
+      const sha256 = this.uploadedHash(file);
+      const bytes = await this.blobStorage().get({ workspaceId, sha256 });
+      if (!bytes || blobSha256(bytes) !== sha256) {
         throw new MemoryError(
           'file_content_unavailable',
           bytes
             ? 'The stored content of this File is damaged: it no longer matches its hash. Add the original again to repair it.'
             : 'The content of this File is missing from storage. Add the original again to restore it.',
-          { id: file.id, sha256: file.sha256 },
+          { id: file.id, sha256 },
         );
       }
       return { file, bytes };
@@ -2347,6 +2400,7 @@ export class MemoryEngine {
   ): Promise<FileText> {
     return this.op(async () => {
       const file = await this.getFile(workspaceId, id);
+      this.uploadedHash(file);
       if (!isTextMimeType(file.mimeType)) {
         throw new MemoryError(
           'validation_failed',
