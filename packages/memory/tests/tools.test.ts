@@ -83,6 +83,7 @@ function mockStore(overrides: Partial<MemoryStore> = {}) {
     addHub: vi.fn<MemoryStore['addHub']>(),
     removeHub: vi.fn<MemoryStore['removeHub']>(),
     addFile: vi.fn<MemoryStore['addFile']>(),
+    linkFile: vi.fn<MemoryStore['linkFile']>(),
     getFile: vi.fn<MemoryStore['getFile']>(),
     getFileContent: vi.fn<MemoryStore['getFileContent']>(),
     getFileText: vi.fn<MemoryStore['getFileText']>(),

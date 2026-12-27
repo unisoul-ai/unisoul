@@ -188,6 +188,8 @@ export const MEMORY_ERROR_CODES = [
   'sprint_rule_violation',
   /** Files: the bytes are missing from storage or no longer match the File's hash. */
   'file_content_unavailable',
+  /** Files: the File is external, so its bytes are not here. The details say where it is. */
+  'file_external',
 ] as const;
 export type MemoryErrorCode = (typeof MEMORY_ERROR_CODES)[number];
 

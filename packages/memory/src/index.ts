@@ -107,6 +107,7 @@ export {
   FILE_CITATION_ORIGINS,
   WORKSPACE_FILE_LIMITS,
   compareFiles,
+  externalFileView,
   fileCitationMatches,
   fileCitationView,
   fileCitationsView,
@@ -128,7 +129,9 @@ export {
   type FileCiteInput,
   type FileCiteResult,
   type FileContent,
+  type FileDetailsInput,
   type FileFind,
+  type FileLinkInput,
   type FileListOptions,
   type FileListResult,
   type FileStore,
@@ -139,6 +142,16 @@ export {
   type WorkspaceFile,
   type WorkspaceFileArchive,
 } from './files.js';
+export {
+  FILE_HOST_PROVIDERS,
+  FILE_STORAGE_KINDS,
+  detectHostProvider,
+  externalFileUrlKey,
+  normalizeFileSourceUrl,
+  normalizeHostProvider,
+  type FileHostProvider,
+  type FileStorageKind,
+} from './file-hosting.js';
 export {
   FILE_READ_ACTION_ARGS,
   FILE_WRITE_ACTION_ARGS,

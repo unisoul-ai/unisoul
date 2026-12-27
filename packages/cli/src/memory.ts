@@ -489,12 +489,25 @@ export async function cmdMemory(
     const readStore = database ? openStore(path, true) : new InMemoryMemoryStore();
     try {
       if (action === 'export') {
-        const { exported, files, unavailable } = await exportVault(readStore, root);
+        const { exported, files, external, unavailable } = await exportVault(readStore, root);
         if (values.json) {
-          printJson(io, { exported, files, ...(unavailable.length > 0 ? { unavailable } : {}) });
+          printJson(io, {
+            exported,
+            files,
+            ...(external > 0 ? { external } : {}),
+            ...(unavailable.length > 0 ? { unavailable } : {}),
+          });
           return 0;
         }
-        io.stdout('Exported ' + exported + ' record(s) and ' + files + ' File(s).\n');
+        io.stdout(
+          'Exported ' +
+            exported +
+            ' record(s) and ' +
+            files +
+            ' File(s)' +
+            (external > 0 ? ', and listed ' + external + ' external File(s)' : '') +
+            '.\n',
+        );
         for (const name of unavailable) {
           io.stdout('  content missing, details only: ' + JSON.stringify(name) + '\n');
         }

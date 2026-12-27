@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Awaitable, MemoryBackend } from './backend.js';
 import { MemoryBlobStore, blobSha256, type BlobStore } from './blob-store.js';
+import { externalFileUrlKey } from './file-hosting.js';
 import { fileMatches, type FileCitation, type FileFind, type WorkspaceFile } from './files.js';
 import { MemoryEngine, memorySnapshotSha256 } from './engine.js';
 import { hasUnlinkedKnowledge, listActiveWork } from './hubs.js';
@@ -64,6 +65,11 @@ export interface MemoryConformanceOptions {
    * true; pass false for a backend that has none yet.
    */
   files?: boolean;
+  /**
+   * Check external Files (`getExternalFileByUrl`, and rows without a hash).
+   * Default true; pass false for a backend that only has uploaded Files yet.
+   */
+  externalFiles?: boolean;
   describe: (name: string, fn: () => void) => void;
   it: (name: string, fn: () => Promise<void>) => void;
 }
@@ -1750,11 +1756,15 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         return {
           id: randomUUID(),
           workspaceId: c.workspaceId,
+          storageKind: 'uploaded',
           filename: `file-${made}.txt`,
           mimeType: 'text/plain',
           sizeBytes: 5,
           sha256: blobSha256(Buffer.from(`file ${made}`)),
           sourceUrl: null,
+          hostProvider: null,
+          hostLocation: null,
+          externalId: null,
           title: null,
           summary: null,
           tags: [],
@@ -1770,6 +1780,14 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           ...values,
         };
       };
+      const externalOf = (c: Context, values: Partial<WorkspaceFile> = {}): WorkspaceFile =>
+        fileOf(c, {
+          storageKind: 'external',
+          sizeBytes: null,
+          sha256: null,
+          hostLocation: 'Shared Drive / Decks',
+          ...values,
+        });
       const citationOf = (
         record: MemoryRecord,
         file: WorkspaceFile,
@@ -1834,11 +1852,11 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
         await insertFiles(c, [file]);
         assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, file.id)), file);
         assert.deepEqual(
-          normalizeFile(await backend.getFileByHash!(workspaceId, file.sha256)),
+          normalizeFile(await backend.getFileByHash!(workspaceId, file.sha256!)),
           file,
         );
         assert.equal(await backend.getFile!(otherWorkspaceId, file.id), null);
-        assert.equal(await backend.getFileByHash!(otherWorkspaceId, file.sha256), null);
+        assert.equal(await backend.getFileByHash!(otherWorkspaceId, file.sha256!), null);
         assert.equal(await backend.getFile!(workspaceId, randomUUID()), null);
 
         const archive = {
@@ -1938,6 +1956,107 @@ export function runMemoryBackendConformance(options: MemoryConformanceOptions): 
           );
         }
       });
+
+      if (options.externalFiles !== false) {
+        test('stores external Files, one per address in a workspace', async (c) => {
+          const { backend, workspaceId, otherWorkspaceId } = c;
+          assert.equal(
+            typeof backend.getExternalFileByUrl,
+            'function',
+            'the backend has no getExternalFileByUrl',
+          );
+          const sourceUrl = 'HTTPS://Docs.Example.com:443/d/AbC/?tab=1#top';
+          const file = externalOf(c, {
+            sourceUrl,
+            hostProvider: 'google_drive',
+            externalId: 'AbC',
+          });
+          const key = externalFileUrlKey(file)!;
+          assert.equal(key, 'https://docs.example.com/d/AbC?tab=1');
+          // The same address on an uploaded File is no conflict, and is not found by it.
+          const uploaded = fileOf(c, {
+            sourceUrl,
+            hostProvider: 'web',
+            hostLocation: '~/Documents',
+            externalId: 'x',
+          });
+          await insertFiles(c, [uploaded, file]);
+          for (const stored of [uploaded, file]) {
+            assert.deepEqual(normalizeFile(await backend.getFile!(workspaceId, stored.id)), stored);
+          }
+          assert.deepEqual(
+            normalizeFile(await backend.getExternalFileByUrl!(workspaceId, key)),
+            file,
+          );
+          assert.equal(await backend.getExternalFileByUrl!(otherWorkspaceId, key), null);
+          await assert.rejects(
+            insertFiles(c, [externalOf(c, { sourceUrl: 'https://docs.example.com/d/AbC?tab=1' })]),
+          );
+          // Without an address nothing is unique, and neither is a missing hash.
+          const places = [
+            externalOf(c, { hostProvider: 'local', hostLocation: '~/deck.key' }),
+            externalOf(c, { hostProvider: 'local', hostLocation: '~/deck.key' }),
+          ];
+          await insertFiles(c, places);
+          await insertFiles(c, [
+            externalOf(c, {
+              sourceUrl,
+              workspaceId: otherWorkspaceId,
+              createdByAgentConnectionId: null,
+            }),
+          ]);
+
+          const all = [uploaded, file, ...places];
+          const finds: FileFind[] = [
+            { storageKind: 'external' },
+            { storageKind: 'uploaded' },
+            { storageKind: 'external', limit: 1 },
+            { hostProvider: 'local' },
+            { hostProvider: 'local', storageKind: 'uploaded' },
+            { hostProvider: 'loc' },
+            { terms: ['google_drive'] },
+            { terms: ['documents'] },
+            { terms: ['abc', 'decks'], storageKind: 'external' },
+          ];
+          for (const find of finds) {
+            assert.deepEqual(
+              (await backend.findFiles!(workspaceId, find)).map(({ id }) => id),
+              all
+                .filter((item) => fileMatches(item, find))
+                .reverse()
+                .slice(0, find.limit)
+                .map(({ id }) => id),
+              JSON.stringify(find),
+            );
+          }
+        });
+
+        test('links, cites and archives an external File on the engine', async (c) => {
+          // No blob store: an external File never needs one.
+          const store = new LocalMemoryStore(c.backend, {
+            workspaceId: c.workspaceId,
+            defaultActor: { name: 'Claude', agentConnectionId: c.agentId },
+          });
+          const input = { filename: 'Deck', sourceUrl: 'https://drive.google.com/file/d/1a/view' };
+          const linked = await Promise.all([store.linkFile(input), store.linkFile(input)]);
+          assert.deepEqual(linked.map(({ created }) => created).sort(), [false, true]);
+          const { file } = linked[0]!;
+          assert.equal(file.id, linked[1]!.file.id);
+          assert.equal(file.hostProvider, 'google_drive');
+          await assert.rejects(
+            store.getFileContent(file.id),
+            (error: unknown) => error instanceof MemoryError && error.code === 'file_external',
+          );
+          const note = await store.commitChange({
+            change: { kind: 'create', type: 'note', title: 'Pitch' },
+          });
+          await store.citeFile({ recordId: note.record.id, fileId: file.id });
+          await store.archiveFile({ fileId: file.id, reason: 'Old' });
+          assert.equal((await store.linkFile(input)).file.archivedReason, 'Old');
+          assert.equal((await store.listFileCitations(file.id)).total, 1);
+          assert.equal((await store.lint()).counts.broken_citation, 1);
+        });
+      }
 
       test('stores citations and lists them from either end', async (c) => {
         const { backend, workspaceId, otherWorkspaceId } = c;

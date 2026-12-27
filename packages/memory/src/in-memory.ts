@@ -19,6 +19,7 @@ import {
   type WorkspaceFile,
   type WorkspaceFileArchive,
 } from './files.js';
+import { externalFileUrlKey } from './file-hosting.js';
 import { parseSearchQuery, scoreText } from './search-query.js';
 import type { MemoryHub, MemoryLink, MemoryRecord, MemoryRevision, MemorySprint } from './types.js';
 
@@ -253,8 +254,22 @@ export class InMemoryBackend implements MemoryBackend {
     return null;
   }
 
+  getExternalFileByUrl(workspaceId: string, normalizedSourceUrl: string): WorkspaceFile | null {
+    for (const file of this.state.files.values()) {
+      if (file.workspaceId === workspaceId && externalFileUrlKey(file) === normalizedSourceUrl) {
+        return copy(file);
+      }
+    }
+    return null;
+  }
+
   insertFile(file: WorkspaceFile): void {
-    if (this.state.files.has(file.id) || this.getFileByHash(file.workspaceId, file.sha256)) {
+    const url = externalFileUrlKey(file);
+    if (
+      this.state.files.has(file.id) ||
+      (file.sha256 !== null && this.getFileByHash(file.workspaceId, file.sha256)) ||
+      (url !== null && this.getExternalFileByUrl(file.workspaceId, url))
+    ) {
       throw new Error(`duplicate file ${file.id}`);
     }
     this.state.files.set(file.id, copy(file));

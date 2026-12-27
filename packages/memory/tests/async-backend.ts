@@ -258,6 +258,9 @@ export class AsyncTestBackend implements MemoryBackend {
   getFileByHash(workspaceId: string, sha256: string): Promise<WorkspaceFile | null> {
     return this.later(() => this.inner.getFileByHash!(workspaceId, sha256));
   }
+  getExternalFileByUrl(workspaceId: string, url: string): Promise<WorkspaceFile | null> {
+    return this.later(() => this.inner.getExternalFileByUrl!(workspaceId, url));
+  }
   insertFile(file: WorkspaceFile): Promise<void> {
     return this.later(() => this.inner.insertFile!(file));
   }

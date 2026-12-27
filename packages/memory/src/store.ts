@@ -14,6 +14,7 @@ import type {
   FileCiteInput,
   FileCiteResult,
   FileContent,
+  FileLinkInput,
   FileListOptions,
   FileListResult,
   FileStore,
@@ -478,6 +479,12 @@ export class LocalMemoryStore implements MemoryStore {
 
   addFile(input: FileAddInput, context?: MemoryWriteContext): Promise<FileAddResult> {
     return this.run(() => this.engine.addFile(this.ws(context), this.actor(context?.actor), input));
+  }
+
+  linkFile(input: FileLinkInput, context?: MemoryWriteContext): Promise<FileAddResult> {
+    return this.run(() =>
+      this.engine.linkFile(this.ws(context), this.actor(context?.actor), input),
+    );
   }
 
   getFile(id: string, scope?: MemoryScope): Promise<WorkspaceFile> {
