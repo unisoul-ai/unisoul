@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.8 - 2026-12-27
+
+- **Vault export and import of external Files (#59, `DEV-822`).** `files/manifest.json` lists external Files without writing a file (`storage_kind: external`, null `path`, `sha256` and `size_bytes`) and records `host_provider`, `host_location` and `external_id`. A manifest with external Files is `version` 2; without any it stays `version` 1, so older CLIs can read it, and version 1 still imports. Repeat imports add nothing.
+- Uses `@unisoul-ai/memory` 0.3.8 (see that changelog). Opening `memory.db` upgrades it to schema 6.
+
 ## 0.3.7 - 2026-12-26
 
 - **Three-folder vault export and import (#57, `BRAIN-772`).** `unisoul memory export` / `import --vault` now write `files/` (File bytes plus `manifest.json` with details, SHA-256 hashes and archive state), `knowledge/` (Knowledge Hubs and Knowledge-space records, plus a generated `<hub>/index.md`) and `projects/<project>/` (a project, its records and sprints). Project-space records in no project go directly in `projects/`, and records whose store does not report a space go to `other/`. Import checks each File against its SHA-256 before writing anything, reuses Files the workspace already has by hash, restores archive state and adds missing citations. Older root and `project-<uuid>/` vaults still import.

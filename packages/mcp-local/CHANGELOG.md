@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.8 - 2026-12-27
+
+- **`link_file` on the local server (#59, `DEV-822`).** The local MCP server offers `link_file` and the hosting arguments and filters of the File actions (see the `@unisoul-ai/memory` changelog). Opening `memory.db` upgrades it to schema 6.
+
 ## 0.3.7 - 2026-12-26
 
 - **File actions on the local server (#56, `BRAIN-770`).** The local MCP server offers the ten File actions and turns the Files pillar on in its instructions (see the `@unisoul-ai/memory` changelog). Opening `memory.db` upgrades it to schema 5.
