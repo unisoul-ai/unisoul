@@ -1,0 +1,39 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`analyzeContentReadiness > scores a thin page 1`] = `
+{
+  "findings": [
+    [
+      "no_answer_first",
+      "high",
+      16.3,
+    ],
+    [
+      "thin_content",
+      "high",
+      13,
+    ],
+    [
+      "few_question_headings",
+      "medium",
+      13,
+    ],
+    [
+      "no_author",
+      "medium",
+      7.6,
+    ],
+    [
+      "no_date",
+      "medium",
+      7.6,
+    ],
+    [
+      "no_lists_or_tables",
+      "low",
+      7.6,
+    ],
+  ],
+  "score": 35,
+}
+`;

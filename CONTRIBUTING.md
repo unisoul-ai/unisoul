@@ -50,6 +50,7 @@ node packages/cli/dist/bin.js --help
 | `packages/mcp-local`        | A local stdio MCP server over the engine.                                                                                           |
 | `packages/cli`              | The `unisoul` command line.                                                                                                         |
 | `packages/views`            | Generic MCP Apps views: the sprint board, shared tokens and primitives, host adapters and View bundle. Private for now, not on npm. |
+| `packages/tools`            | Core Tools: the tool catalog, an SSRF-safe fetcher and the free SEO and AEO tools. Private for now, not on npm.                     |
 | `docs/api`                  | OpenAPI description of the public directory API.                                                                                    |
 | `docs/decisions`            | Architecture decision records.                                                                                                      |
 

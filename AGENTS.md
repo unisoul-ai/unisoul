@@ -12,6 +12,7 @@ Unisoul's open-source packages (Apache-2.0): the Persona format and engine, shar
 - `packages/handoff`, `handoff-protocol`: `@unisoul-ai/handoff*`, Agent Handoff and its webhook protocol.
 - `packages/mcp-local`, `cli`: local MCP server and CLI.
 - `packages/views`: `@unisoul-ai/views`, generic MCP Apps views over the memory contract (private for now, not on npm).
+- `packages/tools`: `@unisoul-ai/tools`, the Core Tools catalog, SSRF-safe fetcher and free SEO and AEO tools (private for now, not on npm).
 
 Requires Node >= 22.16 (the SQLite store uses FTS5).
 
