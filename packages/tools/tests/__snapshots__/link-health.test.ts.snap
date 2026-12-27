@@ -1,0 +1,48 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`analyzeLinkHealth > scores broken links, chains and nofollow 1`] = `
+{
+  "findings": [
+    [
+      "broken_internal_links",
+      "high",
+      30,
+    ],
+    [
+      "broken_outbound_links",
+      "medium",
+      25,
+    ],
+    [
+      "link_redirect_chains",
+      "medium",
+      8.3,
+    ],
+    [
+      "internal_link_redirects",
+      "low",
+      3.8,
+    ],
+    [
+      "internal_links_nofollow",
+      "medium",
+      2.5,
+    ],
+    [
+      "insecure_links",
+      "low",
+      0.7,
+    ],
+  ],
+  "score": 30,
+  "states": [
+    "ok",
+    "broken",
+    "redirect",
+    "redirect",
+    "broken",
+    "ok",
+    "not_https",
+  ],
+}
+`;

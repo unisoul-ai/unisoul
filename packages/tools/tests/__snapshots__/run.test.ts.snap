@@ -1,0 +1,65 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`seo_site_snapshot > merges a problem on several pages into one ranked finding 1`] = `
+{
+  "components": {
+    "aeo_content_readiness": 57,
+    "aeo_crawler_access": 100,
+    "link_health_check": 67,
+    "seo_page_audit": 46,
+    "structured_data_check": 33,
+  },
+  "score": 53,
+  "share": "acme.example scores 53/100 for AEO readiness (grade D), based on 3 pages. Fix first: The page is set to noindex (2 of 3 pages); No usable structured data (2 of 3 pages); JSON-LD blocks are not valid JSON (2 of 3 pages). Checked with Unisoul.",
+  "top": [
+    [
+      "noindex",
+      "critical",
+      46.7,
+      2,
+    ],
+    [
+      "no_structured_data",
+      "high",
+      5.3,
+      2,
+    ],
+    [
+      "json_ld_invalid",
+      "critical",
+      3.6,
+      2,
+    ],
+    [
+      "no_links",
+      "medium",
+      3.3,
+      2,
+    ],
+    [
+      "no_answer_first",
+      "high",
+      2.7,
+      2,
+    ],
+    [
+      "identity_missing",
+      "medium",
+      2.7,
+      2,
+    ],
+    [
+      "thin_content",
+      "high",
+      2.2,
+      2,
+    ],
+    [
+      "few_question_headings",
+      "medium",
+      2.2,
+      2,
+    ],
+  ],
+}
+`;

@@ -1,0 +1,69 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`analyzeCrawlerAccess > caps a site that shuts every AI search crawler out 1`] = `
+{
+  "findings": [
+    [
+      "cdn_blocks_crawlers",
+      "critical",
+      70,
+    ],
+    [
+      "crawler_blocked_bingbot",
+      "high",
+      70,
+    ],
+    [
+      "crawler_blocked_chatgpt_user",
+      "high",
+      70,
+    ],
+    [
+      "crawler_blocked_claude_searchbot",
+      "high",
+      70,
+    ],
+    [
+      "crawler_blocked_oai_searchbot",
+      "high",
+      70,
+    ],
+    [
+      "crawler_blocked_perplexitybot",
+      "high",
+      70,
+    ],
+    [
+      "sitemap_not_referenced",
+      "medium",
+      8.7,
+    ],
+    [
+      "llms_txt_missing",
+      "low",
+      7.6,
+    ],
+    [
+      "crawler_blocked_claudebot",
+      "low",
+      4.3,
+    ],
+    [
+      "crawler_blocked_google_extended",
+      "low",
+      4.3,
+    ],
+    [
+      "crawler_blocked_gptbot",
+      "low",
+      4.3,
+    ],
+    [
+      "crawler_blocked_ccbot",
+      "low",
+      2.2,
+    ],
+  ],
+  "score": 5,
+}
+`;

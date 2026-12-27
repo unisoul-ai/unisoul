@@ -1,0 +1,29 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`analyzeStructuredData > scores a page whose only block is broken 1`] = `
+{
+  "findings": [
+    [
+      "no_structured_data",
+      "high",
+      40,
+    ],
+    [
+      "json_ld_invalid",
+      "critical",
+      26.7,
+    ],
+    [
+      "identity_missing",
+      "medium",
+      20,
+    ],
+    [
+      "same_as_missing",
+      "medium",
+      13.3,
+    ],
+  ],
+  "score": 0,
+}
+`;

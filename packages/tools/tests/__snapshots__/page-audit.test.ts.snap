@@ -1,0 +1,94 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`analyzeSeoPage > ranks the problems of a bad page by impact 1`] = `
+{
+  "findings": [
+    [
+      "noindex",
+      "critical",
+      60,
+    ],
+    [
+      "title_missing",
+      "high",
+      13.3,
+    ],
+    [
+      "meta_description_missing",
+      "medium",
+      8.8,
+    ],
+    [
+      "canonical_other_site",
+      "high",
+      7.1,
+    ],
+    [
+      "image_alt_missing",
+      "medium",
+      7.1,
+    ],
+    [
+      "open_graph_incomplete",
+      "medium",
+      7.1,
+    ],
+    [
+      "h1_missing",
+      "high",
+      5.6,
+    ],
+    [
+      "page_nofollow",
+      "medium",
+      4.1,
+    ],
+    [
+      "html_lang_missing",
+      "low",
+      2.7,
+    ],
+    [
+      "twitter_card_missing",
+      "low",
+      2.1,
+    ],
+    [
+      "hreflang_invalid_code",
+      "medium",
+      1.8,
+    ],
+    [
+      "heading_empty",
+      "low",
+      1.6,
+    ],
+    [
+      "heading_levels_skipped",
+      "low",
+      1.6,
+    ],
+    [
+      "hreflang_no_self_reference",
+      "medium",
+      1.5,
+    ],
+    [
+      "twitter_card_incomplete",
+      "low",
+      1.4,
+    ],
+    [
+      "hreflang_relative",
+      "low",
+      1.1,
+    ],
+    [
+      "hreflang_no_default",
+      "info",
+      0,
+    ],
+  ],
+  "score": 19,
+}
+`;
