@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.9 - 2026-12-27
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.8 - 2026-12-27
 
 - **External Files and hosting details (#59, `DEV-822`, ADR 0002 amendment).** A workspace File is uploaded bytes or **external**: a link (`sourceUrl`), a location in words or as a local path (`hostLocation`), or both, with no hash, size or blob. `linkFile` adds one and never touches the `BlobStore` or fetches anything. Any File can also record `hostProvider`, `hostLocation` and `externalId`; the provider is a known name (`google_drive`, `onedrive`, `sharepoint`, `dropbox`, `icloud`, `notion`, `figma`, `github`, `s3`, `azure_blob`, `gcs`, `local`, `web`, `other`) or a custom slug, and is worked out from `sourceUrl` when left out.

@@ -165,6 +165,7 @@ All packages are Apache-2.0 and released together at one version.
 | [`@unisoul-ai/handoff`](packages/handoff)                   | Agent Handoff: targets, grants, a never-retry task lifecycle.        |
 | [`@unisoul-ai/handoff-protocol`](packages/handoff-protocol) | Handoff webhook events and HMAC-SHA256 sign and verify. No deps.     |
 | [`@unisoul-ai/directory-client`](packages/directory-client) | Read-only client for the public Unisoul directory API.               |
+| [`@unisoul-ai/tools`](packages/tools)                       | Tool catalog, SSRF-safe fetcher and free SEO and AEO audit tools.    |
 
 The memory and Handoff stores sit behind the `MemoryStore` and `HandoffStore` interfaces, so you can embed them in your own program or put other storage behind the same tools.
 
