@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9 - 2026-12-27
+
+- **`tools_search`, `tools_inspect` and `tools_run` (#61, #62, `TOOLS-827`, `TOOLS-828`).** The local MCP server offers three fixed tools over the Unisoul Tools catalog, each with an optional `local` argument. Search and inspect never need a key. Free SEO and answer engine tools run on this machine; hosted tools need `UNISOUL_API_KEY`.
+- Uses `@unisoul-ai/tools` 0.3.9 (see that changelog).
+
 ## 0.3.8 - 2026-12-27
 
 - **`link_file` on the local server (#59, `DEV-822`).** The local MCP server offers `link_file` and the hosting arguments and filters of the File actions (see the `@unisoul-ai/memory` changelog). Opening `memory.db` upgrades it to schema 6.

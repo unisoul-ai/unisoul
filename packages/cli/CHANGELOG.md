@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9 - 2026-12-27
+
+- **`unisoul tools` (#61, #62, `TOOLS-827`, `TOOLS-828`).** `unisoul tools search`, `inspect`, `run` and `usage` find and run Unisoul Tools. The six free SEO and answer engine tools run on your machine with no account; add `--local` to stay local even when `UNISOUL_API_KEY` is set. With `UNISOUL_API_KEY`, commands use the hosted Unisoul Tools API, and `usage` shows the runs counted against your key. `--json` and `--api-url` are supported.
+- Uses `@unisoul-ai/tools` 0.3.9 (see that changelog).
+
 ## 0.3.8 - 2026-12-27
 
 - **Vault export and import of external Files (#59, `DEV-822`).** `files/manifest.json` lists external Files without writing a file (`storage_kind: external`, null `path`, `sha256` and `size_bytes`) and records `host_provider`, `host_location` and `external_id`. A manifest with external Files is `version` 2; without any it stays `version` 1, so older CLIs can read it, and version 1 still imports. Repeat imports add nothing.
