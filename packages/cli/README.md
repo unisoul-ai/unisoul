@@ -148,6 +148,22 @@ This workflow edits the originating local database. It does not restore records,
 
 **Older vaults.** Before the three folders, export wrote records at the root and in `project-<id>/` folders. Import still reads those as it did, also next to the new folders. They do not list a record's own aliases or citations, so an import from one leaves both alone, and a new file at the root still becomes a new record.
 
+### Tools
+
+```sh
+unisoul tools search broken links                         # or no words, to list every tool
+unisoul tools inspect seo_page_audit                      # input, price, limits and an example
+unisoul tools run seo_page_audit --url https://www.example.com
+unisoul tools run link_health_check --input '{"url":"https://www.example.com","max_links":10}'
+unisoul tools usage                                       # hosted runs counted against your key
+```
+
+The free SEO and answer engine tools run on your machine and need no account. Set `UNISOUL_API_KEY` to use the hosted Unisoul API instead, and add `--local` to stay on your machine anyway. Every result starts with its mode, and `--json` has it as `mode`: `local` or `hosted`. Without a key, or with `--local`, running a hosted tool exits 1 and says it needs a Unisoul API key. `usage` always needs a key.
+
+`search` also takes `--category` and `--limit`. `--api-url` or `UNISOUL_API_URL` changes the API origin (the flag wins; the default is `https://api.unisoul.ai`). The hosted API is not live yet.
+
+The [`unisoul-tools` skill](../tools/skills/unisoul-tools/SKILL.md) teaches an Agent to use these tools and read their reports.
+
 ### Agent Handoff
 
 ```sh
@@ -164,6 +180,6 @@ unisoul handoff report <task-id> --status succeeded --summary "Fixed" --pr-url h
 
 Tasks live in `handoff.db` in the library root (`--db` or `UNISOUL_HANDOFF_DB` picks another file); tokens and signing secrets live owner-only in `handoff-secrets/`. `--provider webhook` wakes any runner with a signed `dispatch_task.wake` POST instead, and prints that target's signing secret once. `report` records a result on the runner's behalf. `dispatch`, `report` and `tick` also time out overdue tasks and send due result webhooks. See [`@unisoul-ai/handoff`](../handoff).
 
-Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill, memory errors such as `revision_conflict`, handoff errors such as `task_closed`), `2` usage error.
+Exit codes: `0` success, `1` failure (validation errors, revoked version, source-fetch-only skill, memory errors such as `revision_conflict`, handoff errors such as `task_closed`, tools errors such as `api_key_required`), `2` usage error.
 
 From a checkout: `pnpm --filter @unisoul-ai/cli build && node packages/cli/dist/bin.js --help`.

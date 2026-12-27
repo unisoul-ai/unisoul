@@ -70,6 +70,44 @@ Pass your own `Fetcher` to change any of this or to work offline:
 await runToolLocal('seo_page_audit', { url }, { fetcher: { fetch: async (request) => response } });
 ```
 
+## Hosted client
+
+`@unisoul-ai/tools/client` calls the hosted Tools API with a Unisoul API key. The hosted API is still being built, so its request and response types may change before the first release.
+
+```ts
+import { createToolsClient, ToolsRateLimitError } from '@unisoul-ai/tools/client';
+
+const client = createToolsClient({ apiKey: process.env.UNISOUL_API_KEY! });
+const { results } = await client.search({ query: 'broken links' });
+const { tool } = await client.inspect({ tool_id: results[0].id });
+const { result } = await client.run({ tool_id: tool.id, input: tool.example.input });
+const { runs, run_limit } = await client.usage();
+```
+
+| Method    | Request                  | Response                                                 |
+| --------- | ------------------------ | -------------------------------------------------------- |
+| `search`  | `POST /v1/tools/search`  | `{ results }`, as `searchTools` returns them             |
+| `inspect` | `POST /v1/tools/inspect` | `{ tool }`, a `ToolDefinition`                           |
+| `run`     | `POST /v1/tools/run`     | `{ run_id?, result }`, a `ToolRunResult` for audits      |
+| `usage`   | `GET /v1/tools/usage`    | `{ period_start, period_end, runs, run_limit, by_tool }` |
+
+`usage` is a GET because it only reads and takes no input. Options: `apiKey`, `baseUrl` (default `DEFAULT_TOOLS_API_URL`, `https://api.unisoul.ai`), `fetch` and `userAgent`. The base URL must use https, except on localhost. Redirects are refused and nothing is retried.
+
+Errors extend `ToolsApiError` (`status`, `code`, `details`, `requestId`) and never contain the API key:
+
+| Error                 | When                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| `ToolsAuthError`      | 401, or a key that is empty or malformed                                                        |
+| `ToolsForbiddenError` | 403                                                                                             |
+| `ToolsRateLimitError` | 429. `rateLimit` has `retry_after_seconds`, `limit`, `remaining`, `reset` and the raw `headers` |
+| `ToolsNetworkError`   | No response (`network_error`), or cancelled (`aborted`)                                         |
+
+`createToolsAccess({ ...resolveToolsSettings(process.env), local })` picks the mode the way the CLI and the MCP server do: hosted when `UNISOUL_API_KEY` is set and `local` is not, otherwise the free local tools. Every answer has `mode: 'local' | 'hosted'`. Running anything other than a free local tool in local mode throws `ToolsKeyRequiredError`.
+
+## Skill for Agents
+
+[`skills/unisoul-tools/SKILL.md`](skills/unisoul-tools/SKILL.md) ships with the package. It teaches an Agent to search, inspect and run tools, what local and hosted mean, how to read scores and ranked fixes, and how to cite a result. Copy the folder to where your Agent reads skills, for example `.claude/skills/`.
+
 ## Catalog
 
 A `ToolDefinition` is plain JSON: id, text, tags, version, input and output JSON Schemas, pricing and limits, an example, and whether it runs locally. `createToolRegistry(definitions)` accepts any definitions, and `searchTools`, `inspectTool` and `runToolLocal` take a `registry` option.

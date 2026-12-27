@@ -25,19 +25,21 @@ The server speaks MCP on stdin and stdout and writes diagnostics to stderr.
 
 ## Settings
 
-| Variable                       | Meaning                                                                                |
-| ------------------------------ | -------------------------------------------------------------------------------------- |
-| `UNISOUL_HOME`                 | Library root. Defaults to `~/.unisoul`. A leading `~` is expanded.                     |
-| `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. Defaults to `https://api.unisoul.ai`.                      |
-| `UNISOUL_DIRECTORY_FIXTURES=1` | Answer directory tools from the bundled contract fixtures. Offline. Wins over the URL. |
-| `UNISOUL_MEMORY_DB`            | Memory database file. Defaults to `memory.db` in the library root.                     |
-| `UNISOUL_MEMORY_WEB_URL`       | Web origin memory records and sprints link to (`url`). Unset: no links.                |
-| `UNISOUL_HANDOFF_DB`           | Handoff database file. Defaults to `handoff.db` in the library root.                   |
-| `UNISOUL_AGENT_ID`             | This server's Agent name for handoff grants. Defaults to the host's `clientInfo.name`. |
+| Variable                       | Meaning                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `UNISOUL_HOME`                 | Library root. Defaults to `~/.unisoul`. A leading `~` is expanded.                                     |
+| `UNISOUL_DIRECTORY_URL`        | Origin of a live directory. Defaults to `https://api.unisoul.ai`.                                      |
+| `UNISOUL_DIRECTORY_FIXTURES=1` | Answer directory tools from the bundled contract fixtures. Offline. Wins over the URL.                 |
+| `UNISOUL_MEMORY_DB`            | Memory database file. Defaults to `memory.db` in the library root.                                     |
+| `UNISOUL_MEMORY_WEB_URL`       | Web origin memory records and sprints link to (`url`). Unset: no links.                                |
+| `UNISOUL_HANDOFF_DB`           | Handoff database file. Defaults to `handoff.db` in the library root.                                   |
+| `UNISOUL_API_KEY`              | Use the hosted Tools API for `tools_search`, `tools_inspect` and `tools_run`. Unset: free local tools. |
+| `UNISOUL_API_URL`              | Origin of the hosted Tools API. Defaults to `https://api.unisoul.ai`.                                  |
+| `UNISOUL_AGENT_ID`             | This server's Agent name for handoff grants. Defaults to the host's `clientInfo.name`.                 |
 
 With neither directory setting, the four directory tools use the hosted directory. They only call the network when an Agent uses them. Local persona and knowledge tools always work, offline. An embedder that passes `config.directory = { mode: 'none' }` to `createLocalMcpServer` gets `directory_not_configured` instead.
 
-`unisoul mcp` also takes `--home <dir>`, `--fixtures` and `--base-url <url>`.
+`unisoul mcp` also takes `--home <dir>`, `--fixtures`, `--base-url <url>` and `--api-url <url>`.
 
 Personas live at `<UNISOUL_HOME>/workspaces/local/personas/<slug>/`. To try the Andi fixture:
 
@@ -115,6 +117,9 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 | `get_dispatch_task`       | Check a task this Agent handed off: status, deadline and result.                                                                                                                                                                                           |
 | `read_task`               | The runner reads the task it was woken to do.                                                                                                                                                                                                              |
 | `report_result`           | The runner reports once: `succeeded` or `failed`, a summary and an optional PR link.                                                                                                                                                                       |
+| `tools_search`            | Find a tool, such as an SEO or answer engine audit. Never needs a key.                                                                                                                                                                                     |
+| `tools_inspect`           | Read one tool: input and output schemas, price, limits and an example. Never needs a key.                                                                                                                                                                  |
+| `tools_run`               | Run one tool. Free tools run on this machine; hosted tools need `UNISOUL_API_KEY`.                                                                                                                                                                         |
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 
@@ -246,9 +251,17 @@ The View and the `SprintView` mapper come from `@unisoul-ai/views`, which is not
 
 `dispatch_task`, `get_dispatch_task`, `read_task` and `report_result` come from [`@unisoul-ai/handoff`](../handoff). Tasks live in `handoff.db` in the library root; routine tokens and webhook secrets live owner-only in `handoff-secrets/` and are never returned by a tool. The calling Agent is named by `UNISOUL_AGENT_ID`, else the host's `clientInfo.name` (for example `claude-code`): grants and the runner check use that name. Local names are self-asserted by the host, so treat grants as a guardrail between your own Agents, not a security boundary. Targets, grants and result webhooks are set up with `unisoul handoff` (Agents cannot add them). While a handoff tool has been used, the server also times out overdue tasks and sends result webhooks every 15 seconds.
 
+### Tools
+
+`tools_search`, `tools_inspect` and `tools_run` are three fixed tools over the catalog in [`@unisoul-ai/tools`](../tools), so the catalog can grow without changing this server's tool list. An Agent searches, inspects the match, then runs it with `{ "tool_id": "seo_page_audit", "input": { "url": "https://www.example.com" } }`.
+
+Without `UNISOUL_API_KEY` they use the free SEO and answer engine tools, which run on this machine and fetch the public page the Agent names. With a key they use the hosted Unisoul API (not live yet), unless the call passes `local: true`. Every successful result has `mode`: `local` or `hosted`. Running a hosted tool without a key fails with `api_key_required`.
+
+The [`unisoul-tools` skill](../tools/skills/unisoul-tools/SKILL.md) teaches an Agent these steps, how to read the scores and how to cite a result.
+
 ### Errors
 
-A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`, the memory codes such as `revision_conflict`, `not_found` and `secret_detected`, and the handoff codes `task_not_found`, `task_closed` and `invalid_params`.
+A tool that fails returns `isError: true` and `{ "error": { "code", "message", "details" } }`. Common codes: `persona_not_found`, `invalid_arguments`, `knowledge_sensitive_blocked`, `knowledge_needs_review`, `directory_not_configured`, `revoked`, `source_fetch_required`, the memory codes such as `revision_conflict`, `not_found` and `secret_detected`, and the handoff codes `task_not_found`, `task_closed` and `invalid_params`, and the tools codes `api_key_required`, `tool_not_found`, `invalid_input`, `unauthorized`, `forbidden` and `rate_limited`.
 
 Knowledge writes that hold secrets, credentials or personal data are refused. Writes that look like client names or private figures are refused until rewritten in general terms. Agent-written entries are always private and are stored outside the persona folder, so they are never exported with it.
 

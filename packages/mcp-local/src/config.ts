@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { DEFAULT_DIRECTORY_URL } from '@unisoul-ai/directory-client';
 import { HANDOFF_DB_FILE, HANDOFF_SECRETS_DIR } from '@unisoul-ai/handoff';
 import { MEMORY_DB_FILE } from '@unisoul-ai/memory';
+import { resolveToolsSettings, type ToolsSettings } from '@unisoul-ai/tools/client';
 
 export interface LocalMcpConfig {
   /** Library root. `UNISOUL_HOME`, or `~/.unisoul`. */
@@ -21,6 +22,11 @@ export interface LocalMcpConfig {
   handoffSecretsDir?: string;
   /** This server's Agent name for handoff grants. `UNISOUL_AGENT_ID`, else the host's `clientInfo.name`. */
   agentId?: string;
+  /**
+   * Hosted Tools API: `UNISOUL_API_KEY` and `UNISOUL_API_URL`. Without a key the `tools_*`
+   * tools use the free local ones. Holds a secret, so never log it.
+   */
+  tools?: ToolsSettings;
 }
 
 /** `none` is no longer produced by `resolveConfig`; kept for callers that build a config. */
@@ -56,6 +62,10 @@ function expandHome(value: string, home: string): string {
  * - `UNISOUL_AGENT_ID`: the Agent name handoff grants and runner checks use. Defaults to the
  *   host's `clientInfo.name` from `initialize`.
  *
+ * - `UNISOUL_API_KEY`: use the hosted Tools API for `tools_*`. Unset: free local tools only.
+ * - `UNISOUL_API_URL`: origin of that API. Defaults to `DEFAULT_TOOLS_API_URL` from
+ *   `@unisoul-ai/tools/client`.
+ *
  * Directory tools only call the network when an Agent uses them. The memory database is
  * only opened when an Agent first uses a memory tool.
  */
@@ -84,5 +94,6 @@ export function resolveConfig(env: Env, options: { homedir?: string } = {}): Loc
     handoffDb,
     handoffSecretsDir: join(home, HANDOFF_SECRETS_DIR),
     ...(agentId ? { agentId } : {}),
+    tools: resolveToolsSettings(env),
   };
 }

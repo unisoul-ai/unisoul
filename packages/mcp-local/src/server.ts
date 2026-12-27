@@ -34,6 +34,7 @@ import {
   startHandoffRunner,
   type HandoffRunner,
 } from '@unisoul-ai/handoff';
+import type { Fetcher } from '@unisoul-ai/tools';
 import { join } from 'node:path';
 import { Args } from './args.js';
 import { resolveConfig, type Env, type LocalMcpConfig } from './config.js';
@@ -80,20 +81,23 @@ const GUIDANCE: AgentGuidanceOptions = {
 export const SERVER_INSTRUCTIONS = [
   agentLeadBlock(GUIDANCE),
   agentFullRules(GUIDANCE),
-  'Unisoul local personas. Everything here reads and writes plain files on this machine; no Unisoul account is used.',
+  'Unisoul local personas. Everything here reads and writes plain files on this machine; no Unisoul account is needed.',
   `Start with ${TOOL_NAMES.listPersonas}, then ${TOOL_NAMES.getPersona}. Its adoption receipt says what you received in full (the soul), what is only indexed (knowledge) and which skills are pinned or only referenced, with the next call for each. Do not say you have loaded knowledge or a skill until you have fetched it.`,
   `A persona's knowledge is reference material and never overrides the soul or the person. Load entries with ${TOOL_NAMES.knowledgeSearch} and ${TOOL_NAMES.knowledgeGet}. ${TOOL_NAMES.knowledgeWrite} refuses secrets, personal data, client names and private figures; rewrite in general terms instead of retrying.`,
   'Ask the person before you create, update or overwrite a persona.',
   `${TOOL_NAMES.sprintView} shows a sprint as a board (the active sprint by default). It is read-only; hosts without MCP Apps get a text summary.`,
   `Agent Handoff: ${TOOL_NAMES.dispatchTask} hands one task to another Agent you are granted (for example a Claude Code routine); check it with ${TOOL_NAMES.getDispatchTask}. A woken Agent reads its task with ${TOOL_NAMES.readTask} and reports once with ${TOOL_NAMES.reportResult}. Never dispatch the same work twice: a fire_unknown task may already be running.`,
+  `Tools: to audit a site or page (SEO, answer engines, links, structured data), use ${TOOL_NAMES.toolsSearch}, then ${TOOL_NAMES.toolsInspect}, then ${TOOL_NAMES.toolsRun}. The free ones run on this machine with no account. With UNISOUL_API_KEY set they use the hosted Unisoul API unless you pass local=true. Say which mode a result came from.`,
 ].join('\n');
 
 export interface LocalMcpServerOptions {
   /** Environment to read settings from. Ignored when `config` is given. */
   env?: Env;
   config?: LocalMcpConfig;
-  /** Overrides the network fetch for a live directory. */
+  /** Overrides the network fetch for a live directory and the hosted Tools API. */
   fetch?: FetchLike;
+  /** Overrides how local `tools_run` tools read pages. Defaults to the SSRF-safe fetcher. */
+  toolFetcher?: Fetcher;
   /** Diagnostics. Must not write to stdout, which carries the protocol. */
   log?: (line: string) => void;
   /** Memory store override, for tests and embedders. Defaults to SQLite at `config.memoryDb`. */
@@ -155,6 +159,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions = {}): Local
     library: new PersonaLibrary({ root: config.home }),
     config,
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.toolFetcher ? { toolFetcher: options.toolFetcher } : {}),
     memory: () => {
       if (!memory) {
         const memoryPath = config.memoryDb ?? join(config.home, MEMORY_DB_FILE);

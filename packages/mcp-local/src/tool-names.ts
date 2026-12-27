@@ -28,6 +28,9 @@ const BASE_TOOL_NAMES = {
   getDispatchTask: 'get_dispatch_task',
   readTask: 'read_task',
   reportResult: 'report_result',
+  toolsSearch: 'tools_search',
+  toolsInspect: 'tools_inspect',
+  toolsRun: 'tools_run',
 } as const;
 
 export type ToolKey = keyof typeof BASE_TOOL_NAMES;

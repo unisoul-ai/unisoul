@@ -9,6 +9,8 @@ import {
 import { EngineError } from '@unisoul-ai/engine';
 import { HandoffError } from '@unisoul-ai/handoff';
 import { MemoryError, memoryErrorBody } from '@unisoul-ai/memory';
+import { ToolError as CoreToolError, ToolInputError } from '@unisoul-ai/tools';
+import { ToolsApiError } from '@unisoul-ai/tools/client';
 
 /** A tool call that failed in a way the Agent can read and act on. */
 export class ToolError extends Error {
@@ -76,6 +78,15 @@ export function toToolErrorBody(error: unknown): ToolErrorBody {
   }
   if (error instanceof HandoffError) {
     return body(error.code, error.message, error.details);
+  }
+  if (error instanceof ToolsApiError) {
+    return body(error.code, error.message, error.details);
+  }
+  if (error instanceof ToolInputError) {
+    return body(error.code, error.message, { issues: error.issues });
+  }
+  if (error instanceof CoreToolError) {
+    return body(error.code, error.message);
   }
   if (error instanceof TypeError) {
     // `fetch` rejects with a TypeError when the host cannot be reached.

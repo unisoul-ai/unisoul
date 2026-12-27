@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { FetchLike } from '@unisoul-ai/directory-client';
 import { PersonaLibrary } from '@unisoul-ai/engine';
+import type { Fetcher } from '@unisoul-ai/tools';
 import {
   createLocalMcpServer,
   serveStreams,
@@ -49,7 +50,13 @@ export interface Session {
 
 /** Run the server in-process over a pair of streams, as an MCP host would over stdio. */
 export async function startSession(
-  options: { env?: Env; fetch?: FetchLike; home?: string; directory?: DirectoryConfig } = {},
+  options: {
+    env?: Env;
+    fetch?: FetchLike;
+    toolFetcher?: Fetcher;
+    home?: string;
+    directory?: DirectoryConfig;
+  } = {},
 ): Promise<Session> {
   const home = options.home ?? (await mkdtemp(join(tmpdir(), 'unisoul-mcp-')));
   const stdin = new PassThrough();
@@ -58,6 +65,7 @@ export async function startSession(
     env: { UNISOUL_HOME: home, ...options.env },
     ...(options.directory ? { config: { home, directory: options.directory } } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.toolFetcher ? { toolFetcher: options.toolFetcher } : {}),
   });
   const done = serveStreams(server, stdin, stdout);
 

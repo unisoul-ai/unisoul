@@ -26,9 +26,12 @@ import {
 import { runStdioServer } from '@unisoul-ai/mcp-local';
 import { HandoffError } from '@unisoul-ai/handoff';
 import { MemoryError, ReadOnlyMemoryOpenError } from '@unisoul-ai/memory';
+import { ToolError as CoreToolError, type Fetcher } from '@unisoul-ai/tools';
+import { DEFAULT_TOOLS_API_URL } from '@unisoul-ai/tools/client';
 import { cmdHandoff } from './handoff.js';
 import { cmdMemory } from './memory.js';
 import { cmdSchema } from './schema.js';
+import { cmdTools } from './tools.js';
 import { UsageError } from './usage.js';
 
 export const CLI_VERSION = '0.3.8';
@@ -40,6 +43,8 @@ export interface CliIo {
   env: Record<string, string | undefined>;
   /** Overrides the network fetch. Ignored in fixture mode. */
   fetch?: FetchLike;
+  /** Overrides how local tools (`unisoul tools`, `unisoul mcp`) read pages. */
+  toolFetcher?: Fetcher;
   /** Streams for `unisoul mcp`. Default to the process's stdin and stdout. */
   stdin?: Readable;
   stdoutStream?: Writable;
@@ -82,6 +87,10 @@ Usage:
   unisoul handoff show <task-id>
   unisoul handoff report <task-id> --status succeeded|failed --summary <text> [--pr-url <url>]
   unisoul handoff tick
+  unisoul tools search [query] [--category <c>] [--limit <n>] [--local]
+  unisoul tools inspect <tool-id> [--local]
+  unisoul tools run <tool-id> --url <url> | --input <json> [--local]
+  unisoul tools usage
   unisoul schema [--client agents|claude|cursor|all] [--hosted] [--write <dir>] [--check]
   unisoul mcp [--home <dir>]
 
@@ -120,6 +129,16 @@ Agent Handoff (unisoul handoff):
   --as <agent>        Who a dispatch is sent as. Defaults to unisoul-cli.
   report records the result on the runner's behalf. dispatch, report and tick also
   time out overdue tasks and send due result webhooks.
+
+Tools (unisoul tools):
+  Free SEO and answer engine audits run on this machine and need no account. With
+  $UNISOUL_API_KEY set, tools commands use the hosted Unisoul API instead, which can
+  have more tools. Every result says whether it is local or hosted.
+  --local             Use the free local tools even when $UNISOUL_API_KEY is set.
+  --url <url>         The page to check; short for --input '{"url":"<url>"}'.
+  --input <json>      The tool's whole input, as inspect describes it.
+  --api-url <url>     Hosted API origin, or set $UNISOUL_API_URL.
+                      Defaults to ${DEFAULT_TOOLS_API_URL}.
 
 Directory options:
   --fixtures          Answer directory calls from the bundled contract fixtures (offline).
@@ -178,6 +197,11 @@ const OPTIONS = {
   hosted: { type: 'boolean' },
   write: { type: 'string' },
   check: { type: 'boolean' },
+  category: { type: 'string' },
+  local: { type: 'boolean' },
+  url: { type: 'string' },
+  input: { type: 'string' },
+  'api-url': { type: 'string' },
   'base-url': { type: 'string' },
   fixtures: { type: 'boolean' },
   force: { type: 'boolean' },
@@ -481,10 +505,12 @@ async function cmdMcp(positionals: string[], values: Values, io: CliIo): Promise
       ...(values.home ? { UNISOUL_HOME: resolve(io.cwd, values.home) } : {}),
       ...(values.fixtures ? { UNISOUL_DIRECTORY_FIXTURES: '1' } : {}),
       ...(values['base-url'] ? { UNISOUL_DIRECTORY_URL: values['base-url'] } : {}),
+      ...(values['api-url'] ? { UNISOUL_API_URL: values['api-url'] } : {}),
     },
     // stdout carries the protocol, so diagnostics go to stderr.
     log: (line) => io.stderr(`[unisoul-mcp] ${line}\n`),
     ...(io.fetch ? { fetch: io.fetch } : {}),
+    ...(io.toolFetcher ? { toolFetcher: io.toolFetcher } : {}),
     ...(io.stdin ? { stdin: io.stdin } : {}),
     ...(io.stdoutStream ? { stdout: io.stdoutStream } : {}),
   });
@@ -520,7 +546,8 @@ function reportError(error: unknown, io: CliIo, live: boolean): number {
     error instanceof DirectoryError ||
     error instanceof EngineError ||
     error instanceof MemoryError ||
-    error instanceof HandoffError
+    error instanceof HandoffError ||
+    error instanceof CoreToolError
   ) {
     io.stderr(`Error (${error.code}): ${error.message}\n`);
     return 1;
@@ -571,6 +598,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return await cmdSkills(rest, values, io);
       case 'listings':
         return await cmdListings(rest, values, io);
+      case 'tools':
+        return await cmdTools(rest, values, io, `unisoul-cli/${CLI_VERSION}`);
       case 'schema':
         return await cmdSchema(rest, values, io);
       case 'mcp':

@@ -126,6 +126,7 @@ Once connected, your Agent has these tools:
 | Memory    | `memory` (search, history, sprints, boards and more), `memory_write` (create, update, archive, link, batch), `sprint_view` (a sprint as a board) |
 | Handoff   | `dispatch_task`, `get_dispatch_task` (sender); `read_task`, `report_result` (runner)                                                             |
 | Directory | `directory_list_personas`, `directory_fetch_persona`, `directory_list_skills`, `directory_pin_skill`                                             |
+| Tools     | `tools_search`, `tools_inspect`, `tools_run` (free SEO and answer engine audits on your machine; hosted tools need a Unisoul API key)            |
 
 ## How it works
 
@@ -143,7 +144,7 @@ Once connected, your Agent has these tools:
     handoff-secrets/             tokens and signing secrets, owner-only
 ```
 
-- **Local first.** Everything is on your disk. Unisoul only goes online when you ask it to: the directory tools call the public directory, and Handoff calls the targets and webhooks you set up.
+- **Local first.** Everything is on your disk. Unisoul only goes online when you ask it to: the directory tools call the public directory, `tools_run` fetches the page you name, the tools commands use the hosted Unisoul API if you set `UNISOUL_API_KEY`, and Handoff calls the targets and webhooks you set up.
 - **Safe with several writers.** The MCP server and the CLI can write at the same time. Writes take SQLite's lock, and every update names the revision it read, so a stale write fails with `revision_conflict` instead of overwriting.
 - **Every change has an author.** Writes are recorded as the Agent that made them (the MCP client's name, for example `claude-code`; CLI writes show as `unisoul CLI`), so history shows who changed what.
 - **Secrets stay out.** Memory and knowledge refuse writes that look like credentials, and Handoff tokens are never returned by a tool.

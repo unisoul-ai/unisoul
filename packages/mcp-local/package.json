@@ -46,7 +46,8 @@
     "@unisoul-ai/handoff": "workspace:*",
     "@unisoul-ai/knowledge": "workspace:*",
     "@unisoul-ai/memory": "workspace:*",
-    "@unisoul-ai/persona-spec": "workspace:*"
+    "@unisoul-ai/persona-spec": "workspace:*",
+    "@unisoul-ai/tools": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "catalog:",
