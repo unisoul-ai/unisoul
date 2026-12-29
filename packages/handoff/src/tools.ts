@@ -41,10 +41,11 @@ export function handoffToolDefinitions(options: { prefix?: string } = {}): Hando
     {
       name: `${p}${DISPATCH_TASK_TOOL}`,
       base: DISPATCH_TASK_TOOL,
-      description: `Hand one task to another Agent (for example a Claude Code routine). Pass target_id (a handoff target this Agent is granted), a title and the instructions. The grant is the approval: the task is created and the other Agent is woken in this call. Only the task id is sent; the other Agent reads the instructions with ${p}${READ_TASK_TOOL}. Never retried: a fire_unknown task may already be running. To retry a task refused before waking, pass its task_id. Check progress with ${p}${GET_DISPATCH_TASK_TOOL}.`,
+      description: `Hand one task to another Agent (for example a Claude Code routine). Pass target (the name, slug or id of a handoff target this Agent is granted) or target_id, a title and the instructions. If target matches several, the refusal lists choices: pass one's target_id. The grant is the approval: the task is created and the other Agent is woken in this call. The wake never carries the instructions; the other Agent reads them with ${p}${READ_TASK_TOOL}. Never retried: a fire_unknown task may already be running. To retry a task refused before waking, pass its task_id. Check progress with ${p}${GET_DISPATCH_TASK_TOOL}.`,
       inputSchema: {
         type: 'object',
         properties: {
+          target: { type: 'string', description: 'Target name, slug, or id.' },
           target_id: { type: 'string', description: 'Handoff target id (uuid).' },
           title: { type: 'string', maxLength: HANDOFF_LIMITS.titleMax },
           instructions: {
@@ -57,7 +58,6 @@ export function handoffToolDefinitions(options: { prefix?: string } = {}): Hando
             description: 'Retry an approved task that was refused before waking.',
           },
         },
-        required: ['target_id'],
         additionalProperties: false,
       },
       annotations: {
@@ -145,6 +145,7 @@ export function dispatchResultView(result: DispatchCallResult): Record<string, u
     ...(result.outcome ? { outcome: result.outcome } : {}),
     ...(result.reason ? { reason: result.reason } : {}),
     ...(result.retryAfterMs !== undefined ? { retry_after_ms: result.retryAfterMs } : {}),
+    ...(result.choices ? { choices: result.choices } : {}),
     ...(result.providerSessionUrl ? { provider_session_url: result.providerSessionUrl } : {}),
   };
 }
@@ -217,9 +218,16 @@ export async function callHandoffTool(
   try {
     switch (tool) {
       case DISPATCH_TASK_TOOL: {
+        const targetId = stringArg(args, 'target_id', false);
+        const target = stringArg(args, 'target', false);
+        if (!targetId && !target) {
+          throw new HandoffError('invalid_params', 'target_id or target is required.', {
+            field: 'target_id',
+          });
+        }
         const result = await service.dispatch({
           callerAgentConnectionId: context.agent,
-          targetId: stringArg(args, 'target_id', true)!,
+          ...(targetId ? { targetId } : { target }),
           title: args.title,
           instructions: args.instructions,
           taskId: stringArg(args, 'task_id', false) ?? null,

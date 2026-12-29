@@ -62,9 +62,33 @@ Unisoul-Signature: t=<Unix seconds>,v1=<hex>
 | ------------------------------ | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dispatch_task.finished`       | A handed-off task reaches `succeeded`, `failed` or `timed_out` | `task_id`, `status`, `title`, `summary`, `pr_url`, `provider_session_url`, `target_agent_name`, `failure_reason`, `reported_at`, `profile_slug`, `profile_name` |
 | `dispatch_result_webhook.test` | Someone sends a test event                                     | Same shape, `task_id` is null                                                                                                                                   |
-| `dispatch_task.wake`           | The signed-webhook provider wakes a runner                     | `task_id`, `target_id`                                                                                                                                          |
+| `dispatch_task.wake`           | The signed-webhook provider wakes a runner                     | `task_id`, `target_id`, and optionally `target_name`, `profile_slug`                                                                                            |
 
 Payloads never carry the instructions, a fire URL, a token or a secret.
+
+### `dispatch_task.wake`
+
+Sent to a `signed_webhook` target, signed with that target's secret and with the same headers as every other event:
+
+```
+X-Unisoul-Event: dispatch_task.wake
+X-Unisoul-Delivery: <delivery id>
+X-Unisoul-Timestamp: <Unix seconds>
+X-Unisoul-Signature: sha256=<hex>
+Unisoul-Signature: t=<Unix seconds>,v1=<hex>
+```
+
+```json
+{
+  "event": "dispatch_task.wake",
+  "task_id": "6f1c1e8e-0000-4000-8000-000000000001",
+  "target_id": "0b9d5a52-0000-4000-8000-000000000002",
+  "target_name": "Cody",
+  "profile_slug": "cody"
+}
+```
+
+`event`, `task_id` and `target_id` are always there. `target_name` (the target's display name) and `profile_slug` (the Agent profile to act as, when several share one connection) are left out when the target has none, so treat a missing field and `null` the same. The runner reads the instructions with `read_task`. A wake is sent once and never retried.
 
 ## Sending
 

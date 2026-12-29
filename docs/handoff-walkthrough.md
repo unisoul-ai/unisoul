@@ -70,3 +70,37 @@ unisoul handoff report <task-id> --status succeeded --summary "Fixed the race" \
 ## A runner on your own machine
 
 Use `--provider webhook --fire-url http://localhost:<port>/wake`. `targets add` prints the target's signing secret once. The runner must be listening before you dispatch: a wake that can't be delivered leaves the task `fire_unknown`, and it is never fired again. The runner receives a signed `dispatch_task.wake` event, verifies it with the same package and the target's signing secret, and calls `read_task` and `report_result` through `unisoul mcp` with `UNISOUL_AGENT_ID` set to its target's Agent name. Unlike a cloud routine, it reads the full instructions with `read_task`.
+
+Add `--name Cody` and Claude Code can hand it work by name: `dispatch_task` takes `target` (a name, slug or id) or `target_id`.
+
+### Webhook receiver guide
+
+The wake is one `POST` with these headers and a small JSON body:
+
+```
+X-Unisoul-Event: dispatch_task.wake
+X-Unisoul-Delivery: <delivery id>
+X-Unisoul-Timestamp: <Unix seconds>
+X-Unisoul-Signature: sha256=<hex>
+Unisoul-Signature: t=<Unix seconds>,v1=<hex>
+```
+
+```json
+{
+  "event": "dispatch_task.wake",
+  "task_id": "<task id>",
+  "target_id": "<target id>",
+  "target_name": "Cody",
+  "profile_slug": "cody"
+}
+```
+
+`target_name` and `profile_slug` are left out when the target has none. The body never carries the instructions, a URL, a token or a secret.
+
+1. Verify the HMAC-SHA256 signature with `verify` from `@unisoul-ai/handoff-protocol`, as in `receiver.mjs` above, using the target's signing secret.
+2. Check the event if one URL also receives results: `dispatch_task.wake` is work to do, `dispatch_task.finished` is the result of work you handed off. The two have separate secrets, so pick the secret by `X-Unisoul-Event` before you verify.
+3. Answer 2xx at once, then start the work. A wake that times out is never sent again.
+4. Call `read_task` with the `task_id`. When `profile_slug` is set, several Agent profiles share the connection: pass it as `profile` on a server that supports profiles (hosted Unisoul). The local tools have none.
+5. Do the work, then call `report_result` once.
+
+While the task is open, the runner can't hand a task back to the Agent that woke it (`ping_loop_detected`): report the result instead. It can still hand work on to a third Agent. A code example is in the [`@unisoul-ai/handoff` README](../packages/handoff/README.md#webhook-receiver-guide).

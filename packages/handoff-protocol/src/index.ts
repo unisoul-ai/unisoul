@@ -17,7 +17,7 @@
 export const WEBHOOK_EVENT_TASK_FINISHED = 'dispatch_task.finished';
 /** A test delivery. Same payload shape; `task_id` is null. */
 export const WEBHOOK_EVENT_TEST = 'dispatch_result_webhook.test';
-/** Sent by the signed-webhook provider to wake a runner. Carries the task id only. */
+/** Sent by the signed-webhook provider to wake a runner. Carries ids and routing names only. */
 export const WEBHOOK_EVENT_TASK_WAKE = 'dispatch_task.wake';
 
 export const WEBHOOK_EVENTS = [
@@ -75,11 +75,18 @@ export interface TaskFinishedPayload {
   profile_name: string | null;
 }
 
-/** The body of `dispatch_task.wake`: the runner reads the instructions with `read_task`. */
+/**
+ * The body of `dispatch_task.wake`: the runner reads the instructions with
+ * `read_task`. Never carries the instructions, a URL, a token or a secret.
+ */
 export interface TaskWakePayload {
   event: typeof WEBHOOK_EVENT_TASK_WAKE;
   task_id: string;
   target_id: string;
+  /** The target's display name. Left out when it has none. */
+  target_name?: string | null;
+  /** The runner's Agent profile, when the target wakes one on a shared connection. */
+  profile_slug?: string | null;
 }
 
 export type WebhookPayload = TaskFinishedPayload | TaskWakePayload;

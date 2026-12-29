@@ -25,6 +25,11 @@ export interface CreateTargetInput {
   provider: HandoffProvider;
   fireUrl: string;
   name?: string | null;
+  /** Short handle a caller can name the target by. */
+  slug?: string | null;
+  /** The runner's Agent profile, when the target wakes one on a shared connection. */
+  agentProfileId?: string | null;
+  profileSlug?: string | null;
   /** Kept by stores that record people. Local stores ignore it. */
   createdByUserId?: string | null;
   now?: Date;
@@ -92,6 +97,11 @@ export interface HandoffStore {
   createTarget(input: CreateTargetInput): Promise<HandoffTarget>;
   getTarget(id: string): Promise<HandoffTarget | undefined>;
   listTargets(): Promise<HandoffTarget[]>;
+  /**
+   * Optional. The targets this Agent is granted. Without it, `HandoffService`
+   * filters `listTargets()` with `isGranted()`.
+   */
+  listTargetsGrantedTo?(granteeAgentConnectionId: string): Promise<HandoffTarget[]>;
   /** Deletes the target and its grants. Tasks keep their history with a null target. */
   deleteTarget(id: string): Promise<boolean>;
   setTargetCredentialStatus(
@@ -116,6 +126,16 @@ export interface HandoffStore {
   getTask(id: string): Promise<HandoffTask | undefined>;
   /** Newest first. */
   listTasks(options?: ListTasksOptions): Promise<HandoffTask[]>;
+  /**
+   * Optional. True when `callerAgentConnectionId` created a task that is
+   * still open (`HANDOFF_TASK_OPEN_STATUSES`) on any target run by
+   * `runnerAgentConnectionId`. `HandoffService` uses it to refuse two Agents
+   * waking each other in a loop; without it that check is skipped.
+   */
+  hasOpenTaskFromTo?(
+    callerAgentConnectionId: string,
+    runnerAgentConnectionId: string,
+  ): Promise<boolean>;
   /** `draft` -> `approved`. `approvedByUserId` is kept by stores that record people. */
   approveTask(
     id: string,

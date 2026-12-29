@@ -28,8 +28,10 @@ import {
   HANDOFF_LIMITS,
   HANDOFF_PROVIDERS,
   HANDOFF_RUN_DEADLINE_MS,
+  HANDOFF_TASK_OPEN_STATUSES,
   HandoffError,
   isTerminalStatus,
+  type GrantedTargetSummary,
   type HandoffDelivery,
   type HandoffDeliveryAttemptOutcome,
   type HandoffProvider,
@@ -52,6 +54,12 @@ export type DispatchRefusalReason =
   | 'provider_unsupported'
   | 'not_approved'
   | 'already_claimed'
+  /** `target` matches several granted targets; `choices` lists them. Pass one's id. */
+  | 'ambiguous_target'
+  /** The target wakes the caller itself. No task was created. */
+  | 'self_dispatch_not_allowed'
+  /** The target's Agent is waiting on an open task it sent this caller. No task was created. */
+  | 'ping_loop_detected'
   /** A URL policy refused the target's fire URL. Nothing was sent; the task stays approved. */
   | 'fire_url_not_allowed'
   /** Only from a store that enforces fire caps. The task stays approved; try after `retryAfterMs`. */
@@ -68,9 +76,16 @@ export interface DispatchCallResult {
   reason?: DispatchRefusalReason;
   /** With a `rate_limited_*` reason: how long until one more fire fits under the cap. */
   retryAfterMs?: number;
+  /** With `ambiguous_target`: the granted targets that matched. */
+  choices?: GrantedTargetSummary[];
   outcome?: DispatchOutcome;
   providerSessionUrl?: string | null;
 }
+
+export type ResolveTargetResult =
+  | { ok: true; target: HandoffTarget }
+  | { ok: false; reason: 'not_granted' }
+  | { ok: false; reason: 'ambiguous_target'; choices: GrantedTargetSummary[] };
 
 /**
  * A URL policy's answer. `false`, or `ok: false` with an optional problem
@@ -239,6 +254,17 @@ function optionalText(value: unknown, max: number, field: string): string | null
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/** An allowlist of fields, so a fire URL can never leak through a summary. */
+function targetSummary(target: HandoffTarget): GrantedTargetSummary {
+  return {
+    target_id: target.id,
+    name: target.name,
+    slug: target.slug ?? null,
+    provider: target.provider,
+    ...(target.profileSlug ? { profile_slug: target.profileSlug } : {}),
+  };
+}
+
 function agentId(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > HANDOFF_LIMITS.agentIdMax) {
     throw invalid(
@@ -347,6 +373,11 @@ export class HandoffService {
     provider: HandoffProvider;
     fireUrl: string;
     name?: string | null;
+    /** Short handle a caller can name the target by, for example `cody`. */
+    slug?: string | null;
+    /** The runner's Agent profile, when the target wakes one on a shared connection. */
+    agentProfileId?: string | null;
+    profileSlug?: string | null;
     token?: string;
     secret?: string;
     /** Kept by stores that record people. */
@@ -373,6 +404,13 @@ export class HandoffService {
       );
     }
     const name = optionalText(input.name, HANDOFF_LIMITS.titleMax, 'name');
+    const slug = optionalText(input.slug, HANDOFF_LIMITS.titleMax, 'slug');
+    const agentProfileId = optionalText(
+      input.agentProfileId,
+      HANDOFF_LIMITS.agentIdMax,
+      'agentProfileId',
+    );
+    const profileSlug = optionalText(input.profileSlug, HANDOFF_LIMITS.titleMax, 'profileSlug');
     let secret: string | undefined;
     let credential: string | undefined;
     let generated = false;
@@ -393,6 +431,9 @@ export class HandoffService {
       provider: input.provider,
       fireUrl: input.fireUrl,
       name,
+      ...(slug !== null ? { slug } : {}),
+      ...(agentProfileId !== null ? { agentProfileId } : {}),
+      ...(profileSlug !== null ? { profileSlug } : {}),
       ...(input.createdByUserId !== undefined ? { createdByUserId: input.createdByUserId } : {}),
       now: this.now(),
     });
@@ -447,7 +488,92 @@ export class HandoffService {
     return this.store.revoke({ targetId, granteeAgentConnectionId: agentId(grantee, 'agent') });
   }
 
+  // ------------------------------------------------------- target resolution
+
+  private async targetsGrantedTo(caller: string): Promise<HandoffTarget[]> {
+    if (this.store.listTargetsGrantedTo) return this.store.listTargetsGrantedTo(caller);
+    const granted: HandoffTarget[] = [];
+    for (const target of await this.store.listTargets()) {
+      if (await this.store.isGranted(target.id, caller)) granted.push(target);
+    }
+    return granted;
+  }
+
+  /** The targets this Agent may hand tasks to. Never a fire URL, token or secret. */
+  async listTargetsForCaller(callerAgentConnectionId: string): Promise<GrantedTargetSummary[]> {
+    const caller = agentId(callerAgentConnectionId, 'caller');
+    return (await this.targetsGrantedTo(caller)).map(targetSummary);
+  }
+
+  /**
+   * Finds a target by exact id, else slug, else name (slug and name ignore
+   * case). The first step with a match wins. Searches only the caller's
+   * granted targets, so a target it is not granted reads the same as one
+   * that does not exist.
+   */
+  async resolveTargetForCaller(
+    callerAgentConnectionId: string,
+    ref: string,
+  ): Promise<ResolveTargetResult> {
+    const caller = agentId(callerAgentConnectionId, 'caller');
+    const wanted = ref.trim();
+    if (!wanted) return { ok: false, reason: 'not_granted' };
+    const granted = await this.targetsGrantedTo(caller);
+    const folded = wanted.toLowerCase();
+    const same = (value: string | null | undefined) => value?.trim().toLowerCase() === folded;
+    const steps: ((target: HandoffTarget) => boolean)[] = [
+      (target) => target.id === wanted,
+      (target) => same(target.slug),
+      (target) => same(target.name),
+    ];
+    for (const step of steps) {
+      const matches = granted.filter(step);
+      if (matches.length === 1) return { ok: true, target: matches[0]! };
+      if (matches.length > 1) {
+        return { ok: false, reason: 'ambiguous_target', choices: matches.map(targetSummary) };
+      }
+    }
+    return { ok: false, reason: 'not_granted' };
+  }
+
   // --------------------------------------------------------------- dispatch
+
+  /**
+   * Whether the target's Agent already has an open task aimed at the caller,
+   * so waking it back would start an A <-> B loop. A chain (A -> B -> C) is
+   * fine: C has nothing open aimed at B.
+   */
+  private async isPingLoop(
+    caller: string,
+    callerProfileId: string | null,
+    target: HandoffTarget,
+  ): Promise<boolean> {
+    if (target.agentConnectionId !== caller) {
+      return (await this.store.hasOpenTaskFromTo?.(target.agentConnectionId, caller)) ?? false;
+    }
+    // Two profiles on one connection. The connection alone cannot tell a task
+    // back from another task in the same direction, so compare the profiles.
+    // A store that does not keep the sender's profile (undefined) cannot tell.
+    const runnerProfileId = target.agentProfileId ?? null;
+    for (const status of HANDOFF_TASK_OPEN_STATUSES) {
+      const open = await this.store.listTasks({
+        createdByAgentConnectionId: caller,
+        status,
+        limit: 200,
+      });
+      for (const task of open) {
+        if (task.agentProfileId !== runnerProfileId || !task.dispatchTargetId) continue;
+        const aimedAt = await this.store.getTarget(task.dispatchTargetId);
+        if (
+          aimedAt?.agentConnectionId === caller &&
+          (aimedAt.agentProfileId ?? null) === callerProfileId
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   private async refuse(
     ctx: DispatchContext | null,
@@ -483,9 +609,13 @@ export class HandoffService {
   }
 
   /**
-   * Hands a task to a target. Without `taskId`: the caller's grant is the
-   * approval, so the task is created approved and fired in this call. No
-   * grant means no task. With `taskId`: an approved task that was refused
+   * Hands a task to a target: `targetId`, or `target` with its name, slug or
+   * id (see `resolveTargetForCaller`; `targetId` wins when both are given).
+   * Without `taskId`: the caller's grant is the approval, so the task is
+   * created approved and fired in this call. No grant means no task, and
+   * neither does a target that wakes the caller itself
+   * (`self_dispatch_not_allowed`) or whose Agent has an open task aimed at
+   * the caller (`ping_loop_detected`). With `taskId`: an approved task that was refused
    * before firing is tried again; any later status is only reported back.
    *
    * `agentProfileId` and `createdByUserId` are kept on a new task by stores
@@ -493,7 +623,9 @@ export class HandoffService {
    */
   async dispatch(input: {
     callerAgentConnectionId: string;
-    targetId: string;
+    targetId?: string | null;
+    /** The target's name, slug or id. Used when `targetId` is not given. */
+    target?: string | null;
     title?: unknown;
     instructions?: unknown;
     taskId?: string | null;
@@ -509,11 +641,23 @@ export class HandoffService {
       HANDOFF_LIMITS.instructionsMax,
       'instructions',
     );
-    const target = await this.store.getTarget(input.targetId);
+    let targetId = input.targetId ?? null;
+    if (targetId === null) {
+      if (typeof input.target !== 'string' || !input.target.trim()) {
+        throw invalid('Pass target_id, or target with a name, slug or id.', 'target');
+      }
+      const resolved = await this.resolveTargetForCaller(caller, input.target);
+      if (!resolved.ok) {
+        const refused = await this.refuse(null, resolved.reason);
+        return 'choices' in resolved ? { ...refused, choices: resolved.choices } : refused;
+      }
+      targetId = resolved.target.id;
+    }
+    const target = await this.store.getTarget(targetId);
 
     if (input.taskId) {
       const task = await this.store.getTask(input.taskId);
-      const matches = task?.dispatchTargetId === input.targetId;
+      const matches = task?.dispatchTargetId === targetId;
       if (task && matches && task.status === 'approved') {
         return this.fire(task.id, caller, requestId);
       }
@@ -542,6 +686,16 @@ export class HandoffService {
       return this.refuse(ctx, 'not_granted');
     }
     ctx.granted = true;
+    const callerProfileId = input.agentProfileId ?? null;
+    if (
+      caller === target.agentConnectionId &&
+      callerProfileId === (target.agentProfileId ?? null)
+    ) {
+      return this.refuse(ctx, 'self_dispatch_not_allowed');
+    }
+    if (await this.isPingLoop(caller, callerProfileId, target)) {
+      return this.refuse(ctx, 'ping_loop_detected');
+    }
     const task = await this.store.createTask({
       dispatchTargetId: target.id,
       createdByAgentConnectionId: caller,
@@ -634,6 +788,8 @@ export class HandoffService {
               secret: token,
               taskId: task.id,
               targetId: target.id,
+              targetName: target.name,
+              profileSlug: target.profileSlug ?? null,
               fetchImpl: this.options.fetchImpl,
               timeoutMs: this.options.fireTimeoutMs,
               now,

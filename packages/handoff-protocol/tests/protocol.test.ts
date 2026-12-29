@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   WEBHOOK_EVENT_TASK_FINISHED,
+  WEBHOOK_EVENT_TASK_WAKE,
   WEBHOOK_HEADER_DELIVERY,
   WEBHOOK_HEADER_SIGNATURE,
   WEBHOOK_HEADER_STRIPE_SIGNATURE,
@@ -14,6 +15,7 @@ import {
   signedHeaders,
   timingSafeEqual,
   verify,
+  type TaskWakePayload,
 } from '../src/index.js';
 
 const NOW = new Date('2026-12-16T12:00:00Z');
@@ -285,5 +287,30 @@ describe('verify', () => {
     expect(guard.checkAndRemember('a', 2_000, 1_000)).toBe(true);
     expect(guard.checkAndRemember('a', 2_000, 1_500)).toBe(false);
     expect(guard.checkAndRemember('a', 4_000, 3_000)).toBe(true);
+  });
+});
+
+describe('dispatch_task.wake', () => {
+  const minimal: TaskWakePayload = {
+    event: WEBHOOK_EVENT_TASK_WAKE,
+    task_id: '6f1c1e8e-0000-4000-8000-000000000001',
+    target_id: 'target-1',
+  };
+  it.each<[string, TaskWakePayload]>([
+    ['minimal', minimal],
+    ['with routing metadata', { ...minimal, target_name: 'Cody', profile_slug: 'cody' }],
+    ['with null metadata', { ...minimal, target_name: null, profile_slug: null }],
+  ])('verifies a %s payload', async (_name, payload) => {
+    const rawBody = JSON.stringify(payload);
+    const headers = await signedHeaders({
+      event: WEBHOOK_EVENT_TASK_WAKE,
+      deliveryId: 'd-wake',
+      secret: SECRET,
+      rawBody,
+      now: NOW,
+    });
+    expect(
+      await verify({ secret: SECRET, rawBody, headers, now: NOW, replayGuard: false }),
+    ).toMatchObject({ ok: true, event: WEBHOOK_EVENT_TASK_WAKE, payload });
   });
 });
