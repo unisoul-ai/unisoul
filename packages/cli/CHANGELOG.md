@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.10 - 2026-12-29
+
+- Uses `@unisoul-ai/mcp-local` and `@unisoul-ai/memory` 0.3.10: `unisoul mcp` returns images and local file paths from `file_content` (see those changelogs). No other changes.
+
 ## 0.3.9 - 2026-12-27
 
 - **`unisoul tools` (#61, #62, `TOOLS-827`, `TOOLS-828`).** `unisoul tools search`, `inspect`, `run` and `usage` find and run Unisoul Tools. The six free SEO and answer engine tools run on your machine with no account; add `--local` to stay local even when `UNISOUL_API_KEY` is set. With `UNISOUL_API_KEY`, commands use the hosted Unisoul Tools API, and `usage` shows the runs counted against your key. `--json` and `--api-url` are supported.
