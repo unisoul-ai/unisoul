@@ -136,8 +136,8 @@ export function memoryActorFromClientInfo(clientInfo: unknown): MemoryActor {
 function toolResult(value: unknown, isError = false): McpToolCallResult {
   if (value instanceof ToolOutput) {
     return {
-      content: [{ type: 'text', text: value.text }],
-      structuredContent: value.structuredContent,
+      content: value.content,
+      ...(value.structuredContent ? { structuredContent: value.structuredContent } : {}),
     };
   }
   return {

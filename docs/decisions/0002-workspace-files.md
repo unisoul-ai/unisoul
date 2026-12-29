@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-26
 - Amended: 2026-12-27, [external Files and hosting details](#amendment-2026-12-27-external-files-and-hosting-details)
+- Amended: 2026-12-29, [media and Agent access](#amendment-2026-12-29-media-and-agent-access)
 
 ## Context
 
@@ -75,3 +76,43 @@ Many sources already live somewhere: a Google Drive deck, a Figma file, a folder
 An external File with only a location is never merged with another, and neither are an upload and a link that share an address.
 
 **Storage.** SQLite schema 6 rebuilds `workspace_files`: every existing row becomes an uploaded File and is otherwise unchanged, with no provider guessed for it. A backend gains one optional method, `getExternalFileByUrl`. Without it uploaded Files keep working and `linkFile` is refused.
+
+## Amendment, 2026-12-29: media and Agent access
+
+People want to see images and play video where a File is listed, and Agents could only read Files that are text. Both need rules that hosted and local consumers share, so the rules are in `@unisoul-ai/memory`. The 25 MiB limit does not change.
+
+**Which types are shown in place.** `isInlineFileType` is the one list. Everything not on it is a download, unknown types included. SVG, HTML and XHTML can run scripts on the origin that serves them, so they are never on it.
+
+| Family | Types                                                                                        |
+| ------ | -------------------------------------------------------------------------------------------- |
+| Image  | `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/avif`                           |
+| Video  | `video/mp4`, `video/webm`, `video/quicktime`, `video/ogg`                                    |
+| Audio  | `audio/mpeg`, `audio/mp4`, `audio/wav`, `audio/ogg`, `audio/webm`, `audio/aac`, `audio/flac` |
+| Other  | `application/pdf`, `text/plain`                                                              |
+
+The type is what the uploader said, and is not checked against the bytes. A host must send it with `X-Content-Type-Options: nosniff`.
+
+**Byte ranges.** Players ask for parts of a file. `parseByteRange` reads one range (RFC 9110): `bytes=start-end`, `bytes=start-` or `bytes=-suffix`.
+
+| Result          | Answer                                                                |
+| --------------- | --------------------------------------------------------------------- |
+| `ok`            | 206, `Content-Range: bytes <start>-<end>/<total>`, and `length` bytes |
+| `unsatisfiable` | 416, `Content-Range: bytes */<total>`                                 |
+| `none`          | 200 with all the bytes: no header, a malformed one, or several ranges |
+
+**What `file_content` returns.** Text and external Files are as before, and nothing is ever fetched from an external address. For other uploaded Files:
+
+- An image from the list above, up to 5 MiB, comes back as an MCP `image` block next to the JSON. The base64 is never in the JSON.
+- For anything else the server can plug in `resolveFileAccess`, which gives a way to open that one File. Without it the Agent is told the File cannot be read inline. That is a normal result, not an error.
+- An archived File gives neither an image nor a link. Its text can still be read, as before.
+
+**Access tokens.** A hosted resolver needs a URL an Agent can fetch without the person's session. `signFileAccessToken` makes a token for it:
+
+- It is HMAC-SHA256 over an audience, a workspace id, a File id and an expiry. It reads one File and grants nothing else.
+- It lasts 5 minutes by default and 10 at most. It cannot be revoked sooner, so the lifetime stays short, and the host checks at each request that the File is not archived.
+- The key is derived from the server's secret with HKDF for this use only, so a token can never pass for another signature made with that secret.
+- Signing and verifying throw when the secret is missing or empty. There is no default secret and no unsigned mode.
+- Signatures are compared in constant time, before the claims are read.
+- A token is a credential while it lasts. Neither function logs, and a host must keep tokens, and URLs that have them, out of its logs.
+
+**On a person's own machine** there is no server to fetch from and no token. The local MCP server returns the path of the stored bytes instead (`local_path` and `file_uri`). The path comes from `getFileLocalPath`, which builds it only from the workspace id and the hash, and checks the bytes first. A `BlobStore` that keeps plain files offers this with an optional `localPath`.

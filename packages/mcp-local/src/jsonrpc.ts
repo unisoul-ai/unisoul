@@ -64,10 +64,10 @@ export interface McpToolDefinition {
   _meta?: Record<string, unknown>;
 }
 
-export interface McpToolContent {
-  type: 'text';
-  text: string;
-}
+export type McpToolContent =
+  | { type: 'text'; text: string }
+  /** `data` is the image in base64. */
+  | { type: 'image'; data: string; mimeType: string };
 
 export interface McpToolCallResult {
   content: McpToolContent[];

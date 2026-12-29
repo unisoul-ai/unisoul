@@ -106,6 +106,7 @@ export {
 export {
   FILE_CITATION_ORIGINS,
   WORKSPACE_FILE_LIMITS,
+  binaryFileView,
   compareFiles,
   externalFileView,
   fileCitationMatches,
@@ -118,6 +119,7 @@ export {
   readFileText,
   recordFileView,
   workspaceFileView,
+  type FileAccessLink,
   type FileAddInput,
   type FileAddResult,
   type FileCitation,
@@ -156,7 +158,40 @@ export {
   FILE_READ_ACTION_ARGS,
   FILE_WRITE_ACTION_ARGS,
   FILE_WRITE_REQUIRED_ARGS,
+  type FileAccessResolver,
 } from './file-tools.js';
+export {
+  INLINE_AUDIO_TYPES,
+  INLINE_DOCUMENT_TYPES,
+  INLINE_IMAGE_TYPES,
+  INLINE_VIDEO_TYPES,
+  isInlineAudioType,
+  isInlineFileType,
+  isInlineImageType,
+  isInlineMediaType,
+  isInlineVideoType,
+  parseByteRange,
+  type ByteRangeResult,
+} from './file-media.js';
+export {
+  FILE_ACCESS_TOKEN_AUDIENCE,
+  FILE_ACCESS_TOKEN_LIMITS,
+  signFileAccessToken,
+  verifyFileAccessToken,
+  type FileAccessClaims,
+  type FileAccessToken,
+  type FileAccessTokenInput,
+  type FileAccessVerifyFailure,
+  type FileAccessVerifyInput,
+  type FileAccessVerifyResult,
+} from './file-tokens.js';
+export {
+  memoryToolContent,
+  toolImageContent,
+  type ToolContentBlock,
+  type ToolImageContent,
+  type ToolTextContent,
+} from './tool-content.js';
 export {
   AGENT_SCHEMA_END,
   AGENT_SCHEMA_START,

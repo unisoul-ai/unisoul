@@ -123,6 +123,10 @@ Leave out `UNISOUL_DIRECTORY_FIXTURES` to use the hosted directory. With the pub
 
 Every name comes from one table, [`src/tool-names.ts`](src/tool-names.ts). Public tool naming is still open; the current proposal is the prefix `unisoul_`. Hosted `aa__*` tools are a separate catalogue.
 
+### Reading Files
+
+`memory` with `action=file_content` returns text as text, and a PNG, JPEG, WebP, GIF or AVIF image of up to 5 MiB as an MCP `image` block after the JSON. For video, audio, PDF, larger images and other types it returns `local_path` and `file_uri`: where the bytes are in the `memory-files` folder. That file is named by its hash, without an extension, and is for reading only; changing it damages the File. Archived Files give neither an image nor a path.
+
 ### Finding a persona
 
 `list_personas` with a `query` ranks personas by plain word matching across names, descriptions, missions, skill names, knowledge titles and sources. A word the person wrote as a name ("Postiz") counts double. No model is involved, so the same query gives the same answer.

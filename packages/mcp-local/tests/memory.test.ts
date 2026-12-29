@@ -1,9 +1,18 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { InMemoryMemoryStore, SqliteMemoryStore } from '@unisoul-ai/memory';
+import { InMemoryMemoryStore, SqliteMemoryStore, WORKSPACE_FILE_LIMITS } from '@unisoul-ai/memory';
 import {
   createLocalMcpServer,
   memoryActorFromClientInfo,
@@ -288,6 +297,61 @@ describe('memory tools', () => {
       data: { error: { code: 'validation_failed' } },
     });
     await second.close();
+  });
+
+  it('returns an image as a block, and the local path of other Files', async () => {
+    const session = await startSession();
+    const add = async (filename: string, mimeType: string, bytes: Uint8Array) => {
+      const added = await session.call(T.memoryWrite, {
+        action: 'add_file',
+        filename,
+        mime_type: mimeType,
+        content_base64: Buffer.from(bytes).toString('base64'),
+      });
+      return added.data.file as { id: string; sha256: string };
+    };
+    const read = async (id: string) => {
+      const { result } = await session.request('tools/call', {
+        name: T.memory,
+        arguments: { action: 'file_content', file_id: id },
+      });
+      const content = result!.content as Array<Record<string, string>>;
+      return { result: result!, content, data: JSON.parse(content[0]!.text!) };
+    };
+
+    const pixels = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0xff]);
+    const image = await add('a.png', 'image/png', pixels);
+    const shown = await read(image.id);
+    expect(shown.data).toMatchObject({ content_available: true, file: { id: image.id } });
+    expect(shown.content.slice(1)).toEqual([
+      { type: 'image', data: Buffer.from(pixels).toString('base64'), mimeType: 'image/png' },
+    ]);
+    expect(shown.result).not.toHaveProperty('structuredContent');
+    expect(shown.result).not.toHaveProperty('isError');
+
+    const large = new Uint8Array(WORKSPACE_FILE_LIMITS.inlineImageBytesMax + 1).fill(255);
+    for (const [name, type, bytes] of [
+      ['a.mp4', 'video/mp4', Uint8Array.from([0, 255])],
+      ['large.png', 'image/png', large],
+    ] as const) {
+      const file = await add(name, type, bytes);
+      const { content, data } = await read(file.id);
+      expect(content).toHaveLength(1);
+      expect(data).toMatchObject({ content_available: false, single_file: true });
+      expect(data.local_path.startsWith(join(session.home, 'memory-files'))).toBe(true);
+      expect(data.file_uri).toBe(pathToFileURL(data.local_path).href);
+      expect(readFileSync(data.local_path).equals(bytes)).toBe(true);
+
+      await session.call(T.memoryWrite, {
+        action: 'archive_file',
+        file_id: file.id,
+        reason: 'Old',
+      });
+      const archived = await read(file.id);
+      expect(archived.data).toMatchObject({ content_available: false });
+      expect(archived.data).not.toHaveProperty('local_path');
+    }
+    await session.close();
   });
 
   it('links records to the web when UNISOUL_MEMORY_WEB_URL is set', async () => {

@@ -30,6 +30,11 @@ export interface BlobStore {
   get(ref: BlobRef): Awaitable<Uint8Array | null>;
   has(ref: BlobRef): Awaitable<boolean>;
   /**
+   * Where the blob is on this machine, or null when there is no such blob. Only for
+   * a store that keeps each blob as a plain local file.
+   */
+  localPath?(ref: BlobRef): Awaitable<string | null>;
+  /**
    * Remove a blob. A missing one is not an error. The engine never calls this:
    * archiving a File keeps its bytes. It is for a host's own clean-up, which must
    * first check that no File row in the workspace, archived included, has the
@@ -129,6 +134,10 @@ export class LocalBlobStore implements BlobStore {
   /** Where a blob is on disk, whether or not it exists. */
   pathOf(ref: BlobRef): string {
     return join(this.folder(ref), ref.sha256);
+  }
+
+  async localPath(ref: BlobRef): Promise<string | null> {
+    return (await this.has(ref)) ? this.pathOf(ref) : null;
   }
 
   private assertWritable(): void {

@@ -246,6 +246,7 @@ await memory.listFileCitations(file.id); // the records that cite a File
 | `linkFile`                             | Adds an external File from a `sourceUrl`, a `hostLocation` or both. An address the workspace already links to returns that File, with `created: false`. `mimeType` is optional.                                                            |
 | `getFile`, `getFileContent`            | The details; the bytes, checked against the hash. Missing or damaged content fails with `file_content_unavailable`, and adding the original again repairs it. An external File fails with `file_external`, and `details` says where it is. |
 | `getFileText`                          | Part of a text File (`text/*`, JSON, XML, YAML) as a string, with `offset` and `maxChars`. Bytes that are not UTF-8 read as U+FFFD, with `lossy: true`.                                                                                    |
+| `getFileLocalPath`                     | The path of an uploaded File's bytes on this machine, checked against the hash, for reading only. `null` when the blob store does not keep local files. Optional on `MemoryStore`.                                                         |
 | `listFiles`                            | Newest first, by page. `query` matches the filename, title, summary, source URL, hosting details and tags, not the content. Filters: `tag`, `mimeType` (`text/csv` or `image/*`), `storageKind`, `hostProvider` and `includeArchived`.     |
 | `archiveFile`, `unarchiveFile`         | Hide a File from lists, and bring it back. Its content and citations stay.                                                                                                                                                                 |
 | `citeFile`, `unciteFile`               | Add or soft-remove a citation, from any type of record. Neither the File nor the record's revision changes.                                                                                                                                |
@@ -370,7 +371,41 @@ New arguments: `aliases` on create and in an update's `patch`; `key` (projects),
 
 `add_file` without content, but with `source_url` or `host_location`, does the same as `link_file`. For an external File, `file_content` returns `content_available: false` with `source_url`, `host_provider`, `host_location`, `external_id` and a `message` instead of `text`.
 
+For an uploaded File, `file_content` returns:
+
+| File                                                                                    | Result                                                                                                                                       |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text, Markdown, CSV, JSON, XML, YAML, SVG                                               | `text`, `offset`, `total_chars`, `next_offset`, `lossy`                                                                                      |
+| PNG, JPEG, WebP, GIF or AVIF, up to 5 MiB (`WORKSPACE_FILE_LIMITS.inlineImageBytesMax`) | `content_available: true`, and the image in the result's `images`                                                                            |
+| Video, audio, PDF, a larger image or any other type                                     | `content_available: false`, a `message`, and what `resolveFileAccess` gives: `download_url` and `expires_at`, or `local_path` and `file_uri` |
+| Anything but text, when the File is archived                                            | `content_available: false` and a `message`. No image and no link                                                                             |
+
 They do not run inside `batch`.
+
+### Serving Files
+
+`callMemoryTool` keeps an image out of `payload`. `memoryToolContent` builds the MCP `content` array, with the payload as text and then the image:
+
+```ts
+const result = await callMemoryTool(store, 'read', args, {
+  workspaceId,
+  files: true,
+  resolveFileAccess: (file) => {
+    const { token, expiresAt } = signFileAccessToken({
+      secret: process.env.FILE_TOKEN_SECRET ?? '', // throws when it is empty
+      workspaceId: file.workspaceId,
+      fileId: file.id,
+    });
+    const downloadUrl = `https://files.example.com/files/${file.id}?token=${token}`;
+    return { kind: 'url', downloadUrl, expiresAt };
+  },
+});
+if (result.ok) return { content: memoryToolContent(result) };
+```
+
+- `signFileAccessToken` and `verifyFileAccessToken` make a token that reads one File. It is bound to an audience, a workspace, a File and an expiry: 5 minutes by default, 10 at most. **Never log a token or a URL that has one.** Verifying does not look the File up, so refuse one that was archived since.
+- `isInlineFileType` says which types may be sent with `Content-Disposition: inline`: the images above, common video and audio, PDF and plain text. Send everything else, SVG and HTML included, as a download, and always send `X-Content-Type-Options: nosniff`. `isInlineImageType`, `isInlineVideoType`, `isInlineAudioType` and `isInlineMediaType` are narrower.
+- `parseByteRange(header, totalSize)` reads a `Range` header, which players need for seeking. `ok` is a 206, `unsatisfiable` a 416, both with their `contentRange`; `none` is a 200 with all the bytes.
 
 ### Graph and lint actions
 

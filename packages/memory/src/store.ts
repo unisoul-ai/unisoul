@@ -495,6 +495,10 @@ export class LocalMemoryStore implements MemoryStore {
     return this.run(() => this.engine.getFileContent(this.ws(scope), id));
   }
 
+  getFileLocalPath(id: string, scope?: MemoryScope): Promise<string | null> {
+    return this.run(() => this.engine.getFileLocalPath(this.ws(scope), id));
+  }
+
   getFileText(id: string, options?: FileTextOptions, scope?: MemoryScope): Promise<FileText> {
     return this.run(() => this.engine.getFileText(this.ws(scope), id, options));
   }
