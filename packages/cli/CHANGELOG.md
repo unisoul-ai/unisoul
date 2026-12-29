@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 - 2026-12-29
+
+- **Handoff refusals (#66).** `unisoul handoff dispatch` suggests granting the sender only when the refusal is `not_granted`.
+- Uses `@unisoul-ai/handoff` and `@unisoul-ai/mcp-local` 0.3.11: `dispatch_task` in `unisoul mcp` takes a target by name (see those changelogs). `handoff.db` is upgraded when it is opened, and older `unisoul` versions then refuse to open it.
+
 ## 0.3.10 - 2026-12-29
 
 - Uses `@unisoul-ai/mcp-local` and `@unisoul-ai/memory` 0.3.10: `unisoul mcp` returns images and local file paths from `file_content` (see those changelogs). No other changes.

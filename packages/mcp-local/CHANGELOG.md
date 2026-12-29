@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 - 2026-12-29
+
+- **Hand off by name (#66).** `dispatch_task` takes `target` (a name, slug or id) as well as `target_id`, and refuses a dispatch that would wake the caller itself or start a loop between two Agents.
+- Uses `@unisoul-ai/handoff` 0.3.11 (see that changelog). It upgrades `handoff.db`, which older versions then refuse to open.
+
 ## 0.3.10 - 2026-12-29
 
 - **Images and local paths from `file_content` (#64).** `memory` with `action=file_content` returns a PNG, JPEG, WebP, GIF or AVIF image of up to 5 MiB as an MCP `image` block after the JSON text, without `structuredContent`. For video, audio, PDF, larger images and other types it returns `local_path` and `file_uri`, so the Agent can open the stored bytes itself; they are for reading only. Archived Files give neither.

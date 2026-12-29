@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.11 - 2026-12-29
+
+- **Name a target (#66).** `dispatch()` and the `dispatch_task` tool take `target` (a name, slug or id) as well as `target_id`. An exact id wins, then a slug, then a name; slugs and names ignore case. Only the caller's granted targets are searched, so any other target is refused as `not_granted`. Several matches are refused with `ambiguous_target` and `choices`, which never include a URL or secret. New `listTargetsForCaller` and `resolveTargetForCaller` on `HandoffService`.
+- **Behaviour change: loop protection (#66).** A new dispatch is refused, before a task is created, with `self_dispatch_not_allowed` (the target wakes the caller itself: same Agent and same profile) or `ping_loop_detected` (the target's Agent has an open task aimed at the caller). A chain from A to B to C still works. The local stores do not detect loops between two profiles on one connection.
+- **Richer wake payload (#66).** A signed webhook wake carries `target_name` and `profile_slug` when the target has them. The README has a webhook receiver guide.
+- **Targets and stores (#66).** Targets and `addTarget` gain optional `slug`, `agentProfileId` and `profileSlug`. `HandoffStore` gains optional `listTargetsGrantedTo` and `hasOpenTaskFromTo`, so existing stores still compile; without `hasOpenTaskFromTo`, the loop check between two Agents is skipped.
+- **SQLite schema 2 (#66).** An existing `handoff.db` gains three nullable columns when it is opened. After that, `unisoul` 0.3.10 and older refuse to open it, so upgrade every install that shares the file.
+
 ## 0.3.10 - 2026-12-29
 
 - No changes. Released with the other `@unisoul-ai` packages.

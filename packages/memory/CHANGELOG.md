@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.11 - 2026-12-29
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.10 - 2026-12-29
 
 - **Images and links from `file_content` (#64).** `file_content` returns a PNG, JPEG, WebP, GIF or AVIF image of up to 5 MiB in a new `images` field of the tool result, outside the JSON payload. For video, audio, PDF, larger images and other types, the new optional `resolveFileAccess` lets a server offer an expiring `download_url` with `expires_at`, or a `local_path` with `file_uri`. Archived Files get neither. Text and external Files read as before.
