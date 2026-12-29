@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.10 - 2026-12-29
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.9 - 2026-12-27
 
 - **First public release (#61, #62, `TOOLS-827`, `TOOLS-828`).** A declarative tool catalog (`createToolRegistry`, `searchTools`, `inspectTool`) and `runToolLocal` for running tools on your own machine.

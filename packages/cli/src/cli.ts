@@ -34,7 +34,7 @@ import { cmdSchema } from './schema.js';
 import { cmdTools } from './tools.js';
 import { UsageError } from './usage.js';
 
-export const CLI_VERSION = '0.3.9';
+export const CLI_VERSION = '0.3.10';
 
 export interface CliIo {
   stdout: (text: string) => void;

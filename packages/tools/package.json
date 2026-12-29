@@ -1,6 +1,6 @@
 {
   "name": "@unisoul-ai/tools",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "type": "module",
   "description": "Unisoul Core Tools: a declarative tool catalog, an SSRF-safe fetcher and free SEO and AEO audit tools that run on your own machine.",
   "license": "Apache-2.0",

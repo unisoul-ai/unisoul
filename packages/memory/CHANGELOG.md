@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.10 - 2026-12-29
+
+- **Images and links from `file_content` (#64).** `file_content` returns a PNG, JPEG, WebP, GIF or AVIF image of up to 5 MiB in a new `images` field of the tool result, outside the JSON payload. For video, audio, PDF, larger images and other types, the new optional `resolveFileAccess` lets a server offer an expiring `download_url` with `expires_at`, or a `local_path` with `file_uri`. Archived Files get neither. Text and external Files read as before.
+- **Behaviour change (#64).** `file_content` on an uploaded File that is not text used to fail with `validation_failed`. It is now a normal result.
+- **`memoryToolContent` (#64).** Builds the MCP `content` array for a result: the JSON text, then any images. A server that sends only `payload` drops the image.
+- **Safe inline types (#64).** `isInlineFileType`, `isInlineMediaType`, `isInlineImageType`, `isInlineVideoType` and `isInlineAudioType` say which types a browser may show in place. SVG, HTML, XHTML and unknown types must be downloads. The declared type is not checked against the bytes, so send `X-Content-Type-Options: nosniff`.
+- **HTTP byte ranges (#64).** `parseByteRange` reads a `Range` header with one range and returns `ok` (206), `unsatisfiable` (416) or `none` (200).
+- **File access tokens (#64).** `signFileAccessToken` and `verifyFileAccessToken` make and check HMAC-SHA256 signed tokens bound to an audience, workspace, File and expiry. They last 5 minutes by default and 10 at most. Both functions throw without a secret.
+- **Local paths (#64).** New `getFileLocalPath` returns where a File's bytes are on this machine, after checking their hash. It is optional on `FileStore`, as is `localPath` on `BlobStore`, so existing implementations still compile.
+
 ## 0.3.9 - 2026-12-27
 
 - No changes. Released with the other `@unisoul-ai` packages.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.10 - 2026-12-29
+
+- **Images and local paths from `file_content` (#64).** `memory` with `action=file_content` returns a PNG, JPEG, WebP, GIF or AVIF image of up to 5 MiB as an MCP `image` block after the JSON text, without `structuredContent`. For video, audio, PDF, larger images and other types it returns `local_path` and `file_uri`, so the Agent can open the stored bytes itself; they are for reading only. Archived Files give neither.
+- Uses `@unisoul-ai/memory` 0.3.10 (see that changelog).
+
 ## 0.3.9 - 2026-12-27
 
 - **`tools_search`, `tools_inspect` and `tools_run` (#61, #62, `TOOLS-827`, `TOOLS-828`).** The local MCP server offers three fixed tools over the Unisoul Tools catalog, each with an optional `local` argument. Search and inspect never need a key. Free SEO and answer engine tools run on this machine; hosted tools need `UNISOUL_API_KEY`.
