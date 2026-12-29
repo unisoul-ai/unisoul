@@ -21,6 +21,7 @@ import type {
 } from './store.js';
 import {
   HANDOFF_DELIVERY_LEASE_MS,
+  HANDOFF_TASK_OPEN_STATUSES,
   HandoffError,
   LOCAL_WORKSPACE_ID,
   isOpenStatus,
@@ -88,6 +89,9 @@ export class LocalHandoffStore implements HandoffStore {
         provider: input.provider,
         fireUrl: input.fireUrl,
         name: input.name ?? null,
+        slug: input.slug ?? null,
+        agentProfileId: input.agentProfileId ?? null,
+        profileSlug: input.profileSlug ?? null,
         credentialStatus: 'active',
         createdAt: now,
         updatedAt: now,
@@ -103,6 +107,14 @@ export class LocalHandoffStore implements HandoffStore {
 
   listTargets(): Promise<HandoffTarget[]> {
     return this.run((backend) => backend.listTargets());
+  }
+
+  listTargetsGrantedTo(granteeAgentConnectionId: string): Promise<HandoffTarget[]> {
+    return this.run((backend) =>
+      backend
+        .listTargets()
+        .filter((target) => backend.getGrant(target.id, granteeAgentConnectionId)),
+    );
   }
 
   deleteTarget(id: string): Promise<boolean> {
@@ -201,6 +213,28 @@ export class LocalHandoffStore implements HandoffStore {
 
   listTasks(options: ListTasksOptions = {}): Promise<HandoffTask[]> {
     return this.run((backend) => backend.listTasks(options));
+  }
+
+  hasOpenTaskFromTo(
+    callerAgentConnectionId: string,
+    runnerAgentConnectionId: string,
+  ): Promise<boolean> {
+    return this.run((backend) =>
+      backend
+        .listTargets()
+        .filter((target) => target.agentConnectionId === runnerAgentConnectionId)
+        .some((target) =>
+          HANDOFF_TASK_OPEN_STATUSES.some(
+            (status) =>
+              backend.listTasks({
+                createdByAgentConnectionId: callerAgentConnectionId,
+                dispatchTargetId: target.id,
+                status,
+                limit: 1,
+              }).length > 0,
+          ),
+        ),
+    );
   }
 
   /** `approvedByUserId` is not kept locally. */

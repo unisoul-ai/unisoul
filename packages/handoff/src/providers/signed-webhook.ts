@@ -1,7 +1,8 @@
 /**
  * Wakes a runner with a signed webhook: one POST of `dispatch_task.wake`
- * (`{ event, task_id, target_id }`), signed with the target's secret in the
- * same scheme as result webhooks. The runner verifies it with
+ * (`{ event, task_id, target_id }`, plus `target_name` and `profile_slug` when
+ * the target has them), signed with the target's secret in the same scheme as
+ * result webhooks. The runner verifies it with
  * `@unisoul-ai/handoff-protocol` and reads the instructions with `read_task`.
  *
  * Same rules as the routine provider: the URL is checked before the request,
@@ -28,6 +29,8 @@ export async function fireSignedWebhook(input: {
   secret: string;
   taskId: string;
   targetId: string;
+  targetName?: string | null;
+  profileSlug?: string | null;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: Date;
@@ -39,6 +42,8 @@ export async function fireSignedWebhook(input: {
     event: WEBHOOK_EVENT_TASK_WAKE,
     task_id: input.taskId,
     target_id: input.targetId,
+    ...(input.targetName ? { target_name: input.targetName } : {}),
+    ...(input.profileSlug ? { profile_slug: input.profileSlug } : {}),
   };
   const rawBody = JSON.stringify(payload);
   const headers = await signedHeaders({

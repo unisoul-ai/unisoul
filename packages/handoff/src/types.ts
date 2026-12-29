@@ -83,6 +83,12 @@ export interface HandoffTarget {
   fireUrl: string;
   /** Optional display name for the runner. */
   name: string | null;
+  /** Optional short handle a caller can name the target by, for example `cody`. */
+  slug?: string | null;
+  /** The runner's Agent profile (a named bot under one Agent), when the target wakes one. */
+  agentProfileId?: string | null;
+  /** That profile's slug, sent to the runner as `profile_slug` in the wake payload. */
+  profileSlug?: string | null;
   credentialStatus: HandoffCredentialStatus;
   /**
    * The person who added the target, when the store records people (a
@@ -91,6 +97,19 @@ export interface HandoffTarget {
   createdByUserId?: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * What a caller may see of a target it is granted: enough to name it, never
+ * its fire URL, token or secret.
+ */
+export interface GrantedTargetSummary {
+  target_id: string;
+  name: string | null;
+  slug: string | null;
+  provider: HandoffProvider;
+  /** Left out when the target has no Agent profile. */
+  profile_slug?: string | null;
 }
 
 /** A standing approval: this Agent may hand tasks to this target. Deny by default. */

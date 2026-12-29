@@ -23,7 +23,7 @@ import {
 } from './types.js';
 
 /** Schema version stored in `PRAGMA user_version`. */
-export const HANDOFF_SQLITE_SCHEMA_VERSION = 1;
+export const HANDOFF_SQLITE_SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS dispatch_targets (
@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS dispatch_targets (
   provider TEXT NOT NULL CHECK (provider IN ('claude_code_routine', 'signed_webhook')),
   fire_url TEXT NOT NULL,
   name TEXT,
+  slug TEXT,
+  agent_profile_id TEXT,
+  profile_slug TEXT,
   credential_status TEXT NOT NULL DEFAULT 'active'
     CHECK (credential_status IN ('active', 'reauth_required', 'revoked')),
   created_at TEXT NOT NULL,
@@ -119,6 +122,13 @@ CREATE INDEX IF NOT EXISTS dispatch_result_webhook_deliveries_due_idx
   ON dispatch_result_webhook_deliveries (next_attempt_at) WHERE status = 'pending';
 `;
 
+/** Columns added after version 1. `CREATE TABLE IF NOT EXISTS` leaves an older table as it was. */
+const ADDED_COLUMNS: readonly [table: string, column: string][] = [
+  ['dispatch_targets', 'slug'],
+  ['dispatch_targets', 'agent_profile_id'],
+  ['dispatch_targets', 'profile_slug'],
+];
+
 type Row = Record<string, unknown>;
 type Kind = 'text' | 'date' | 'int' | 'json';
 type Columns = Record<string, [column: string, kind: Kind]>;
@@ -130,6 +140,9 @@ const TARGET: Columns = {
   provider: ['provider', 'text'],
   fireUrl: ['fire_url', 'text'],
   name: ['name', 'text'],
+  slug: ['slug', 'text'],
+  agentProfileId: ['agent_profile_id', 'text'],
+  profileSlug: ['profile_slug', 'text'],
   credentialStatus: ['credential_status', 'text'],
   createdAt: ['created_at', 'date'],
   updatedAt: ['updated_at', 'date'],
@@ -323,6 +336,14 @@ export class SqliteHandoffBackend implements HandoffBackend {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.exec(SCHEMA);
+        // Checked per column, so this is safe on a new file and when another
+        // process migrated the file while this one waited for the lock.
+        for (const [table, column] of ADDED_COLUMNS) {
+          const existing = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+          if (!existing.some((row) => row.name === column)) {
+            this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+          }
+        }
         this.db.exec(`PRAGMA user_version = ${HANDOFF_SQLITE_SCHEMA_VERSION}`);
         this.db.exec('COMMIT');
       } catch (error) {

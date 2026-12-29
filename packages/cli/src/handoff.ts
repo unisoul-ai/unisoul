@@ -311,7 +311,7 @@ export async function cmdHandoff(
         await settle(service);
         const text = result.taskId
           ? `Task ${result.taskId}: ${result.status}${result.fired ? ` (fired: ${result.outcome})` : ''}${result.reason ? ` (refused: ${result.reason})` : ''}\n`
-          : `Refused: ${result.reason}. Grant the sender first: unisoul handoff grants add ${targetId} ${values.as ?? CLI_HANDOFF_AGENT}\n`;
+          : `Refused: ${result.reason}.${result.reason === 'not_granted' ? ` Grant the sender first: unisoul handoff grants add ${targetId} ${values.as ?? CLI_HANDOFF_AGENT}` : ''}\n`;
         print(io, values, result, text);
         return result.fired || result.status === 'approved' ? 0 : 1;
       }
