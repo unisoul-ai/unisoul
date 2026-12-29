@@ -5,6 +5,7 @@
  * This module has the types, the pure rules and the tool views. The engine runs
  * the writes, and a BlobStore keeps the bytes.
  */
+import { pathToFileURL } from 'node:url';
 import { containsSecret } from '@unisoul-ai/knowledge';
 import {
   FILE_STORAGE_KINDS,
@@ -38,6 +39,8 @@ export const WORKSPACE_FILE_LIMITS = {
   /** Characters of text in one read. */
   textDefault: 20_000,
   textMax: 100_000,
+  /** 5 MiB. The largest image `file_content` returns as an image block. */
+  inlineImageBytesMax: 5 * 1024 * 1024,
   /** Citations returned for one File. */
   citationsMax: 500,
 } as const;
@@ -279,6 +282,12 @@ export interface FileStore {
   getFile(id: string, scope?: MemoryScope): Promise<WorkspaceFile>;
   /** The bytes, checked against the File's hash. An external File fails with `file_external`. */
   getFileContent(id: string, scope?: MemoryScope): Promise<FileContent>;
+  /**
+   * The path of an uploaded File's bytes on this machine, for a store that keeps
+   * them as local files. Null for any other store. The bytes are checked first,
+   * as in `getFileContent`. The path is for reading: nothing may write to it.
+   */
+  getFileLocalPath?(id: string, scope?: MemoryScope): Promise<string | null>;
   /** Part of a text File (`isTextMimeType`) as a string. Refused for other types. */
   getFileText(id: string, options?: FileTextOptions, scope?: MemoryScope): Promise<FileText>;
   /** Files, newest first. */
@@ -660,6 +669,47 @@ export function externalFileView(file: WorkspaceFile): Record<string, unknown> {
   };
 }
 
+/**
+ * How to open one File outside a tool result: a link that expires and reads only
+ * that File, or the path of its bytes on this machine.
+ */
+export type FileAccessLink =
+  { kind: 'url'; downloadUrl: string; expiresAt: Date } | { kind: 'local'; path: string };
+
+/** An uploaded File that is not text, for an Agent that asked for its content. */
+export function binaryFileView(
+  file: WorkspaceFile,
+  access: FileAccessLink | null,
+): Record<string, unknown> {
+  const what = `This File is ${file.mimeType}, which cannot be returned inline.`;
+  const view = { content_available: false, storage_kind: file.storageKind };
+  if (file.archivedAt !== null) {
+    return {
+      ...view,
+      message: 'This File is archived, so its content is not offered. Unarchive it to read it.',
+    };
+  }
+  if (!access) {
+    return { ...view, message: `${what} This server has no link to offer for it.` };
+  }
+  if (access.kind === 'local') {
+    return {
+      ...view,
+      local_path: access.path,
+      file_uri: pathToFileURL(access.path).href,
+      single_file: true,
+      message: `${what} Its bytes are on this machine at local_path, without a file extension. Read them there and never change them; copy the file to work on it.`,
+    };
+  }
+  return {
+    ...view,
+    download_url: access.downloadUrl,
+    expires_at: access.expiresAt.toISOString(),
+    single_file: true,
+    message: `${what} Fetch it from download_url before expires_at. Anyone with the link can read this one File until then, so do not share or store it; call file_content again for a new one.`,
+  };
+}
+
 const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
 
 /** A File as tools return it (snake_case). */
@@ -678,7 +728,7 @@ export function workspaceFileView(file: WorkspaceFile): Record<string, unknown> 
     host_location: file.hostLocation,
     external_id: file.externalId,
     tags: file.tags,
-    // Whether `file_content` can read it, so never for an external File.
+    // Whether `file_content` returns it as text, so never for an external File.
     is_text: file.storageKind === 'uploaded' && isTextMimeType(file.mimeType),
     created_at: iso(file.createdAt),
     created_by_name: file.createdByName,

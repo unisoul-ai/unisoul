@@ -14,7 +14,9 @@ import {
   fileWriteDescription,
   runFileRead,
   runFileWrite,
+  type FileAccessResolver,
 } from './file-tools.js';
+import type { ToolImageContent } from './tool-content.js';
 import { recordFileView } from './files.js';
 import { hasUnlinkedKnowledge, listActiveWork, listKnowledgeHubs } from './hubs.js';
 import { backlinksView, graphView, neighboursView, pathView } from './graph.js';
@@ -671,7 +673,13 @@ export interface MemoryToolErrorBody {
 }
 
 export type MemoryToolResult =
-  { ok: true; payload: Record<string, unknown> } | { ok: false; error: MemoryToolErrorBody };
+  | {
+      ok: true;
+      payload: Record<string, unknown>;
+      /** Images to send as blocks of their own. `memoryToolContent` builds the MCP `content`. */
+      images?: ToolImageContent[];
+    }
+  | { ok: false; error: MemoryToolErrorBody };
 
 export interface MemoryToolContext extends MemoryWriteContext {
   /** The actor recorded on writes. Defaults to the store's default actor. */
@@ -680,6 +688,13 @@ export interface MemoryToolContext extends MemoryWriteContext {
   names?: MemoryToolNames;
   /** Answer the File actions. The same flag as for `memoryToolDefinitions`. Default false. */
   files?: boolean;
+  /**
+   * How an Agent can open a File that `file_content` cannot return, such as a
+   * video: a link that expires, or a local path. Called only for an uploaded File
+   * of the caller's workspace that is not archived. Without it, or when it returns
+   * null, the Agent is told the File cannot be read inline.
+   */
+  resolveFileAccess?: FileAccessResolver;
 }
 
 /** Error details safe for the Agent, with a current record in tool shape. */
@@ -1501,7 +1516,10 @@ export async function callMemoryTool(
       if (Object.hasOwn(fileTable, action)) {
         const scope =
           context.workspaceId === undefined ? undefined : { workspaceId: context.workspaceId };
-        return { ok: true, payload: await runFileRead(store, action, args, scope) };
+        return {
+          ok: true,
+          ...(await runFileRead(store, action, args, scope, context.resolveFileAccess)),
+        };
       }
       return { ok: true, payload: await runRead(store, action, args, context) };
     }

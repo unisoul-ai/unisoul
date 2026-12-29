@@ -2393,6 +2393,18 @@ export class MemoryEngine {
     });
   }
 
+  /** Null when the blob store does not keep blobs as local files. */
+  async getFileLocalPath(workspaceId: string, id: string): Promise<string | null> {
+    return this.op(async () => {
+      if (!this.blobStorage().localPath) {
+        this.uploadedHash(await this.getFile(workspaceId, id));
+        return null;
+      }
+      const { file } = await this.getFileContent(workspaceId, id);
+      return this.blobStorage().localPath!({ workspaceId, sha256: file.sha256! });
+    });
+  }
+
   async getFileText(
     workspaceId: string,
     id: string,

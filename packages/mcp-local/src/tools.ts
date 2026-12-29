@@ -25,6 +25,7 @@ import {
 } from '@unisoul-ai/engine';
 import {
   callMemoryTool,
+  memoryToolContent,
   memoryToolDefinitions,
   memoryToolNames,
   type MemoryActor,
@@ -45,6 +46,7 @@ import { ToolError } from './errors.js';
 import { buildAdoptionReceipt } from './receipt.js';
 import { sprintViewTool } from './sprint-view.js';
 import { TOOL_NAME_PREFIX, TOOL_NAMES, type ToolKey } from './tool-names.js';
+import { ToolOutput } from './tool-output.js';
 
 export const SERVER_USER_AGENT = 'unisoul-mcp-local/0.0.0';
 
@@ -879,15 +881,21 @@ for (const definition of memoryToolDefinitions({ prefix: TOOL_NAME_PREFIX, files
       annotations: definition.annotations,
     },
     async run(args, context) {
-      const result = await callMemoryTool(context.memory(), kind, args.raw(), {
+      const store = context.memory();
+      const result = await callMemoryTool(store, kind, args.raw(), {
         actor: context.memoryActor(),
         names: memoryNames,
         files: true,
+        // The Agent is on this machine too, so it opens the stored file itself.
+        resolveFileAccess: async (file) => {
+          const path = await store.getFileLocalPath?.(file.id, { workspaceId: file.workspaceId });
+          return path ? { kind: 'local', path } : null;
+        },
       });
       if (!result.ok) {
         throw new ToolError(result.error.code, result.error.message, result.error.details);
       }
-      return result.payload;
+      return result.images ? new ToolOutput(memoryToolContent(result)) : result.payload;
     },
   });
 }
