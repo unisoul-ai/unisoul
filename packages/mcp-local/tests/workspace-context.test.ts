@@ -48,6 +48,9 @@ describe('workspace context resource', () => {
       capabilities: {},
     });
     expect(init.result?.instructions).toContain(URI);
+    expect(init.result?.instructions).toContain(
+      'default for plans, tasks, sprints, specs and docs, unless the user asks',
+    );
     await session.close();
   });
 

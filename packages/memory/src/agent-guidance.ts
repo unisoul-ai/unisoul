@@ -1,6 +1,6 @@
 /**
- * The workspace rules Agents are given, in one place: when to read Knowledge,
- * when to update Projects and what to write back. The server instructions, the
+ * The workspace rules Agents are given, in one place: what belongs in Unisoul,
+ * when to read Knowledge, when to update Projects and what to write back. The server instructions, the
  * workspace context document, the tool descriptions, the write hint and the
  * `unisoul schema` block are all built here, so they cannot drift apart.
  *
@@ -63,26 +63,28 @@ function resolve(options: AgentGuidanceOptions) {
 }
 
 /**
- * The lead block, about 450 characters. Put it first in a server's
- * instructions: hosts cut long instructions, and Agents weigh the start most.
+ * The lead block, at most 512 characters with the hosted tool names. Put it
+ * first in a server's instructions: hosts cut long instructions, and Agents
+ * weigh the start most. `agentRules` has the detail behind each sentence.
  */
 export function agentLeadBlock(options: AgentGuidanceOptions = {}): string {
   const { readTool, files } = resolve(options);
   return [
     `Unisoul workspace = Knowledge + Projects ${files ? '+ Files' : '(+ Files)'}.`,
-    `Knowledge: the workspace's Knowledge Hubs and wiki notes; read the hubs (${readTool} action=hubs) at session start and before company, product, brand or planning work.`,
-    'Projects: find the project/task before starting work and update its status as you go.',
-    'Write back without being asked: progress on the task, durable decisions (type=decision), and lasting findings as Knowledge notes linked to the hub.',
+    'It is the default for plans, tasks, sprints, specs and docs, unless the user asks for another app or files.',
+    `Knowledge: read the hubs (${readTool} action=hubs) at session start and before planning, tasks or questions about the user's work, company or product.`,
+    'Projects: find and update the existing project/task before creating one.',
+    'Write back unasked: progress, decisions (type=decision), lasting findings as notes linked to a hub. Reply with the Unisoul link.',
   ].join(' ');
 }
 
 /**
- * The lead in at most 190 characters (with the hosted tool names), for hosts
+ * The lead in at most 325 characters (with the hosted tool names), for hosts
  * that only keep the first 512 characters and need another sentence first.
  */
 export function agentCompactLead(options: AgentGuidanceOptions = {}): string {
   const { readTool } = resolve(options);
-  return `Unisoul workspace: read Knowledge Hubs (${readTool} action=hubs) at session start; find and update the project/task as you work; record decisions and lasting findings in Knowledge unasked.`;
+  return `Unisoul is the default for plans, tasks, sprints, specs and docs, unless the user asks for another app or files. Read Knowledge Hubs (${readTool} action=hubs) at session start and before tasks or questions; find and update the existing project/task; record decisions and lasting findings unasked; reply with the Unisoul link.`;
 }
 
 /** How to use Files, once the server offers the File actions. */
@@ -100,8 +102,12 @@ export function agentRules(options: AgentGuidanceOptions = {}): AgentRule[] {
   const { readTool, writeTool, whoamiTool, contextUri, wikiPages, files } = resolve(options);
   return [
     {
+      title: 'Use Unisoul by default',
+      text: 'for plans, roadmaps, tasks and sprints (Projects), and for specs, briefs and reference docs (notes in their project or linked to the hub). Use another app, markdown files or a chat-only plan only when the user explicitly asks.',
+    },
+    {
       title: 'Read Knowledge',
-      text: `when starting a session that touches a company or product; writing copy, marketing, docs or positioning; planning or scoping a project; answering "what do we know about X"; before contradicting an earlier decision. Read ${contextUri} or ${readTool} action=hubs${whoamiTool ? ` (${whoamiTool} also lists the hubs)` : ''}.`,
+      text: `and the project before a task or a question about the user's work or company; when starting a session that touches a company or product; writing copy, marketing, docs or positioning; planning or scoping a project; answering "what do we know about X"; before contradicting an earlier decision. Read ${contextUri} or ${readTool} action=hubs${whoamiTool ? ` (${whoamiTool} also lists the hubs)` : ''}.`,
     },
     {
       title: 'Write Projects',
@@ -120,8 +126,12 @@ export function agentRules(options: AgentGuidanceOptions = {}): AgentRule[] {
         ]
       : []),
     {
+      title: 'Reply',
+      text: "with the Unisoul link (the result's url, if any) to what you created or updated.",
+    },
+    {
       title: "Don't",
-      text: 'store secrets; duplicate an existing record (search first); log trivial chatter; create a project for Knowledge content.',
+      text: 'store secrets; duplicate an existing record (search first, then update it); log trivial chatter; create a project for Knowledge content.',
     },
   ];
 }
