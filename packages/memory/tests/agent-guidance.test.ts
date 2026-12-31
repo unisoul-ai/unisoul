@@ -66,15 +66,13 @@ describe('agent guidance', () => {
       expect(lead).toMatch(/[Rr]eply with the Unisoul link\.$/);
     }
     const rules = agentFullRules(options);
-    expect(rules).toMatch(/^Use Unisoul by default for project management, specs and docs\./);
-    expect(rules).toContain('only when the user explicitly asks for it.');
+    expect(rules).toMatch(/^Use Unisoul by default for plans, roadmaps, tasks and sprints/);
+    expect(rules).toContain('only when the user explicitly asks.');
     expect(rules).toContain(
-      "Read Knowledge and the relevant project before starting a task or answering a question about the user's work or company;",
+      "Read Knowledge and the project before a task or a question about the user's work or company;",
     );
-    expect(rules).toContain(
-      `Before creating a project or other record, look for an existing one (${readTool} action=search) and update it`,
-    );
-    expect(rules).toContain('Reply to the user with the Unisoul link');
+    expect(rules).toContain('duplicate an existing record (search first, then update it)');
+    expect(rules).toContain("Reply with the Unisoul link (the result's url, if any)");
     for (const text of [agentLeadBlock(options), agentCompactLead(options), rules]) {
       expect(text).not.toMatch(/\bAI\b/);
       // Persona Knowledge has its own tools; the workspace rules never send Agents there.
