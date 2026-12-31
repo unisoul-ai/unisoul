@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- **Unisoul is the default for plans and docs (#68).** The server instructions and the workspace context resource carry the new Agent guidance from `@unisoul-ai/memory` 0.3.12 (see that changelog).
+
 ## 0.3.11 - 2026-12-29
 
 - **Hand off by name (#66).** `dispatch_task` takes `target` (a name, slug or id) as well as `target_id`, and refuses a dispatch that would wake the caller itself or start a loop between two Agents.

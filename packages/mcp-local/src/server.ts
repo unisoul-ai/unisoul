@@ -54,7 +54,7 @@ import {
 } from './workspace-context.js';
 
 export const SERVER_NAME = 'unisoul-local';
-export const SERVER_VERSION = '0.3.11';
+export const SERVER_VERSION = '0.3.12';
 
 /**
  * Protocol revisions this server answers. It only uses the lifecycle, tools and resources

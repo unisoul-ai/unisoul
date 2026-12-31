@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.11 - 2026-12-29
 
 - No changes. Released with the other `@unisoul-ai` packages.

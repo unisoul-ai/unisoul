@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- **`unisoul schema` and `unisoul mcp` (#68).** Both give Agents the new guidance from `@unisoul-ai/memory` 0.3.12: Unisoul is the default for plans, tasks, sprints, specs and docs (see that changelog). Run `unisoul schema` again to refresh a block you already added.
+
 ## 0.3.11 - 2026-12-29
 
 - **Handoff refusals (#66).** `unisoul handoff dispatch` suggests granting the sender only when the refusal is `not_granted`.
