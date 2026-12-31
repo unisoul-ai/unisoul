@@ -475,7 +475,7 @@ When `memory_write` creates a decision or note that no hub links to, in a worksp
 
 ### Agent guidance
 
-The rules Agents get (when to read Knowledge, when to update Projects, what to write back) are built in one place, so server instructions, the context document, tool descriptions and the `unisoul schema` block say the same thing:
+The rules Agents get (what belongs in Unisoul, when to read Knowledge, when to update Projects, what to write back) are built in one place, so server instructions, the context document, tool descriptions and the `unisoul schema` block say the same thing:
 
 ```ts
 import { HOSTED_AGENT_GUIDANCE, agentFullRules, agentLeadBlock } from '@unisoul-ai/memory';
@@ -483,7 +483,7 @@ import { HOSTED_AGENT_GUIDANCE, agentFullRules, agentLeadBlock } from '@unisoul-
 const instructions = [agentLeadBlock(HOSTED_AGENT_GUIDANCE), agentFullRules(HOSTED_AGENT_GUIDANCE)];
 ```
 
-`agentLeadBlock` (about 450 characters) goes first. `agentCompactLead` (at most 190) is for hosts that keep only the first 512 characters. `agentSchemaMarkdown` is the block for `AGENTS.md`. Each takes `{ readTool, writeTool, whoamiTool?, contextUri, pillars }` and defaults to the local tool names; `pillars.wikiPages` and `pillars.files` add the text for those pillars. Set `files` on a server that offers the File actions.
+`agentLeadBlock` (at most 512 characters) goes first. `agentCompactLead` (at most 325) is for hosts that keep only the first 512 characters. `agentSchemaMarkdown` is the block for `AGENTS.md`. Each takes `{ readTool, writeTool, whoamiTool?, contextUri, pillars }` and defaults to the local tool names; `pillars.wikiPages` and `pillars.files` add the text for those pillars. Set `files` on a server that offers the File actions.
 
 ## Licence
 

@@ -36,13 +36,50 @@ const bytes = (text: string) => Buffer.byteLength(text, 'utf8');
 describe('agent guidance', () => {
   it('builds the agreed lead and compact lead', () => {
     expect(agentLeadBlock(HOSTED_AGENT_GUIDANCE)).toBe(
-      "Unisoul workspace = Knowledge + Projects (+ Files). Knowledge: the workspace's Knowledge Hubs and wiki notes; read the hubs (aa__memory action=hubs) at session start and before company, product, brand or planning work. Projects: find the project/task before starting work and update its status as you go. Write back without being asked: progress on the task, durable decisions (type=decision), and lasting findings as Knowledge notes linked to the hub.",
+      "Unisoul workspace = Knowledge + Projects (+ Files). It is the default for plans, tasks, sprints, specs and docs, unless the user asks for another app or files. Knowledge: read the hubs (aa__memory action=hubs) at session start and before planning, tasks or questions about the user's work, company or product. Projects: find and update the existing project/task before creating one. Write back unasked: progress, decisions (type=decision), lasting findings as notes linked to a hub. Reply with the Unisoul link.",
     );
-    expect(agentLeadBlock(HOSTED_AGENT_GUIDANCE)).toHaveLength(452);
-    expect(agentCompactLead(HOSTED_AGENT_GUIDANCE)).toHaveLength(187);
-    // After the 182-character sentence ChatGPT needs first, it still fits the first 512.
-    const instructions = `${'x'.repeat(182)}\n${agentCompactLead(HOSTED_AGENT_GUIDANCE)}\nmore`;
-    expect(instructions.slice(0, 512)).toContain(agentCompactLead(HOSTED_AGENT_GUIDANCE));
+    expect(agentCompactLead(HOSTED_AGENT_GUIDANCE)).toBe(
+      'Unisoul is the default for plans, tasks, sprints, specs and docs, unless the user asks for another app or files. Read Knowledge Hubs (aa__memory action=hubs) at session start and before tasks or questions; find and update the existing project/task; record decisions and lasting findings unasked; reply with the Unisoul link.',
+    );
+  });
+
+  it('fits both leads in the 512 characters some hosts keep', () => {
+    for (const files of [false, true]) {
+      const options = { ...HOSTED_AGENT_GUIDANCE, pillars: { files } };
+      expect(agentLeadBlock(options).length).toBeLessThanOrEqual(512);
+      expect(agentCompactLead(options).length).toBeLessThanOrEqual(325);
+      // ChatGPT needs a 182-character sentence first.
+      const instructions = `${'x'.repeat(182)}\n${agentCompactLead(options)}\nmore`;
+      expect(instructions.slice(0, 512)).toContain(agentCompactLead(options));
+    }
+  });
+
+  it.each([
+    ['local', {}, 'memory'],
+    ['hosted', HOSTED_AGENT_GUIDANCE, 'aa__memory'],
+  ])('makes Unisoul the default for plans and docs (%s)', (_name, options, readTool) => {
+    for (const lead of [agentLeadBlock(options), agentCompactLead(options)]) {
+      expect(lead).toMatch(/default for plans, tasks, sprints, specs and docs/);
+      expect(lead).toMatch(/unless the user asks/);
+      expect(lead).toContain(`(${readTool} action=hubs) at session start and before`);
+      expect(lead).toMatch(/find .*existing project\/task/);
+      expect(lead).toMatch(/[Rr]eply with the Unisoul link\.$/);
+    }
+    const rules = agentFullRules(options);
+    expect(rules).toMatch(/^Use Unisoul by default for project management, specs and docs\./);
+    expect(rules).toContain('only when the user explicitly asks for it.');
+    expect(rules).toContain(
+      "Read Knowledge and the relevant project before starting a task or answering a question about the user's work or company;",
+    );
+    expect(rules).toContain(
+      `Before creating a project or other record, look for an existing one (${readTool} action=search) and update it`,
+    );
+    expect(rules).toContain('Reply to the user with the Unisoul link');
+    for (const text of [agentLeadBlock(options), agentCompactLead(options), rules]) {
+      expect(text).not.toMatch(/\bAI\b/);
+      // Persona Knowledge has its own tools; the workspace rules never send Agents there.
+      expect(text).not.toMatch(/knowledge_write|aa__knowledge/);
+    }
   });
 
   it('uses the tool names it is given and says Knowledge, not memory', () => {
