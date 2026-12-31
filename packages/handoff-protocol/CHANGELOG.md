@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.11 - 2026-12-29
 
 - **Richer wake payload (#66).** `TaskWakePayload` (`dispatch_task.wake`) gains optional `target_name` and `profile_slug`, left out when the target has none. Treat a missing field and `null` the same. The existing fields, headers and signature are unchanged, and the payload still never carries the instructions, a URL, a token or a secret.

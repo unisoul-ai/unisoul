@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- **Unisoul is the default for plans and docs (#68).** The shared Agent guidance (`agentLeadBlock`, `agentCompactLead`, `agentRules`, `agentFullRules` and `agentSchemaMarkdown`) now tells Agents to keep plans, tasks, sprints, specs and docs in Projects and Knowledge unless the user asks for another app or files, to read Knowledge and the project before tasks and questions, to update an existing record before creating one, and to reply with the Unisoul link.
+- **Longer text (#68).** With the hosted tool names, `agentLeadBlock` is at most 512 characters (was about 450) and `agentCompactLead` at most 325 (was 190). A server that caps the size of its instructions may need to raise the cap. No fields, tool actions or store interfaces change.
+
 ## 0.3.11 - 2026-12-29
 
 - No changes. Released with the other `@unisoul-ai` packages.

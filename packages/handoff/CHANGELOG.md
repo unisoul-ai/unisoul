@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 - 2026-12-31
+
+- No changes. Released with the other `@unisoul-ai` packages.
+
 ## 0.3.11 - 2026-12-29
 
 - **Name a target (#66).** `dispatch()` and the `dispatch_task` tool take `target` (a name, slug or id) as well as `target_id`. An exact id wins, then a slug, then a name; slugs and names ignore case. Only the caller's granted targets are searched, so any other target is refused as `not_granted`. Several matches are refused with `ambiguous_target` and `choices`, which never include a URL or secret. New `listTargetsForCaller` and `resolveTargetForCaller` on `HandoffService`.
