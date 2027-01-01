@@ -168,7 +168,40 @@ export function linkKeysForSkill(
   return { keys: [...new Set(chosen)].slice(0, 2), skipped: [...new Set(skipped)] };
 }
 
-const LICENCE_FILE_NAMES = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING'] as const;
+/** Licence file names, in the order they are preferred within one folder. */
+export const LICENCE_FILE_NAMES = [
+  'LICENSE',
+  'LICENSE.md',
+  'LICENSE.txt',
+  'LICENCE',
+  'LICENCE.md',
+  'LICENCE.txt',
+  'COPYING',
+] as const;
+
+/**
+ * The licence file in the skill's own folder, in any letter case. Null for a
+ * skill at the repository root, where the folder licence is the repo licence.
+ */
+export function skillFolderLicencePath(skillPath: string, paths: Iterable<string>): string | null {
+  const slash = skillPath.lastIndexOf('/');
+  if (slash === -1) {
+    return null;
+  }
+  const root = skillPath.slice(0, slash + 1);
+  let best: { path: string; rank: number } | null = null;
+  for (const path of paths) {
+    if (!path.startsWith(root)) {
+      continue;
+    }
+    const name = path.slice(root.length).toUpperCase();
+    const rank = LICENCE_FILE_NAMES.findIndex((item) => item.toUpperCase() === name);
+    if (rank !== -1 && (!best || rank < best.rank)) {
+      best = { path, rank };
+    }
+  }
+  return best?.path ?? null;
+}
 
 function textNamed(
   files: readonly FetchedSkillFile[],
@@ -257,7 +290,10 @@ export function buildSourcePlan(input: {
   entries: readonly { path: string; type: string; size?: number; mode?: string }[];
   filesBySkill: ReadonlyMap<string, readonly FetchedSkillFile[]>;
   repoLicence?: { licenseText: string | null; readmeText: string | null };
-  /** LICENSE files outside the skill folder, including parents and the repo root. */
+  /**
+   * LICENSE files in the skill folder, its parents and the repo root. Null text
+   * means the file exists but could not be read.
+   */
   licenceFiles?: readonly { path: string; text: string | null }[];
   knownAppKeys: ReadonlySet<string>;
   existing: readonly ExistingSkillPin[];
@@ -265,6 +301,7 @@ export function buildSourcePlan(input: {
 }): SourcePlan & { skippedAppKeys: string[] } {
   const selected = selectSkillPaths(input.entries, input.source, input.pluginRoots ?? []);
   const existingByPath = new Map(input.existing.map((skill) => [skill.path, skill]));
+  const blobPaths = input.entries.flatMap((item) => (item.type === 'blob' ? [item.path] : []));
   const skippedAppKeys = new Set<string>();
   const drafts: {
     path: string;
@@ -382,21 +419,34 @@ export function buildSourcePlan(input: {
       });
       continue;
     }
-    const skillLicense = licenseFileText(bundle, skillPath);
-    const ancestorLicense = nearestLicenceText(skillPath, [
-      ...(input.licenceFiles ?? []),
-      ...(input.repoLicence?.licenseText
-        ? [{ path: 'LICENSE', text: input.repoLicence.licenseText }]
-        : []),
-    ]);
+    // A licence file in the skill's own folder decides, even when its text was
+    // not fetched with the bundle or is not recognised. Parent and repo licences
+    // only apply when the folder has none.
+    const folderLicencePath = skillFolderLicencePath(skillPath, blobPaths);
+    const skillLicense = folderLicencePath
+      ? (bundle.find((file) => file.path === folderLicencePath)?.bytes?.toString('utf8') ??
+        input.licenceFiles?.find((file) => file.path === folderLicencePath)?.text ??
+        null)
+      : licenseFileText(bundle, skillPath);
+    const ancestorLicense = folderLicencePath
+      ? null
+      : nearestLicenceText(skillPath, [
+          ...(input.licenceFiles ?? []),
+          ...(input.repoLicence?.licenseText
+            ? [{ path: 'LICENSE', text: input.repoLicence.licenseText }]
+            : []),
+        ]);
     const repoLicenseText =
       ancestorLicense && ancestorLicense !== skillLicense ? ancestorLicense : null;
     const licence = resolveSkillLicence({
       sourceLicense: input.source.licenseSpdx,
       frontmatterLicense: frontmatter.license,
       licenseFileText: skillLicense,
+      hasFolderLicence: folderLicencePath !== null,
       repoLicenseText,
-      readmeText: readmeText(bundle, skillPath) ?? input.repoLicence?.readmeText ?? null,
+      readmeText:
+        readmeText(bundle, skillPath) ??
+        (folderLicencePath ? null : (input.repoLicence?.readmeText ?? null)),
       manifestLicense: manifestLicense(bundle, skillPath),
       indexOnly: !input.source.hostContent,
       saveOnly: input.source.saveOnly,
