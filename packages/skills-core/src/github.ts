@@ -1,16 +1,30 @@
 import {
+  createGithubApiReader,
+  type GithubApiResult,
+  type GithubCredential,
+  type GithubRefusalEvent,
+} from './github-access.js';
+import {
   codeloadTarballUrl,
   DEFAULT_REPO_ARCHIVE_LIMITS,
   extractWantedFromTarGz,
   type RepoArchiveLimits,
 } from './github-archive.js';
 
+export * from './github-access.js';
 export * from './github-archive.js';
 
 export class GithubRateLimitError extends Error {
-  constructor(message: string) {
+  /**
+   * True when only the anonymous limit is spent, on a client that has a token.
+   * Repositories the token can read are not affected.
+   */
+  readonly anonymousFallback: boolean;
+
+  constructor(message: string, options: { anonymousFallback?: boolean } = {}) {
     super(message);
     this.name = 'GithubRateLimitError';
+    this.anonymousFallback = options.anonymousFallback ?? false;
   }
 }
 
@@ -99,6 +113,23 @@ const MIN_REMAINING = 25;
 /** One run stops before it can spend a full authenticated hour. */
 const DEFAULT_REQUEST_BUDGET = 4_500;
 
+/** A missing header is NaN. `Number('')` would read it as a spent limit. */
+function numericHeader(headers: { get(name: string): string | null }, name: string): number {
+  const value = headers.get(name)?.trim();
+  return value ? Number(value) : Number.NaN;
+}
+
+interface RateLimitState {
+  stopped: boolean;
+  stopError: string;
+  remaining: number | null;
+  resetAtMs: number | null;
+}
+
+function rateLimitState(): RateLimitState {
+  return { stopped: false, stopError: 'github_rate_limit', remaining: null, resetAtMs: null };
+}
+
 export function rateLimitDecision(
   status: number,
   headers: { get(name: string): string | null },
@@ -108,9 +139,9 @@ export function rateLimitDecision(
   if (status !== 403 && status !== 429) {
     return { action: 'ok', waitMs: 0, reason: '' };
   }
-  const remaining = Number(headers.get('x-ratelimit-remaining') ?? '');
-  const resetSec = Number(headers.get('x-ratelimit-reset') ?? '');
-  const retryAfter = Number(headers.get('retry-after') ?? '');
+  const remaining = numericHeader(headers, 'x-ratelimit-remaining');
+  const resetSec = numericHeader(headers, 'x-ratelimit-reset');
+  const retryAfter = numericHeader(headers, 'retry-after');
   if (Number.isFinite(remaining) && remaining <= 0 && Number.isFinite(resetSec)) {
     const waitMs = Math.max(0, resetSec * 1000 - nowMs);
     if (waitMs > MAX_WAIT_MS) {
@@ -155,6 +186,8 @@ export function createGithubClient(
      * sleep or a slow call throws SkillScanTimeout instead of waiting.
      */
     deadlineAt?: number;
+    /** Called for each REST read GitHub did not serve on its first attempt. */
+    onRefusal?: (event: GithubRefusalEvent) => void;
   } = {},
 ): GithubClient {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -163,11 +196,19 @@ export function createGithubClient(
   const searchSpacingMs = options.searchSpacingMs ?? 6500;
   const minRemaining = options.minRemaining ?? MIN_REMAINING;
   const requestBudget = options.requestBudget ?? DEFAULT_REQUEST_BUDGET;
-  let stopped = false;
-  let stopError = 'github_rate_limit';
+  const api = createGithubApiReader({
+    fetchImpl,
+    token: options.token,
+    onRefusal: options.onRefusal,
+  });
+  // GitHub counts anonymous reads against the caller's IP address, apart from
+  // the token's limit, so each keeps its own state.
+  const limits: Record<GithubCredential, RateLimitState> = {
+    token: rateLimitState(),
+    anonymous: rateLimitState(),
+  };
+  const primary = options.token ? limits.token : limits.anonymous;
   let lastSearchAt = 0;
-  let remaining: number | null = null;
-  let resetAtMs: number | null = null;
   let used = 0;
   let rawFetches = 0;
   const pins = new Map<string, PublisherPin>(
@@ -188,6 +229,19 @@ export function createGithubClient(
     }
   }
 
+  function nearDeadline(): boolean {
+    return timeLeft() !== null && now() >= (options.deadlineAt ?? 0) - 500;
+  }
+
+  function limitSpent(limit: RateLimitState): boolean {
+    return (
+      limit.stopped ||
+      (limit.remaining !== null &&
+        limit.remaining <= 0 &&
+        (limit.resetAtMs === null || limit.resetAtMs > now()))
+    );
+  }
+
   async function pause(waitMs: number): Promise<void> {
     const left = timeLeft();
     if (left !== null && waitMs >= left) {
@@ -201,30 +255,35 @@ export function createGithubClient(
     accept: string,
     etag?: string | null,
   ): Promise<{ status: number; headers: Headers; body: Buffer }> {
-    if (stopped) {
-      throw new GithubRateLimitError(stopError);
-    }
     let attempt = 0;
+    let fallbackTried = false;
     for (;;) {
       assertTime();
-      if (used >= requestBudget) {
-        stopped = true;
-        stopError = 'github_request_budget';
-        throw new GithubRateLimitError(stopError);
+      const limit = limits[api.credentialFor(url)];
+      const anonymousFallback = limit !== primary;
+      if (limit.stopped) {
+        throw new GithubRateLimitError(limit.stopError, { anonymousFallback });
       }
-      if (remaining !== null && remaining <= minRemaining) {
+      if (used >= requestBudget) {
+        primary.stopped = true;
+        primary.stopError = 'github_request_budget';
+        throw new GithubRateLimitError(primary.stopError);
+      }
+      // The anonymous limit is small, so a fallback may use all of it.
+      if (limit.remaining !== null && limit.remaining <= (anonymousFallback ? 0 : minRemaining)) {
         const left = timeLeft();
         if (left !== null) {
           throw new SkillScanTimeout();
         }
-        const waitMs = resetAtMs === null ? MAX_WAIT_MS + 1 : Math.max(0, resetAtMs - now());
+        const waitMs =
+          limit.resetAtMs === null ? MAX_WAIT_MS + 1 : Math.max(0, limit.resetAtMs - now());
         if (waitMs > MAX_WAIT_MS) {
-          stopped = true;
-          stopError = 'github_rate_limit';
-          throw new GithubRateLimitError(stopError);
+          limit.stopped = true;
+          limit.stopError = 'github_rate_limit';
+          throw new GithubRateLimitError(limit.stopError, { anonymousFallback });
         }
         await pause(waitMs);
-        remaining = null;
+        limit.remaining = null;
         continue;
       }
       const headers: Record<string, string> = {
@@ -235,31 +294,44 @@ export function createGithubClient(
       if (etag) {
         headers['if-none-match'] = etag;
       }
-      if (options.token) {
-        headers.authorization = `Bearer ${options.token}`;
-      }
-      const budgetMs = timeLeft();
-      const timeoutMs = budgetMs === null ? 30_000 : Math.max(250, Math.min(8_000, budgetMs));
-      let response: Response;
+      let result: GithubApiResult;
       try {
-        response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+        result = await api.get(url, {
+          headers,
+          signal: () => {
+            const budgetMs = timeLeft();
+            return AbortSignal.timeout(
+              budgetMs === null ? 30_000 : Math.max(250, Math.min(8_000, budgetMs)),
+            );
+          },
+          allowFallback:
+            !fallbackTried && used + 1 < requestBudget && !limitSpent(limits.anonymous),
+        });
       } catch (error) {
-        if (timeLeft() !== null && now() >= (options.deadlineAt ?? 0) - 500) {
+        if (nearDeadline()) {
           throw new SkillScanTimeout();
         }
         throw error;
       }
-      if (response.status !== 304) {
-        used += 1;
+      if (result.fallbackThrew && nearDeadline()) {
+        throw new SkillScanTimeout();
       }
-      const left = Number(response.headers.get('x-ratelimit-remaining') ?? '');
-      if (Number.isFinite(left)) {
-        remaining = left;
+      for (const made of result.attempts) {
+        if (made.status !== 304) {
+          used += 1;
+        }
+        const state = limits[made.credential];
+        const left = numericHeader(made.headers, 'x-ratelimit-remaining');
+        if (Number.isFinite(left)) {
+          state.remaining = left;
+        }
+        const resetSec = numericHeader(made.headers, 'x-ratelimit-reset');
+        if (Number.isFinite(resetSec) && resetSec > 0) {
+          state.resetAtMs = resetSec * 1000;
+        }
       }
-      const resetSec = Number(response.headers.get('x-ratelimit-reset') ?? '');
-      if (Number.isFinite(resetSec) && resetSec > 0) {
-        resetAtMs = resetSec * 1000;
-      }
+      fallbackTried ||= result.attempts.length > 1 || result.fallbackThrew;
+      const response = result.response;
       const decision = rateLimitDecision(response.status, response.headers, attempt, now());
       if (decision.action === 'retry') {
         attempt += 1;
@@ -268,9 +340,9 @@ export function createGithubClient(
       }
       const body = Buffer.from(await response.arrayBuffer());
       if (decision.action === 'stop') {
-        stopped = true;
-        stopError = decision.reason;
-        throw new GithubRateLimitError(stopError);
+        limit.stopped = true;
+        limit.stopError = decision.reason;
+        throw new GithubRateLimitError(limit.stopError, { anonymousFallback });
       }
       return { status: response.status, headers: response.headers, body };
     }
@@ -289,7 +361,7 @@ export function createGithubClient(
 
   return {
     get stopped() {
-      return stopped;
+      return primary.stopped;
     },
     get requestsUsed() {
       return used;
@@ -470,7 +542,7 @@ export function createGithubClient(
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {
-        if (timeLeft() !== null && now() >= (options.deadlineAt ?? 0) - 500) {
+        if (nearDeadline()) {
           throw new SkillScanTimeout();
         }
         throw error;
@@ -502,7 +574,7 @@ export function createGithubClient(
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch {
-        if (timeLeft() !== null && now() >= (options.deadlineAt ?? 0) - 500) {
+        if (nearDeadline()) {
           throw new SkillScanTimeout();
         }
         return null;
@@ -525,7 +597,7 @@ export function createGithubClient(
         if (error instanceof SkillScanTimeout) {
           throw error;
         }
-        if (timeLeft() !== null && now() >= (options.deadlineAt ?? 0) - 500) {
+        if (nearDeadline()) {
           throw new SkillScanTimeout();
         }
         return null;

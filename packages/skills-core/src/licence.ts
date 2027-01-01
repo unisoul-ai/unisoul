@@ -231,6 +231,13 @@ export function resolveSkillLicence(input: {
   sourceLicense: string | null;
   frontmatterLicense: string | null;
   licenseFileText: string | null;
+  /**
+   * The skill's own folder has a licence file. It overrides every repo-level
+   * licence. When its text is unreadable (`licenseFileText` null) or not
+   * recognised, the licence is unknown unless a manifest or README names a
+   * non-permissive one.
+   */
+  hasFolderLicence?: boolean;
   readmeText?: string | null;
   manifestLicense?: string | null;
   /** Nearest parent-folder or repo-root LICENSE. Frontmatter wins over this. */
@@ -249,6 +256,9 @@ export function resolveSkillLicence(input: {
     }
     return resolved;
   };
+  // A declaration may name an unrecognised folder licence, but must not turn it
+  // into a permissive one.
+  const canDescribe = (spdx: string): boolean => !input.hasFolderLicence || !isHostedLicense(spdx);
   const fileSpdx = spdxFromLicenseText(input.licenseFileText);
   if (fileSpdx) {
     return finish({
@@ -266,14 +276,14 @@ export function resolveSkillLicence(input: {
   }
   const manifest =
     canonicalSpdx(input.manifestLicense) || canonicalSpdx(input.frontmatterLicense) || null;
-  if (manifest && !MISSING_SOURCE_LICENSES.has(manifest.toUpperCase())) {
+  if (manifest && !MISSING_SOURCE_LICENSES.has(manifest.toUpperCase()) && canDescribe(manifest)) {
     return finish({
       distribution: installDistribution(manifest),
       licenseSpdx: manifest,
       evidence: 'manifest',
     });
   }
-  const repoSpdx = spdxFromLicenseText(input.repoLicenseText);
+  const repoSpdx = input.hasFolderLicence ? null : spdxFromLicenseText(input.repoLicenseText);
   if (repoSpdx) {
     return finish({
       distribution: distributionForSpdx(repoSpdx),
@@ -282,7 +292,7 @@ export function resolveSkillLicence(input: {
     });
   }
   const readme = licenseDeclaredInReadme(input.readmeText);
-  if (readme) {
+  if (readme && canDescribe(readme)) {
     return finish({
       distribution: installDistribution(readme),
       licenseSpdx: readme,
@@ -290,14 +300,15 @@ export function resolveSkillLicence(input: {
     });
   }
   const source = usableSourceLicense(input.sourceLicense);
-  if (source) {
+  // A restrictive source licence still applies over an unknown folder licence.
+  if (source && (!input.hasFolderLicence || isUseRestrictedLicense(source))) {
     return finish({
       distribution: installDistribution(source),
       licenseSpdx: isHostedLicense(source) ? null : source,
       evidence: 'none',
     });
   }
-  if (input.licenseFileText?.trim()) {
+  if (input.hasFolderLicence || input.licenseFileText?.trim()) {
     return finish({
       distribution: 'source_fetch',
       licenseSpdx: null,
